@@ -536,6 +536,12 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   `latdyn.params` must carry **six** numbers (shift *and* normal).
 - `bands.dat` columns 6+ are ω², not ω (`bandgen.plt` applies `521.1*sqrt()`). Plot scripts and `bandplot` are in
   `FOCEX/PLOTTING/` since 2026-11-02 (user); the agent reads its templates from there, `make` links bandplot.
+- `FOCEX/PLOTTING/allplots` (2026-11-02, user): fills bandgen/bandgrun/bvel/all/qha/thermo/fcs/chi.plt for a
+  FOCEX folder and makes the PDFs; KTICS.BS for the xtics line; caps frequency 2000 1/cm, group velocity
+  20 km/s, Gruneisen [-10:10]; NAME = folder above 05_focex, else the parent folder. all.plt colours the
+  dispersion by the band Gruneisen parameters (bs_grun.dat, same band order as bands.dat: checked row by
+  row) when present. The agent's makeplots.sh runs it (per_band removed: no template uses its marker).
+  Checked on the exact-model ZnO run (all 9 PDFs, pages looked at) and with capped/missing data.
 - Group velocities (bs_freq.dat, bands.dat, ibz_bands.dat) are Hellmann-Feynman since 2026-10-22:
   `finitedif_vel` returns `v1` from `get_freq`; before, it returned the finite difference of
   energy-sorted bands (BZO crossing: 0.17/8.50 km/s FD vs 0.65/9.08 HF). Both stay in
@@ -709,9 +715,9 @@ fit kept as fcN_unrelaxed.dat, fcN_irr_unrelaxed.dat, lat_fc_unrelaxed.dat; POSC
   exact -0.017837). Cause (2026-11-02, user asked why): substituting u = eta X into 1/2 sum u_i Phi_ij u_j is
   right; the step to -1/4 sum (u_i-u_j) Phi_ij (u_i-u_j) is not: it needs Phi_ij^{ab} = Phi_ij^{ba}, but only
   Phi_ij^{ab} = Phi_ji^{ba} holds. The ASR form drops the part of each 3x3 block antisymmetric in its
-  Cartesian indices (0 for central pair forces, Cauchy case). Checked (scratch cluster_identity.py, 40-atom
+  Cartesian indices (0 for central pair forces, Cauchy case). Checked (REFERENCE/exact_model/relax/cluster_identity.py, 40-atom
   ZnO cluster of the exact model): E2 from energies = 1/2 u Phi u = 1061.81 / 435.42 eV, the -1/4 form
-  1025.80 / 471.43 = 1/2 u Phi_sym u exactly; crystal (paper_A_check.py, ZnO at the minimum, sigma=0):
+  1025.80 / 471.43 = 1/2 u Phi_sym u exactly; crystal (relax/paper_A_check.py, ZnO at the minimum, sigma=0):
   Vc Sym(A) C12-type 49.91 vs exact 53.96 eV, Born-Huang 6e-3 eV off. Same cause as the pre-9.2 elastic
   constants. Q (linear in d, row ASR only) is right. Now: stage 1 relaxes u0 in
   the reference cell (stress += int Q^T du, exact), stage 2 Newton in strain with u0 relaxed at every RK4
@@ -719,10 +725,10 @@ fit kept as fcN_unrelaxed.dat, fcN_irr_unrelaxed.dat, lat_fc_unrelaxed.dat; POSC
   (current brackets, current stress) - QGQ/V.
 - elastic_born_huang lacked the (ab)<->(gd) average: at a non-hydrostatic stressed state its tensor is not
   pair-symmetric (ZnO model at 15 GPa, internal relaxed: H13 51.452 / H31 51.420, exact 51.436 = average;
-  scratch crel_check.py). Average added in elastic_born_huang (all callers; hydrostatic: no change).
+  relax/paper_A_check.py, its first part). Average added in elastic_born_huang (all callers; hydrostatic: no change).
 - Terms whose first atom is outside the primitive cell are skipped (as get_phi_zeta_Xi).
 
-- Checked (exact ZnO model, stressed reference 14.9 GPa, FC1 0.032 eV/A, ranks 1-4, e1; scratch scripts
+- Checked (exact ZnO model, stressed reference 14.9 GPa, FC1 0.032 eV/A, ranks 1-4, e1; REFERENCE/exact_model/relax/
   model_min.py, compare_relaxed.py): FOCEX vs the model's own minimum: strain 7.8e-10, u0 1.3e-9 A, FC2 at the
   minimum 2.7e-6 eV/A^2 (7 printed digits), FC3 5e-7; residual stress 2e-10 GPa, Huang 2e-8 GPa; 3 strain
   steps. Ranks 1-3 only: strain off 1e-5 (FC4 missing). Ge (line 5 absent): elastic constants identical.
