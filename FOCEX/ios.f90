@@ -29,6 +29,11 @@
    if(icutoff.eq.0) icutoff = 6     ! default multiple of bond length; defines maxatoms
    read(uparams,*) margin    ! cutoff for neighborshells
    if(margin.eq.0) margin = 1d-6     ! default margin to eliminate FCs
+! line 5 (optional, absent = 0): 1 = relax the reference structure with the fitted FCs and re-expand the
+! FCs about it (relax_reference.f90); everything after the fit then uses the relaxed structure
+! (only the value 1 switches it on: older long default.params files have other numbers on line 5)
+   read(uparams,*,iostat=ios_cc) relax_ref
+   if(ios_cc.ne.0 .or. relax_ref.ne.1) relax_ref = 0
  close(uparams)
 
  open(uparams,file='structure.params',status='old')
@@ -1183,15 +1188,20 @@
 ! engy=engy/natom_super_cell*natom_prim_cell
 !! energy in the exponent of Boltzmann should be proportional to supercell size
 
-! subtract lowest energy value ! get it from FORCEDISP1; it is arbitrary anyways
+! energy per primitive cell first, then subtract the lowest per-cell energy of FORCEDISP1, so that the
+! snapshots of supercells of different sizes are on the same scale (user, 2026-11-02; until then emin
+! was the lowest TOTAL energy of supercell 1, subtracted from the totals of every supercell before the
+! division, which shifted a supercell of another size by about E0(1)/N_cells)
+ engy=engy/natom_super_cell*natom_prim_cell  ! eV per primitive cell
  if( first_call ) then
     emin=minval(engy)
     first_call=.false.
  endif
- engy=engy-emin  ! this is for that supercell of fixed size; how to compare among different SCs?
- engy=engy/natom_super_cell*natom_prim_cell  ! to normalize among supercells of different size
+ engy=engy-emin
 
- write(*,9)'Energy assigned ',engy
+ write(*,9)'Energy per primitive cell relative to the lowest of FORCEDISP1 (eV): ',engy
+ write(ulog,'(a,a,i6,a,i4)')' Energy assigned (eV per primitive cell, relative to the lowest of FORCEDISP1): ', &
+ &    outcar,natom_super_cell/natom_prim_cell,' cells'
  write(ulog,9)'Energy assigned ',engy
  write(*,*)'Calling calculate_and_write_displacements'
  write(ulog,*)'Now writing all snapshots force and displacement in the log file'
