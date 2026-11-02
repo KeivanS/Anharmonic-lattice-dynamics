@@ -181,7 +181,13 @@ ZnO/GaN/BAs run scripts still use and which is kept until the user removes it).
 - Phonon frequencies (2026-10-29, user): freq_vel (dynamical.f90) gives omega at the exact k,
   eigenvectors and HF velocities at k + 3e-4 |G| uinc (degeneracies); Gamma = limit q = 1e-6 along
   the path segment (band path, get_frequencies ipath=1) or uinc (mesh); the 3 rigid translations
-  there are set to 0 (log FREQ_VEL), gruneisen gives them gamma 0, QHA skips them. finitedif_vel /
+  there are set to 0 (log FREQ_VEL), gruneisen gives them gamma 0, QHA skips them.
+  Gamma test |k| < gamma_tol = 1e-5 (phonon_rules) in both gamma_limit and freq_vel (2026-11-02, user:
+  LaP path ended at |k| = 2.7e-10: freq_vel zeroed the translations, gamma_limit (then 1e-12) did not see
+  Gamma -> long-wave gamma along uinc, 0.207/-0.558/1.580 next to 0.594/0.594/0.704; checked by a debug
+  print, then rerun: only that row changes). A k equal to a G vector (LaP path G(1 1 1)) is NOT Gamma:
+  omega -1.68/-1.68/-4.07 1/cm there (D(G) - D(0) ~1e-5 in omega^2; user: NA/Ewald term, not tested);
+  user: avoid such points in the path. finitedif_vel /
   veltest.dat only with FOCEX_VELTEST=1. At exactly q=0 naq returns the angular average of the NA
   term (BZO: 3 x 497.8 instead of 462,462,620), hence the limit. Regression vs d85e3d0 (Ge, BZO,
   MoTe2, GeSe): fits identical; off Gamma omega changes by the removed shift (<= 1.25 1/cm, BZO);
@@ -538,7 +544,7 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   `FOCEX/PLOTTING/` since 2026-11-02 (user); the agent reads its templates from there, `make` links bandplot.
 - `FOCEX/PLOTTING/allplots` (2026-11-02, user): fills bandgen/bandgrun/bvel/all/qha/thermo/fcs/chi.plt for a
   FOCEX folder and makes the PDFs; KTICS.BS for the xtics line; caps frequency 2000 1/cm, group velocity
-  20 km/s, Gruneisen [-10:10]; NAME = folder above 05_focex, else the parent folder. all.plt colours the
+  20 km/s, Gruneisen [-10:10]; NAME = folder above 05_focex, else the parent folder (--name overrides). all.plt colours the
   dispersion by the band Gruneisen parameters (bs_grun.dat, same band order as bands.dat: checked row by
   row) when present. The agent's makeplots.sh runs it (per_band removed: no template uses its marker).
   Checked on the exact-model ZnO run (all 9 PDFs, pages looked at) and with capped/missing data.
@@ -732,3 +738,12 @@ fit kept as fcN_unrelaxed.dat, fcN_irr_unrelaxed.dat, lat_fc_unrelaxed.dat; POSC
   model_min.py, compare_relaxed.py): FOCEX vs the model's own minimum: strain 7.8e-10, u0 1.3e-9 A, FC2 at the
   minimum 2.7e-6 eV/A^2 (7 printed digits), FC3 5e-7; residual stress 2e-10 GPa, Huang 2e-8 GPa; 3 strain
   steps. Ranks 1-3 only: strain off 1e-5 (FC4 missing). Ge (line 5 absent): elastic constants identical.
+
+## IR / Raman activity at Gamma (gamma_mode_symmetry, dynamical.f90, 2026-11-02, user)
+Called after dielectric; writes gamma_modes.dat. D at exactly q = 0 (NA term direction-averaged: keeps the
+full symmetry; at normal*1e-6 the LO-TO split breaks it). Operation g maps atom k to img (r' = S r + sgfract,
+as check_born_symmetry); chi(g) = Tr(E+ Gam(g) E) per degenerate set; IR: (1/|G|) sum chi* Tr S, Raman:
+(1/|G|) sum chi* ((Tr S)^2 + Tr S^2)/2, parity chi(i)/dim. No character tables.
+- Checked: ZnO exact model (C6v): A1 + 2B1 + E1 + 2E2 (E2 Raman only, B1 silent, A1/E1 both); HfO2 exact
+  model (C2h): 18 g Raman-only, 15 optical u IR-only; LaP (Oh, Born): T1u IR yes, Raman no, u, strength
+  0.962 = 3 x 0.3207 of dielectric's table.
