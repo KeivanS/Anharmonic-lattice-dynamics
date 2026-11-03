@@ -676,7 +676,11 @@ only the first line matters.
 * ``born_flag = 2`` — the Ewald force is subtracted from the input forces before
   the fit, so that the fitted FCs are purely short-ranged, and the
   non-analytical term is added back when the dynamical matrix is built. This is
-  the recommended setting for polar materials.
+  the recommended setting for polar materials. The subtracted force is that of point charges
+  with strength tr(Z_i Z_j^T)/3 (Ewald sum, screened by epsilon), with its harmonic part replaced by the
+  Born-dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
+  what is added back. The rotational and Huang invariance rows then apply to the sum of the
+  short-range and Coulomb parts: their right-hand sides carry the Coulomb contribution.
 * ``born_flag`` larger than 2 — not recommended (development variants of the subtraction scheme);
   FOCEX and THERMACOND print a WARNING. Use 0 for non-polar and 2 for polar crystals.
 
@@ -977,6 +981,15 @@ Phonons and thermodynamics
     symmetry-forbidden part removed is printed). The anisotropy ratio and the sound speeds
     along 100, 110, 111 are evaluated in this frame; before, they used the axes of
     ``structure.params``, so a cell in another orientation mislabelled the directions.
+    ``ELASTIC_LONGWAVE`` lines (since 2 November 2026): the same constants from the sound speeds,
+    i.e. from the long-wave limit of the dynamical matrix of the band structure (long-range
+    term included) along 13 directions: the 36 Born-Huang brackets, the deviatoric stress from
+    their asymmetry (compare with FOCEX's residual stress printed next to it; a difference means
+    the force constants and the stress do not agree), and C. With Born charges, two sets: at zero
+    macroscopic field (E = 0, as VASP reports them), and with the non-analytic term (the
+    piezoelectric stiffening of the ionic charges only; for reference). The pressure cannot be
+    seen in sound speeds and is taken from the residual stress. A negative :math:`\rho v^2` is
+    reported as a warning (unstable long waves).
 
 ``thermo_QHA.dat``
     Quasi-harmonic thermodynamics versus temperature, one line per temperature:
@@ -1281,7 +1294,9 @@ Version history
     IR and Raman activity, parity and irreducible representation of the :math:`\Gamma` modes
     (``gamma_modes.dat``), with the character table computed from the symmetry operations; one
     :math:`\Gamma` threshold for frequencies and Gruneisen limits (a path ending at :math:`|k|\approx 10^{-10}`
-    got the wrong limit); ``allplots`` makes all PDF plots of a run.
+    got the wrong limit); one symmetry tolerance (:math:`10^{-3}` Å) for the operations and the
+    images of the atoms (a structure relaxed slightly off its symmetry stopped with "atom not found");
+    ``allplots`` makes all PDF plots of a run.
 
 9.3 (2026-11-02)
     Optional relaxation of an unrelaxed reference (``default.params`` line 5 = 1): strain and

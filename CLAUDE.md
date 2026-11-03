@@ -493,6 +493,63 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   born_flag=1: nothing subtracted (subtract_coulomb_force returns for <= 1), NA term added to D; the
   log message said otherwise until 2026-11-01 (fixed).
 
+## Elastic constants from sound speeds (elastic_longwave, 2026-11-02; user's request)
+
+- FOCEX/dynamical.f90 elastic_longwave, called at the end of the mech.dat block: along 13 directions
+  (axes, face and body diagonals) gruneisen_rules acoustic_tensor (common/gruneisen.f90; the D0/D1/D2
+  expansion and G of gruneisen_longwave, factored into longwave_parts, output of gruneisen_longwave
+  unchanged) gives A; rho A_ik = sum_jl B[(ik),(jl)] qh_j qh_l, B = the 36 relaxed brackets (rank 36; a general
+  Voigt C_(ij),(kl) would have rank 31). B[ab,cd]-B[cd,ab] = d_ab s_cd - d_cd s_ab gives the deviatoric
+  stress (pressure invisible: absorbed exactly by a Voigt-symmetric C); C from B - d_ik s_jl with
+  s = s_dev + Tr(sigmav)/3. Assumes a force-free reference (else Q's antisymmetric part adds to the asymmetry).
+- Switch ewald_no_macro (common/ewald.f90): ewald_2nd_deriv_hat keeps of its G=0 term only (exp(-x)-1)
+  (Z.q)(Z.q)/(q.eps.q): E = 0 elastic constants (VASP's). Only for born_flag 2,3,6,7,8; reset after.
+- Checks: exact model (REFERENCE/exact_model/longwave): python longwave_check.py (exact Hessian) s_dev 1e-13,
+  C 5e-10 GPa for ZnO, HfO2, CaF2 stressed (internal coordinates relaxed); FOCEX on mkstressed.py ZnO inputs:
+  s_dev and C to the printed digits; FOCEX relaxed ZnO model: C = exact strain Hessian (1e-3 GPa). User's ZnO
+  data born 0: = brackets route within 0.06 GPa, other outputs byte-identical; LaP (centrosymmetric) E=0 = with NA.
+- Found with it: mech.dat's bracket route has no long-range term (get_phi_zeta, residuals, mechanical use the
+  fitted FC2 only): with born_flag 2 its PHI can be indefinite and C wrong (user's ZnO: C33 -58, C44 -33 GPa).
+  User's ZnO born 2: the brackets imply s_zz - p = 0.91 GPa vs 0.01 from FOCEX's stress (born 0: consistent);
+  cause not checked (possibly the Huang rows constrain only the short-range FC2). Open.
+- Bravais lattices: longwave_parts divided by 0 (P D0 P = 0, no optical modes) -> NaN, zheev in elastic_longwave
+  looped forever (argon agent test, 2026-11-02); now G = 0 for nat = 1. Argon: long-wave C = mechanical0's
+  bracket C (3.074/1.540/1.537 GPa), B - B^T 2e-11. mechanical0's cubic group-velocity block and the unused
+  get_cij removed (user, 2026-11-02): elastic_longwave covers them.
+- Argon test (AGENT/tests/fake_vasp.py): TOTEN now after the force block, as VASP; read_outcar.f90 since
+  8d633ee wrote a step only when TOTEN followed TOTAL-FORCE, so the test stopped at collect. Since 2026-11-03
+  (user) read_outcar pairs the t-th TOTAL-FORCE block with the t-th TOTEN, each found from the top of the file
+  (find_nth rewinds; count_word): order-independent. Checked: TOTEN before/after the forces same output; two
+  real OUTCARs (4, 20 steps) byte-identical to the 8d633ee build.
+- One atom per cell: the G (optical-mode) terms of A and B are skipped explicitly (gruneisen_longwave,
+  acoustic_tensor; user); outputs byte-identical (argon, ZnO born 0).
+- born2 ZnO asymmetry, located (2026-11-03; scratch coulomb_stress/coul_brackets.py, Ewald E=0 of the Z*/eps
+  dipole FCs alone, lam-independent to 4e-11): the SR brackets satisfy Huang (6e-5 GPa), the Coulomb FCs do
+  not: their unrelaxed brackets carry a deviatoric stress (-0.108,-0.108,+0.216) GPa, and their Q has
+  exactly the residual-force form Q(ta;bg)-Q(ta;gb) = pi_g d_ab - pi_b d_ag (misfit 2e-9) with pi_z = -0.133
+  (Zn), +0.133 (O) eV/A: the dipole FCs are those of a stressed, not force-free charge lattice. FOCEX imposes
+  the invariances (rotational, Huang) on the SR part with the total pi and sigma, so SR + Coulomb violates
+  them by pi_C, sigma_C. 0.216 of the 0.906 GPa is the stress; the rest (through pi_C and G) not yet
+  computed. Possible fix (not decided): SR rows with RHS -pi_C (rotational) and sigma - sigma_C (Huang).
+- Block-by-block check of the born_flag-2 Coulomb model (2026-11-03, user; scratch coulomb_stress/coul_force.py,
+  coul_force2.py: ewaldforce/dewapot reimplemented, F1 = e^2 Z1 sum_2 Z2 (-grad phi(r12)), Ewald): F0 = +0.1826
+  (Zn z) = FOCEX log. Translational: F(x+c) = F(x) to 5e-15, q=0 FC sums zero (exact by construction).
+  Rotational: scalar Z and eps -> F(Rx) = R F(x) to 5e-9 and dF/deta_bg - dF/deta_gb = F_g d_ab - F_b d_ag to
+  6e-10 (user's expectation holds); with ZnO's tensor Z, eps: F(Rx) - R F(x) = 0.49 of the first-order change,
+  rotational form violated by 0.178 eV/A (Z, eps fixed in space). Per pair (one Zn-O pair, no images): the force
+  formula's FC (Z1 Z2)_ac d_b d_c phi is not symmetric (xz 0.170, zx 0.188) and differs from the Z1 T Z2^T
+  added back to D (xz = zx = 0.179); q=0 sums agree only by symmetry. So born_flag 2 subtracts a harmonic part
+  /= the D_NA added back when Z is anisotropic (possibly the BZO zone-boundary OPEN item; not tested).
+- born_flag 2 hybrid (2026-11-03, user: "go ahead with the hybrid"; details and tests in
+  REFERENCE/exact_model/coulomb/README.md): subtracted F = F_m(x) - F_m(x0) - (Phi_B - Phi_m)u, F_m = Ewald force of
+  charges tr(Zi Zj^T)/3 (ewaldforce), Phi_B = Born-dipole FCs (= D_NA added back), Phi_m its trace-model harmonic part
+  (hybrid_harmonic, d2ewapot). Invariance rows get RHS -A x_sub whenever they are included (no switch, user):
+  Huang -(S_B(ab,gd)-S_B(gd,ab)) (setup_amatrix), rank-2 rotational -M:eps (invariance_ranks), S_B and M from
+  coulomb_lr.f90 (small-q E=0 Ewald). mech.dat Huang/rotational checks add the same terms. Exact tests (point charges,
+  ZnO ranks 1-4, HfO2 cubic ranks 1-3): exact to the printed digits; each RHS is needed. Rank-3+ rotational rows still
+  homogeneous: exact for scalar Z, OPEN for anisotropic Z. Build in a clean folder: a copied build folder kept a stale
+  dynamical.o once (make did not recompile).
+
 ## Elastic constants, B0', QHA (FOCEX 9.2, 2026-11-01; user's questions)
 
 - Elastic constants (elastic_born_huang, mechanical and mechanical0): c = Sym{[ag,bd]+[bg,ad]-[ab,gd]
