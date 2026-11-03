@@ -994,7 +994,11 @@ Phonons and thermodynamics
     macroscopic field (E = 0, as VASP reports them), and with the non-analytic term (the
     piezoelectric stiffening of the ionic charges only; for reference). The pressure cannot be
     seen in sound speeds and is taken from the residual stress. A negative :math:`\rho v^2` is
-    reported as a warning (unstable long waves).
+    reported as a warning (unstable long waves). ``ELASTIC_MODULI`` (last): the Voigt/Reuss/Hill
+    bulk and shear moduli, Young modulus, Poisson ratios, :math:`2C_{44}/(C_{11}-C_{12})` and the
+    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` of each of these C side by side (brackets,
+    long-wave, and with Born charges long-wave E = 0 and with the NA term), all in the crystal
+    frame. They are averages of a stable crystal: meaningless if C is not positive definite.
 
 ``thermo_QHA.dat``
     Quasi-harmonic thermodynamics versus temperature, one line per temperature:
@@ -1032,9 +1036,11 @@ Phonons and thermodynamics
     The frequencies are at exactly :math:`q=0`, where polar modes lie between their TO and LO values.
 
 ``conductance.dat``
-    Mode-counting (ballistic conductance) along the ``normal`` direction of
-    ``latdyn.params``. The band loop that fills it is currently disabled in the
-    source, so in this version the file is written but contains only zeros.
+    Ballistic (Landauer) channels per Å² of cross section normal to the ``normal`` of
+    ``latdyn.params``: :math:`M(\omega)/A = 2\pi\sum_\lambda\int\frac{d^3k}{(2\pi)^3}\,\delta(\omega-\omega_{k\lambda})\,|v_{k\lambda}\cdot n|/2`,
+    total and per band, from the tetrahedron method on the k-mesh. For chains that do not
+    disperse sideways, times the cell cross section it counts the branches crossing
+    :math:`\omega`, an integer.
 
 Diagnostics
 ^^^^^^^^^^^
@@ -1301,7 +1307,8 @@ Version history
     Born term added back to the dynamical matrix, and the invariance rows carry the Coulomb part;
     elastic constants and stress also from the long-wave sound speeds; the irreducible k-points
     from the crystal's own symmetry (one routine shared with THERMACOND; crystals of lower
-    symmetry than their lattice were given wrong weights); ``fcN.dat`` with 8 digits.
+    symmetry than their lattice were given wrong weights); ``fcN.dat`` with 8 digits; ballistic
+    conductance (``conductance.dat``, channels per Å²).
 
 9.4 (2026-11-02)
     IR and Raman activity, parity and irreducible representation of the :math:`\Gamma` modes

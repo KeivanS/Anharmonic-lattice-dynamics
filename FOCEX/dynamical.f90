@@ -4,7 +4,7 @@
  use atoms_force_constants, only : natom_prim_cell,atom0 ,op_kmatrix
  use ios, only : ulog , uibs, uband, ugrun, write_out
  use eigen 
- use constants, only : r15,ee,pi,eps0
+ use constants, only : r15,ee,pi,eps0,c_light,cnst
  use lattice, only : volume_r0,g0ws26,r01,r02,r03,primitivelattice
  use mech
  use fourier, only : nrgrid,rgrid,rws_weights ,ggrid,nggrid ,gws_weights,nreg,rgridreg
@@ -13,7 +13,7 @@
  use born
  use tetrahedron
  implicit none
- integer i,j,k,uio,tau,taup,l,ll,narms,ier
+ integer i,j,k,uio,tau,taup,l,ier
  real(r15) vkms(3),vavg(3),qr(3),q2(3),sf,etot,free,cv,cp,entropy,eq_vol,tempk,cvte
  real(r15) rotc(3,3),atldc(3,3,3,3),elasticc(6,6),atld_sym(3,3,3,3),asym_c
  character(len=12) csys
@@ -22,9 +22,8 @@
  complex(r15) dyn_coul(3,3),ddn(6,6,3)
  real(r15), allocatable :: aux(:),array(:) ,eivaux(:),velaux(:,:)
  complex(r15), allocatable :: evcaux(:,:) 
- real(r15) kvecstar(3,48),tempi(3,3),v3(3),v4(3),velred(3)
- integer kvecop(48),f,total_arms
- integer, allocatable :: visit_count(:)
+ real(r15) tempi(3,3),v3(3),v4(3),velred(3)
+ integer f
  real tim
  logical found
 
@@ -163,7 +162,7 @@
   write(uio ,8)' xagne, T_D(K) =',xagne,t_debye
 
 
-  call elastic_longwave(uio,rotc)   ! C_ij from the sound speeds, E = 0 and with the NA term
+  call elastic_longwave(uio,rotc,elasticc)   ! C_ij from the sound speeds, E = 0 and with the NA term; moduli table
   close(uio)
 
 ! now calculating average sound speeds and Debye temperature along 100, 110, and 111
@@ -264,82 +263,36 @@
   call write_dos(udos)
   close(udos)
 
-! -------------- THERMAL CONDUCTANCE : count number of modes along "normal" direction  
-! 
-! first normalize the normal vector
+! -------------- THERMAL CONDUCTANCE (ballistic, Landauer): channels per unit area normal to "normal"
+! M(om)/A = 2 pi sum_lambda int d3k/(2pi)^3 delta(om-om_k,lambda) |v_k,lambda.n|/2   (|v.n|/2 = v.n for v.n > 0 summed
+! over the FBZ, since v(-k) = -v(k)). With (1/N) sum_k = V int d3k/(2pi)^3 and om in 1/cm (delta(om) = delta(nu)/(2 pi c)):
+! M/A = [ (1/N) sum_k delta(nu-nu_k) |v.n|/2 ] / (c V)   (1/A^2; v in m/s, c in m/s, V in A^2 cm).
+! In 1D it is (number of branches crossing om with v > 0)/(cross section): an integer per cell if the bands do not
+! disperse transversely. The k sum is done by tetrahedra (tet_sum) on the mesh kpc; frequencies and velocities on the
+! mesh come from the IBZ by the Laue operation of each mesh point: v(R k) = R v(k) (also for R = -S, time reversal).
   normal=normal/(length(normal)+1d-12)
-  allocate(visit_count(nkc))
   dos = 0
-  do j=1,-1 !ndyn  ! sum over bands
-     eig=0d0; afunc=0d0; visit_count=0; total_arms=0
-     do k=1,nibz   ! sum over k vectors in the irreducible wedge
-        call getstar(kibz(:,k),primitivelattice,narms,kvecstar,kvecop)
-        if(debug_kpoints) then
-          total_arms=total_arms+narms
-          if(abs(narms/dble(nkc)-wibz(k)) .gt. 1d-6) then
-             write(*,5) 'ERROR: weight mismatch for IBZ point ', k,narms/real(nkc),wibz(k),narms/real(nkc)-wibz(k)
-          endif
-        endif
-        do ll=1,narms  ! sum over the stars of kibz obtained by symmetry
-           vkms = matmul( op_kmatrix(:,:,kvecop(ll)) , velocibz(:,j,k) )
-           q2   = matmul( op_kmatrix(:,:,kvecop(ll)) , kibz(:,k) )
-! id this kibz and arm with actual k
-           found=.false.
-           do l=1,nkc
-              if(length(kpc(:,l)-q2).lt.1d-6) then
-                 found=.true.
-                 exit
-              endif
-           enddo
-           if(.not. found) then
-              write(*,5)'could not find k corresponding to kibz,arm ',ll,kibz(:,k)
-           !  stop
-           else
-              visit_count(l)=visit_count(l)+1
-           endif
-           if (l.le.nkc) then
-              eig(l) = mysqrt(eivalibz(j,k)) * cnst
-              afunc(l)=dot_product(normal,vkms) ! weight in front of the delta function
-           else
-              write(*,*) 'Could not find l; stopping!'
-           !  stop
-           endif
-        enddo 
+  do j=1,ndyn  ! sum over bands
+     do l=1,nkc
+        k=mapibz(l)
+        eig(l) = mysqrt(eivalibz(j,k)) * cnst
+        vkms   = matmul(rlaue(:,:,kop_ibz2fbz(l)), velocibz(:,j,k))
+        afunc(l)= abs(dot_product(normal,vkms))/2     ! weight in front of the delta function (m/s)
      enddo
-
-! Now check to see if any l point is visited once and only once
-   if(debug_kpoints) then
-     do l = 1, nkc
-        if (visit_count(l) .eq. 0) then
-           write(*,*) 'ERROR: k-point ', l, ' never visited: ', kpc(:,l)
-        elseif (visit_count(l) .gt. 1) then
-           write(*,*) 'ERROR: k-point ', l, ' visited ', visit_count(l), ' times: ', kpc(:,l)
-        endif
-     enddo
-! Summary check
-     if (total_arms .ne. nkc) then
-        write(*,*) 'ERROR: sum of star sizes = ', total_arms, ' != nkc = ', nkc
-        stop
-     endif
-     if (sum(visit_count) .ne. nkc) then
-        write(*,*) 'ERROR: total visits = ', sum(visit_count), ' but nkc = ', nkc
-        stop
-     endif
-     if (any(visit_count .ne. 1)) then
-        write(*,*) 'ERROR: visit_count is not uniformly 1'
-        stop
-     endif
-     write(*,*) 'OK: all ', nkc, ' k-points visited exactly once'
-   endif
-
      do i=1,wmesh
-        call tet_sum(om(i),nkc,eig,afunc,dos(j,i))  ! tetrahedron DOS
-        dos(0,i)=dos(0,i)+dos(j,i)
+        call tet_sum(om(i),nkc,eig,afunc,dos(j,i))
      enddo
   enddo
-
+  dos = dos/(c_light*volume_r0*1d-8)    ! channels per A^2
+  do i=1,wmesh
+     dos(0,i)=sum(dos(1:ndyn,i))
+  enddo
   open(udos,file='conductance.dat')
-  call write_dos(udos)
+  write(udos,'(a,3(1x,f9.5))')'# ballistic channels per A^2 of cross section normal to n =',normal
+  write(udos,'(a)')'# om(1/cm), M_total(om)/A (1/A^2), M_lambda(om)/A for each band lambda (sorted by frequency)'
+  do i=1,wmesh
+     write(udos,'(g11.4,99(1x,g13.6))')om(i),(dos(j,i),j=0,ndyn)
+  enddo
   close(udos)
 
 2 format(a,2i5,9(1x,f10.5))
@@ -2347,7 +2300,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 
  end subroutine sound_speeds
 !============================================================
- subroutine elastic_longwave(uio,rotc)
+ subroutine elastic_longwave(uio,rotc,cbr)
 !! elastic constants and the deviatoric stress from the long-wave limit of the code's own dynamical matrix
 !! (the one of the band structure: fitted FC2 + Ewald/NA term), 2026-11-02 (user's request).
 !! Along 13 directions qh (axes, face and body diagonals) the acoustic matrix A(qh) (omega^2 = q^2 eig A,
@@ -2375,9 +2328,11 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  use gruneisen_rules, only : dynmat_routine, acoustic_tensor
  implicit none
  integer, intent(in) :: uio
- real(r15), intent(in) :: rotc(3,3)
+ real(r15), intent(in) :: rotc(3,3),cbr(6,6)   ! cbr: the bracket-route C (crystal frame) printed above, for the table
  procedure(dynmat_routine) :: get_dynmat
  integer, parameter :: nd=13
+ real(r15) cmod(6,6,3),tab(11,3)
+ character(len=14) colh(3)
  real(r15) dirs(3,nd),qh(3),mass(natom_prim_cell),rho,conv,gsize,gam(3,3,nd),eg(3), &
  &   ata(36,36),atai(36,36),atb(36),row(36),x(36),bb(6,6),b4(3,3,3,3),dl(3,3), &
  &   sm(6,6),smi(6,6),sb(6),sr(6),sl(3,3),sf(3,3),sfd(3,3),pr,res,nrm, &
@@ -2530,8 +2485,31 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
     do i=1,6
        write(uio,'(6(1x,f10.3))') (merge(cc(i,j),0d0,abs(cc(i,j)).ge.1d-3*maxval(abs(cc))),j=1,6)
     enddo
+    cmod(:,:,mode+1)=cc
+    colh(mode+1)='long-wave'
+    if (born_flag.ne.0 .and. ewald_no_macro) colh(mode+1)='long-wave E=0'
+    if (born_flag.ne.0 .and. .not.ewald_no_macro) colh(mode+1)='long-wave NA'
  enddo
  ewald_no_macro=.false.
+
+! moduli of each C (crystal frame), same formulas as the bracket-route lines above (2026-11-03, user)
+ cmod(:,:,1)=cbr; colh(1)='brackets'
+ do mode=1,nmode+1
+    call moduli_from_c(cmod(:,:,mode),tab(:,mode))
+ enddo
+ write(uio,*)'ELASTIC_MODULI: from each C_ij above (GPa; crystal frame; Hill = (Voigt+Reuss)/2)'
+ write(uio,'(a,3(1x,a14))')'                                        ',(colh(mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Voigt bulk modulus                     ',(tab(1,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Reuss bulk modulus                     ',(tab(2,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Hill  bulk modulus B                   ',(tab(3,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Voigt shear modulus                    ',(tab(4,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Reuss shear modulus                    ',(tab(5,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Hill  shear modulus G                  ',(tab(6,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Hill  Young modulus 9BG/(3B+G)         ',(tab(7,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Hill  Poisson ratio (1.5B-G)/(3B+G)    ',(tab(8,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Poisson ratio -S12/S11                 ',(tab(9,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Anisotropy ratio 2C44/(C11-C12)        ',(tab(10,mode),mode=1,nmode+1)
+ write(uio,'(a,3(1x,f14.4))')' Universal anisotropy 5GV/GR+BV/BR-6    ',(tab(11,mode),mode=1,nmode+1)
 
  contains
  real(r15) function e6(m,p,q)
@@ -2541,6 +2519,30 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  if (voigt(p,q).eq.m) e6=1
  end function e6
  end subroutine elastic_longwave
+!============================================================
+ subroutine moduli_from_c(c,t)
+!! isotropic averages of a Voigt elastic tensor c (GPa), the formulas of the mech.dat lines of mechanical:
+!! t = BV, BR, BH, GV, GR, GH, E_H = 9BG/(3B+G), nu_H = (1.5B-G)/(3B+G), -S12/S11, 2C44/(C11-C12),
+!! universal anisotropy 5 GV/GR + BV/BR - 6 (Ranganathan & Ostoja-Starzewski 2008; 0 for isotropic)
+ use constants, only : r15
+ implicit none
+ real(r15), intent(in) :: c(6,6)
+ real(r15), intent(out) :: t(11)
+ real(r15) s(6,6),w(6,6)
+ w=c
+ call inverse_real(w,s,6)      ! inverse_real overwrites its first argument
+ t(1)=sum(c(1:3,1:3))/9
+ t(2)=1/sum(s(1:3,1:3))
+ t(3)=(t(1)+t(2))/2
+ t(4)=(c(1,1)+c(2,2)+c(3,3)-c(1,2)-c(2,3)-c(3,1)+3*(c(4,4)+c(5,5)+c(6,6)))/15
+ t(5)=15/(4*(s(1,1)+s(2,2)+s(3,3))-4*(s(1,2)+s(2,3)+s(3,1))+3*(s(4,4)+s(5,5)+s(6,6)))
+ t(6)=(t(4)+t(5))/2
+ t(7)=9*t(3)*t(6)/(3*t(3)+t(6))
+ t(8)=(1.5d0*t(3)-t(6))/(3*t(3)+t(6))
+ t(9)=-s(1,2)/s(1,1)
+ t(10)=2*c(4,4)/(c(1,1)-c(1,2))
+ t(11)=5*t(4)/t(5)+t(1)/t(2)-6
+ end subroutine moduli_from_c
 !============================================================
  subroutine QHA_free_energy_vs_strain(nk,wk,ndyn,eival,grin,temprk,eq_free,eq_etot,eq_cv,eq_cp,eq_vol,entropy,cvte,eq_grun,boft,uio)
 !! Quasi-harmonic thermodynamics at temperature temprk (rewritten 2026-11-01 with the user):
