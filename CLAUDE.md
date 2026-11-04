@@ -584,6 +584,26 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   formula's FC (Z1 Z2)_ac d_b d_c phi is not symmetric (xz 0.170, zx 0.188) and differs from the Z1 T Z2^T
   added back to D (xz = zx = 0.179); q=0 sums agree only by symmetry. So born_flag 2 subtracts a harmonic part
   /= the D_NA added back when Z is anisotropic (possibly the BZO zone-boundary OPEN item; not tested).
+- BUG fixed 2026-11-03 (GaN, user's run): dfc_hyb (Phi_B - Phi_m, ewald_born.f90) was a saved array computed on the
+  first subtract_coulomb_force call only; with two POSCAR/FORCEDISP pairs (24 and 72 atoms) the second supercell read
+  past its end: bforce of structure 2 garbage (-3.6e5), fit error 2.98 / 3.24 / 712 / 4.95 % on identical runs
+  (user's 655 %), one segfault, one hang. Now computed per call (per supercell) and freed. GaN born 2: 1.719 % on
+  3 runs, byte-identical; single-supercell runs byte-identical to before. Found by FOCEX_DUMP_AMAT: only bforce rows
+  of structure 2 differed between runs. -fcheck=all did not report the out-of-bounds read (not checked why).
+  The exact-model tests used one supercell only, so they could not see it.
+- chi (dielectric, 2026-11-03, user): modes now from D at q = 0 with ewald_no_macro (TO; born_flag 2,3,6,7,8), not
+  q = 1e-6*normal (there the mode along normal was LO: GaN Im chi_xx at E1(LO) 726, eps0_xx 8.26 vs eps0_yy 10.01;
+  now both 10.0065, peaks at E1(TO) 553.9 and A1(TO) 529.9, the transverse modes of the old q||x run). Acoustic modes
+  left out by translation_weight, not as bands 1-3. gamma_mode_symmetry(ndn,to): to=.true. writes chi_modes.dat
+  (TO modes, irreps), chi.plt labels the IR-active peaks from it. gamma_modes.dat unchanged.
+- Band Gruneisen divergence (GaN, user's question): gamma = -<e|W|e>/(6 omega^2); the numerator omega^2*gamma is
+  smooth along G-M (-239, -772, -1573, -2553, -3640 1/cm^2), omega^2 crosses 0 between dk 0.052 and 0.069: the spike
+  (-116) is the 1/omega^2 of an unstable harmonic branch, not large anharmonicity.
+- GaN (2026-11-03, open): enforce_inv=1 with rotational rows conflicts with the data: set 2 alone, ranks 1-2:
+  born 0 13.3 %, born 2 22.4 % (translational only, born 2: 7.7 %); ranks 1-3 (FC3 2 shells): born 0 36 %, born 2
+  123 %; translational only, ranks 1-3, both sets: 1.20 %. Cause not found (truncated FC2 of a polar crystal for
+  born 0; for born 2 possibly the Coulomb RHS of the rotational rows, rank 3 in particular). Long-wave C of the
+  born 2 fit: C11 186 < C12 228, C66 -21 GPa, small imaginary TA near Gamma along G-M.
 - born_flag 2 hybrid (2026-11-03, user: "go ahead with the hybrid"; details and tests in
   REFERENCE/exact_model/coulomb/README.md): subtracted F = F_m(x) - F_m(x0) - (Phi_B - Phi_m)u, F_m = Ewald force of
   charges tr(Zi Zj^T)/3 (ewaldforce), Phi_B = Born-dipole FCs (= D_NA added back), Phi_m its trace-model harmonic part
