@@ -35,7 +35,8 @@ Old utility builds were kept in `~/ALADYN/bin/old_2026-10-23/`. Tags (2026-10-23
 versioned separately, focex-agent-1.0, focex-agent-1.1 (thermacond task; `__version__` in focex-agent.py and diagnose.py, manual title and
 its Version history section); 1.2 (2026-10-27, snap_000 ISIF=2 -> stress.params; no tag); VASP-Flow v2.6 (at ef92326) and v2.7.
 `FOCEX/Makefile` does **not** include the top-level `make.inc`: it hardcodes
-`FF=gfortran`, `FLAGS=-O2 -fcheck=all`, `exe=focex-$(ver).x`, `DESTDIR ?= ~/ALADYN/bin`
+`FF=gfortran`, `FLAGS=-O3 -fopenmp` (since 2026-11-04; `make DEBUG=1`: `-O2 -fcheck=all -fbacktrace -fopenmp`,
+`make clean` when switching), `exe=focex-$(ver).x`, `DESTDIR ?= ~/ALADYN/bin`
 (a test build in a copied tree still moves its binary there: use `make DESTDIR=<scratch>`; 2026-11-03 a test
 build replaced the installed focex-9.5.x). It has
 CRLF line endings. The utility programs are separate
@@ -63,6 +64,32 @@ FOCEX takes no arguments and no stdin. Run it in a directory holding:
 `structure.params`, `dielectric.params`, `latdyn.params`, `kpbs.params`,
 `default.params`, `POSCAR1`, `FORCEDISP1` (plus `POSCARi`/`FORCEDISPi` for
 extra supercells).
+
+## Speed: OpenMP, -O3, large files (2026-11-04, user)
+
+- Released as FOCEX 9.7 (tag focex-9.7, 2026-11-04, user approved); the "After 9.6" items are in 9.7.
+- FOCEX 9.8 (2026-11-05): exact Coulomb relaxation by Broyden, relax-only reruns (see the relaxation section).
+
+- Rule (user): OpenMP loops must give the same numbers as the serial code. Every parallel loop is over
+  independent outputs (each element computed by one iteration, sums kept in their old order), checked
+  byte for byte with `cmp` on the outputs. A change that only reorders sums is reported with its size.
+- Threads: `common/omp_threads.f90` (FOCEX and THERMACOND). `FOCEX_NUM_THREADS` / `TCOND_NUM_THREADS` if
+  set; 1 under an MPI launcher (OMPI_COMM_WORLD_SIZE, PMI_SIZE, MPI_LOCALNRANKS; THERMACOND also nprocs > 1);
+  `SLURM_CPUS_PER_TASK`; else cores - max(1,cores/5), i.e. leave ~20 % for other work (user: 8 of the Mac's
+  10). OMP_NUM_THREADS is not used (the user's ~/.bashrc sets it to 1 for MPI codes). Printed in log/times.dat.
+- FOCEX svdcmp (svd_ridge.f90): right Householder step by column blocks + OpenMP over columns, bit-identical
+  (scratch driver 3000x1200, 6000x2400; HfO2r all outputs). Batching the QR rotations was tried: slower, dropped.
+  `kernel_and_particular`: one SVD gives the kernel and xpart (particular_solution did a second SVD of the
+  same matrix). U, V dumps (elimination.dat, matrix_svd-*.dat; 2.1 GB + 572 MB for HfO2r) only with verbose.
+- -O3 vs -O2 -fcheck=all: FCs, frequencies, thermo identical (4 regression cases, HfO2r); mech.dat/log
+  differ only in quantities that are 0 (1e-9). HfO2r relax: 7843 s -> 6520 s (-O3) -> 1596 s (8 threads).
+  Left: building the rotational rows (735 s), translational rows (247 s), force rows, all serial.
+- THERMACOND (`-fopenmp`, -O2 kept): threads in calculate_w3_ibz_split_sq (q2 loop), calculate_FGR_mpi2
+  ((jj,kk); module array `tet` is `!$omp threadprivate`, copyin), CollisionMatrix_mpi (n2 loop, block offsets
+  in closed form d=3((n-1)ndn+l-1)+1), update_mpi ((l1,xyz)). Ge j2_6, j3_4 serial and MPI -np 3: every
+  output file byte-identical to the old build. 8 threads: j2_6 83.2 -> 12.5 s, j3_4 27.6 -> 6.3 s.
+  CG (cg.f90, dense matmul on root) left serial: ~2 ms here ("direct solution" in times.dat).
+- THERMACOND prints `reading 0 <garbage>` (modules.f90:853): nkdir, ndir printed before they are read. Harmless.
 
 ## The Ge example — verified reference
 
@@ -584,7 +611,7 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   formula's FC (Z1 Z2)_ac d_b d_c phi is not symmetric (xz 0.170, zx 0.188) and differs from the Z1 T Z2^T
   added back to D (xz = zx = 0.179); q=0 sums agree only by symmetry. So born_flag 2 subtracts a harmonic part
   /= the D_NA added back when Z is anisotropic (possibly the BZO zone-boundary OPEN item; not tested).
-- BUG fixed 2026-11-03 (GaN, user's run): dfc_hyb (Phi_B - Phi_m, ewald_born.f90) was a saved array computed on the
+- BUG fixed 2026-11-03 (GaN, user's run): dfc_hyb (Phi_C - Phi_m, ewald_born.f90) was a saved array computed on the
   first subtract_coulomb_force call only; with two POSCAR/FORCEDISP pairs (24 and 72 atoms) the second supercell read
   past its end: bforce of structure 2 garbage (-3.6e5), fit error 2.98 / 3.24 / 712 / 4.95 % on identical runs
   (user's 655 %), one segfault, one hang. Now computed per call (per supercell) and freed. GaN born 2: 1.719 % on
@@ -620,7 +647,7 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   u0(atom 2)_z = 1.05e-6 A (cause unknown). Exact ZnO+Coulomb ranks 1-4 regression: FCs 8e-10 rel, freqs identical.
 - enforce_inv=1, born_flag 2: max|C xpart - d| = 2.5e-3 eV (GaN): rotational rows' Coulomb RHS (|b| <= 0.22)
   inconsistent with the translational rows at ~1 %; Huang rows consistent (2e-7). Z*, eps replaced by their traces:
-  2.4e-7. So the cause is the tensor anisotropy (subtracted model: harmonic part full-tensor Phi_B, anharmonic part
+  2.4e-7. So the cause is the tensor anisotropy (subtracted model: harmonic part full-tensor Phi_C, anharmonic part
   trace charges). OPEN, user to decide the treatment. User first said no 9.6 until resolved;
   on 2026-11-04 the user asked to tag 9.6 now with these items open.
 - 9.6 (2026-11-04, user): which positions are used where (read from the code). symmetry_init builds atompos from
@@ -629,11 +656,37 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   translational rows have no positions. Displacements stay FORCEDISP - POSCAR (read_force_position_data:
   dsp - atom_sc%equilibrium_pos) and forces as read. FC1: the irreducible FC1 obey the symmetry, but sum_tau
   Phi_tau = 0 is the rank-1 translational row, exact only with enforce_inv 1/2 (GaN enforce_inv 0: -2e-5 eV/A).
+- After 9.6 (2026-11-04, user): (1) relax_reference subtracts the average force per atom from FC1 before relaxing
+  (sum Pi = 0; logged before/after); fc1_unrelaxed.dat keeps the fit; pi_prime still removes the net force of the
+  Phi S + ... terms (FC2-4 ASR inexact with enforce_inv 0), printed at the end. Wording corrected: the relaxation
+  never removed the net force from the FCs, only ignored it. (2) Born charges on (born_flag /= 0, Z /= 0): the
+  bracket-route C and everything from it (moduli, sound speeds, Debye T, B, B0') go to the log only, with a
+  warning; mech.dat keeps ELASTIC_LONGWAVE and the moduli table without the bracket column. Bracket sums use the
+  fitted FC2 only (get_phi_zeta_Xi: fcs). NOT changed: QHA uses rbulkmod/hbulkmod and B0' of the bracket route.
+  (3) cubic_elastic call commented: b0p always overwritten by pressure_derivative_b (no early return) when FC3 is
+  in, and the QHA uses 1+2 gamma without FC3; its value was wrong (ZnO -216.6 vs 3.57).
+  (4) Log comments for the Huang numbers and the Qiu lines. (5) ELASTIC_LONGWAVE: pass label (E = 0 / NA) now
+  before its rho v^2 < 0 warnings (they used to appear under the previous block). ZnO (user's DFT, relaxed,
+  1 1 0 1): the E = 0 C is unstable along 101/111 (C33 45, C13 141); negative log sound speeds come from the
+  bracket C (C44 -31.5, C66 -33.2), sound_speeds itself checked by hand (mysqrt = -sqrt|x|).
+  (6) fc2range = 0 range from the largest-volume supercell: confirmed by swapping the GaN POSCAR/FORCEDISP order
+  (same lgridmax, 186 kept FC2, fc2 to 1.2e-8); log line of find_WS_largest_SC printed i instead of imax (fixed).
+  (7) sound_speeds: log note for rho v^2 < 0. (8) OPEN: relax_reference has no Coulomb/Born term: with born_flag 2
+  it relaxes with the short-range FC2 only (gradient misses Phi_C S, strain Hessian misses the Born brackets).
+  Relaxation tested only on the exact ZnO model without Coulomb; not on monoclinic or with charges.
+- 2026-11-04 (afternoon): relax_reference now has Phi_C (born_flag 2): phi_c (lr_c at q = 0, E = 0, self term
+  by ASR -- first version overwrote it: sum_tau phi_c 4.6, Ga pair split 1.6e-5 A; fixed, 6e-15), q_c (lr_moments),
+  a_c (lr_brackets), r -> F r when deformed; Psi_C, Chi_C empty term lists. GaN strain xx/zz 1.46e-3/-2.35e-3
+  -> 5.9e-6/6.8e-4. sgfract re-derived after relaxing (GaN relaxed had no gamma_modes.dat/chi_modes.dat: 6_3
+  translation off by 1.7e-3 > tol_sym, also in 9.6). Supercell inconsistency messages (read_supercell volume
+  check, report_unmapped in check_input_poscar_consistency_new). Monoclinic test model HfO2r (setup.py, model3
+  'Rb' option), run_HfO2r(_q): results pending at this commit. Note: coulomb_lr keeps the reference positions
+  after a relaxation (ready flag), used by the mech.dat Huang/rotational checks.
 - Night 2026-11-04 (user asleep; asked: commit and push if diagnosed and fixed, report what/how/tests):
   exact monoclinic HfO2 (ranks 1-3, stressed, +/- point charges), structure.params positions perturbed by 5e-5 A:
   9.5 fits 92.5 % / 1429 %, FC2 wrong by 0.91 / 7.6 rel; new code 0.000 %, FC2 1.7e-6 rel (the undetectable
-  symmetric part of the perturbation). relax_reference pi_prime removes the net force (soft-fit ASR error;
-  had left 1e-6 A between equivalent Ga). Cross-validation: Huang neutral for force prediction, rotational rows
+  symmetric part of the perturbation). relax_reference pi_prime ignores the net force (it cannot be
+  relaxed; soft-fit ASR error had left 1e-6 A between equivalent Ga; the fitted FCs keep it). Cross-validation: Huang neutral for force prediction, rotational rows
   double the held-out error (open). Record: FOCEX/REFERENCE/exact_model/symmetrize/README.md. Manual entry
   "After 9.5 (not tagged)"; Makefile ver stays 9.5 (user: no 9.6 until everything is resolved).
 - Z*/eps symmetrization (check_born_symmetry, ios.f90; 2026-11-03, user; uncommitted): group average after the ASR,
@@ -647,10 +700,10 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   born 0; for born 2 possibly the Coulomb RHS of the rotational rows, rank 3 in particular). Long-wave C of the
   born 2 fit: C11 186 < C12 228, C66 -21 GPa, small imaginary TA near Gamma along G-M.
 - born_flag 2 hybrid (2026-11-03, user: "go ahead with the hybrid"; details and tests in
-  REFERENCE/exact_model/coulomb/README.md): subtracted F = F_m(x) - F_m(x0) - (Phi_B - Phi_m)u, F_m = Ewald force of
-  charges tr(Zi Zj^T)/3 (ewaldforce), Phi_B = Born-dipole FCs (= D_NA added back), Phi_m its trace-model harmonic part
+  REFERENCE/exact_model/coulomb/README.md): subtracted F = F_m(x) - F_m(x0) - (Phi_C - Phi_m)u, F_m = Ewald force of
+  charges tr(Zi Zj^T)/3 (ewaldforce), Phi_C = Coulomb dipole FCs (= D_NA added back), Phi_m its trace-model harmonic part
   (hybrid_harmonic, d2ewapot). Invariance rows get RHS -A x_sub whenever they are included (no switch, user):
-  Huang -(S_B(ab,gd)-S_B(gd,ab)) (setup_amatrix), rank-2 rotational -M:eps (invariance_ranks), S_B and M from
+  Huang -(S_C(ab,gd)-S_C(gd,ab)) (setup_amatrix), rank-2 rotational -M:eps (invariance_ranks), S_C and M from
   coulomb_lr.f90 (small-q E=0 Ewald). mech.dat Huang/rotational checks add the same terms. Exact tests (point charges,
   ZnO ranks 1-4, HfO2 cubic ranks 1-3): exact to the printed digits; each RHS is needed. Rank-3+ rotational rows still
   homogeneous at first; since 2026-11-03 rank-3 rows get -A_full x_sub too (lr_rot3_pair / lr_rot3_onsite; checked
@@ -882,6 +935,13 @@ myfc2_value%phi / myfc3_value%psi / myfc4_value%chi, GradientV_utau / GradientV_
 - TO CHECK 4: mechanical2 uses atld0 - QGQ - sigma0(be,ga) delta(al,de): the pre-9.2 FOCEX form (Sym(A) -
   stress term) gave wrong off-diagonal/shear constants; not compared.
 - Cubic "gradient w.r.t strain, term 2" (IF found ... END IF) is empty; intent unknown.
+- PROBLEM 5 (2026-11-05, read, not run; user: fix later): the static energy in GetV_avg_And_GradientV_avg
+  (VA_math.f95 ~1440) is -1/4 (S_j-S_i) Phi (S_j-S_i) = 1/2 u Phi_sym u, the form found wrong in FOCEX on
+  2026-11-02 (drops the Cartesian-antisymmetric part of each FC2 block; exact ZnO model 49.91 vs 53.96 eV), so the
+  strain energy and GradientV_eta are wrong off the Cauchy case; the cubic static term uses a similar difference
+  form (-1/12 Psi ...) and GradientV_eta absolute R+tau factors (not checked to be the derivative of its V).
+  GradientV_utau (Phi (S_j - S_tau)) is right. Fix with FOCEX's route (relax_reference: Born-Huang c at force-free
+  states, Broyden on (strain, u0)).
 
 ## Relaxing an unrelaxed reference with the fitted FCs (relax_reference.f90, 2026-11-02, user)
 default.params line 5 = 1 (only 1 switches it on; absent/other = off). After the fit: minimize the Taylor
@@ -910,6 +970,23 @@ fit kept as fcN_unrelaxed.dat, fcN_irr_unrelaxed.dat, lat_fc_unrelaxed.dat; POSC
   model_min.py, compare_relaxed.py): FOCEX vs the model's own minimum: strain 7.8e-10, u0 1.3e-9 A, FC2 at the
   minimum 2.7e-6 eV/A^2 (7 printed digits), FC3 5e-7; residual stress 2e-10 GPa, Huang 2e-8 GPa; 3 strain
   steps. Ranks 1-3 only: strain off 1e-5 (FC4 missing). Ge (line 5 absent): elastic constants identical.
+
+- Exact Coulomb in the relaxation (FOCEX 9.8, 2026-11-05, user's design): born_flag 2 with Z* = z 1 (coulx; anisotropic Z*
+  keeps the 2nd-order Phi_C route with a warning). E = E_SR + E_C(X) - E_C(0); E_C = Ewald of the born-2 pair model
+  (c_ij = tr(Zi Zj^T)/3, eps fixed) in the deformed primitive cell (ewald_cell.f90: energy, forces, dE/d eps analytic;
+  log check vs 4-point differences 9e-10 and alpha-independence 2e-13). E_SR = Taylor of the fitted FCs with FC1 -
+  F_C(0) and s0 - sigma_C(0) (coulx_setup). That split is required: with the total FC1/stress the short-range part is
+  not rotationally invariant and the stress formula on its force-free path was 0.17 eV/cell off (found by Python on the
+  exact model: path state force-free to 8.5e-9, its dE/deta wrong). X = (6 Voigt strains, u0 atoms 2..), G = dE/dX,
+  bro90 (SCOP8, broyden.f90) on -H0^-1 G (H0 = reference Hessian with Phi_C). dE_SR/deta at X: short-range force-free
+  path u0*(eta) (dsdt/relax_u, Coulomb off; sr_path_to) gives V sigma F^-T, then + int Q^T du from u0* to u0 (Simpson).
+  dsdt's strain rate is now (dstr^T F + F^T dstr)/2 (was (dstr F + F dstr)/2: same for the symmetric Newton steps).
+  Checked (compare_relaxed.py, exact HfO2r + point charges): strain 2.7e-9, u0 6.5e-9 A, FC2 1.1e-7, FC3 9.4e-8
+  (was 1.4e-4, 6.4e-3, 5.8e-3, 1.6e-2); Broyden 14 steps; FOCEX's Coulomb dE/de at reference and relaxed state =
+  Python Ewald to 7 digits. No-charge HfO2r unchanged (relax-only rerun: 1.3e-9 / 2.3e-9 / 9e-8 / 9e-8).
+- Relax-only rerun (9.8): every included rank include_fc=2 -> focex.f90 skips force data, invariance rows and fit
+  (nindepfc = 0), then merge_given_fcs and relax_reference. Use fcN_unrelaxed.dat -> fcN.dat, lat_fc_unrelaxed.dat ->
+  lat_fc.dat. HfO2r: 219 s instead of 33 min; same strain as the full run to 1e-7 (FCs read at 8 digits).
 
 ## IR / Raman activity at Gamma (gamma_mode_symmetry, dynamical.f90, 2026-11-02, user)
 Called after dielectric; writes gamma_modes.dat. D at exactly q = 0 (NA term direction-averaged: keeps the

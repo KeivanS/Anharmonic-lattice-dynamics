@@ -91,7 +91,7 @@ conventional cubic cell, :math:`a = 5.7022565` Å) and 36 snapshots.
    # after compiling (see the Installation chapter)
    mkdir -p ~/runs/Ge && cd ~/runs/Ge
    cp <path-to-repo>/FOCEX/example/Ge/{structure.params,dielectric.params,latdyn.params,kpbs.params,default.params,POSCAR1,FORCEDISP1} .
-   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-9.6.x
+   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-9.8.x
 
 On a single modern core the run takes a few minutes. It should end with
 
@@ -687,7 +687,7 @@ only the first line matters.
   non-analytical term is added back when the dynamical matrix is built. This is
   the recommended setting for polar materials. The subtracted force is that of point charges
   with strength tr(Z_i Z_j^T)/3 (Ewald sum, screened by epsilon), with its harmonic part replaced by the
-  Born-dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
+  Coulomb dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
   what is added back. The rotational and Huang invariance rows then apply to the sum of the
   short-range and Coulomb parts: their right-hand sides carry the Coulomb contribution.
 * ``born_flag`` larger than 2 — not recommended (development variants of the subtraction scheme);
@@ -804,11 +804,21 @@ constants (since 2026-11-02):
 FOCEX then minimizes the energy of the fitted Taylor expansion with respect to a homogeneous strain
 :math:`\eta` and the internal displacements :math:`u^0` (static displacement
 :math:`S = \eta (R+\tau) + u^0`, as in the ALATDYN paper and SCOP8), starting from the residual forces
-(FC1) and the reference stress of ``stress.params`` (without that file: estimated from FC1). The force
+(FC1) and the reference stress of ``stress.params`` (without that file: estimated from FC1). A net force
+cannot be relaxed (it would translate the crystal): before relaxing, the average force per atom is
+subtracted from FC1, so that :math:`\sum_\tau \Pi_\tau = 0` (already exact with ``enforce_inv`` 1-3; with
+0 the fitted sum is printed in the log). The force
 constants are re-expanded about the relaxed structure, :math:`\Phi' = \Phi + \Psi S + \chi S S/2`,
 :math:`\Psi' = \Psi + \chi S`, :math:`\Pi' \approx 0`, and everything after the fit (phonons,
 elastic constants, Grüneisen parameters, QHA, ``fcN.dat``) uses the relaxed structure and these FCs;
-``stress.params`` is then taken as zero. The fit of the unrelaxed reference is kept in
+``stress.params`` is then taken as zero. With ``born_flag = 2`` and Born charges proportional to the
+identity (:math:`Z^* = z\,\mathbb{1}`), the energy is the Taylor expansion of the fitted short-range FCs plus the
+full Ewald energy of the charges at the deformed cell and positions (the Coulomb model the fit subtracts);
+strain and :math:`u^0` are found together by Broyden's method. With anisotropic :math:`Z^*` the Coulomb FCs
+:math:`\Phi_C` (at zero macroscopic field) are added to second order only (warning in the log). To relax
+again without refitting, put the ``fcN_unrelaxed.dat`` and ``lat_fc_unrelaxed.dat`` of the earlier run in a
+new folder as ``fcN.dat`` and ``lat_fc.dat`` and set ``include_fc = 2`` for every fitted rank (line 4):
+FOCEX then reads the FCs, skips the fit (``FORCEDISP`` is not read) and relaxes. The fit of the unrelaxed reference is kept in
 ``fcN_unrelaxed.dat``, ``fcN_irr_unrelaxed.dat`` and ``lat_fc_unrelaxed.dat``; the relaxed cell and
 positions are written to ``POSCAR_relaxed``; the log lines start with ``RELAX_REFERENCE``. It needs FC3
 (and FC4 for :math:`\Psi'`) to change the FCs. The Born charges and dielectric tensor are not changed.
@@ -843,7 +853,7 @@ input files in one directory, ``cd`` into it and run the binary.
    ls
    # default.params  dielectric.params  kpbs.params  latdyn.params
    # structure.params  POSCAR1  FORCEDISP1
-   ~/ALADYN/bin/focex-9.6.x | tee focex.out
+   ~/ALADYN/bin/focex-9.8.x | tee focex.out
 
 The run is serial and memory-bound: the largest array is the fit matrix, of
 size (number of force components + constraints) × (number of independent FCs).
@@ -1000,9 +1010,15 @@ Phonons and thermodynamics
     seen in sound speeds and is taken from the residual stress. A negative :math:`\rho v^2` is
     reported as a warning (unstable long waves). ``ELASTIC_MODULI`` (last): the Voigt/Reuss/Hill
     bulk and shear moduli, Young modulus, Poisson ratios, :math:`2C_{44}/(C_{11}-C_{12})` and the
-    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` of each of these C side by side (brackets,
-    long-wave, and with Born charges long-wave E = 0 and with the NA term), all in the crystal
-    frame. They are averages of a stable crystal: meaningless if C is not positive definite.
+    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` of each of these C side by side (``FC2 sums``:
+    the elastic tensor above, from lattice sums of the fitted FC2; long-wave; with Born charges
+    long-wave E = 0 and with the NA term), all in the crystal frame. They are averages of a stable
+    crystal: meaningless if C is not positive definite.
+    With Born charges (``born_flag`` not 0 and charges not zero) the fitted FC2 is only the
+    short-range part (``born_flag = 2``) or is cut at its range, so the elastic tensor from its
+    sums, and what is derived from it (moduli, sound speeds, Debye temperature), are written to the
+    log only, with a warning: use the long-wave E = 0 constants, which include the Coulomb part.
+    The QHA then also takes its bulk modulus and sound speeds from the E = 0 constants.
 
 ``thermo_QHA.dat``
     Quasi-harmonic thermodynamics versus temperature, one line per temperature:
@@ -1074,14 +1090,15 @@ Diagnostics
     see where the error turns over. See :ref:`LASSO <focex-lasso>`.
 
 ``times.dat``
-    Wall/CPU time after each stage of the run — the place to look when a run
-    seems stuck.
+    CPU time after each stage of the run (summed over the threads), wall time after the
+    SVDs, and the number of threads — the place to look when a run seems stuck.
 
 ``maps.dat``, ``corresp.dat``, ``amatrx.dat``, ``matrix_svd-all.dat``, ``symmetry.dat``, ``elimination.dat``
     Internal tables (symmetry mapping of the FCs, the fit matrix itself, the U
     and V matrices of the SVD, the space-group operations, the kernel used to
-    enforce invariances). They can be very large and are only needed for
-    debugging.
+    enforce invariances), only needed for debugging. The U and V matrices
+    (``matrix_svd-*.dat`` and most of ``elimination.dat``, GB for thousands of FCs) are
+    written only with verbose on (``structure.params``, line 7).
 
 ``atompos.xyz``, ``poscar.xyz``, ``primlatt.xyz``, ``supercell_*.xyz``, ``latfc.xyz``, ``rgrid*.xyz``, ``ggrid*.xyz``, ``WS*_boundary.xyz``
     Structures, real- and reciprocal-space grids and Wigner-Seitz cell
@@ -1310,14 +1327,40 @@ needs.
 Version history
 ---------------
 
+9.8 (2026-11-05)
+    Relaxation with ``born_flag = 2`` and :math:`Z^* = z\,\mathbb{1}`: full Ewald energy of the charges at
+    the deformed cell and positions instead of the Coulomb energy to second order, strain and positions
+    solved together by Broyden's method. Exact charged HfO\ :sub:`2` model: strain off by 3e-9 (was 1.4e-4),
+    positions by 6e-9 Å (was 6e-3 Å). With every rank read (``include_fc = 2``) the fit is skipped, so a
+    relaxation can be rerun from earlier FCs in minutes.
+
+9.7 (2026-11-04)
+    OpenMP: the SVDs of the fit run on threads, and the default build is ``-O3 -fopenmp``
+    (``make DEBUG=1``: the checked build). The number of threads is chosen by the program
+    (``FOCEX_NUM_THREADS``; see :ref:`installation <focex-install>`). The results are
+    unchanged; HfO2 (12 atoms, 5760 FCs) 2 h 11 min -> 27 min on 8 threads. The kernel and the
+    particular solution come from one SVD (were two). The U and V matrices of the SVDs are
+    written only with verbose on (they were several GB). THERMACOND (same version) runs V3,
+    V3·delta, the collision matrix and the iterative update on threads, results unchanged.
+    Before relaxing, the average force per atom is removed from FC1 (:math:`\sum_\tau \Pi_\tau = 0`);
+    the fitted FC1 stays in ``fc1_unrelaxed.dat``. With Born charges the elastic constants from the short-range part of FC2 alone
+    are in the log only, not in ``mech.dat``. The unused and wrong :math:`B_0'` of ``cubic_elastic`` is no
+    longer computed or printed. The log explains the Huang and :math:`Q` checks. With Born charges the
+    QHA takes B0 and the sound speeds from the long-wave E = 0 elastic tensor. Coulomb FCs are written
+    :math:`\Phi_C` (was :math:`\Phi_B`). The relaxation includes the Coulomb FCs (``born_flag = 2``:
+    :math:`\Phi_C` through its lattice sums at E = 0; :math:`\Psi_C`, :math:`\chi_C` zero for now) and
+    updates the fractional translations of the space group to the relaxed cell (before, a strained cell
+    lost the Gamma-mode symmetry: no ``gamma_modes.dat``). A POSCAR inconsistent with ``structure.params``
+    is explained in the log (volume ratio, supercell matrix, the atom off its site and by how much).
+
 9.6 (2026-11-04)
     Positions, Born charges, dielectric tensor and stress averaged over the space group. Positions
     a few :math:`10^{-5}` Å off the symmetry (GaN, ZnO from DFT) made rotational and Huang rows
     that vanish by symmetry nonzero, and the fit or the elastic constants were nonsense (ZnO,
     ``enforce_inv = 1``: 59 %, now 1.3 %). The symmetric positions enter those rows and the
-    relaxation; displacements and forces are used as read. The relaxation removes the net force
-    left when the translational rows (including :math:`\sum_\tau \Phi_\tau = 0` for FC1) are
-    only fitted (``enforce_inv = 0``). Also: the ``born_flag = 2`` correction computed for each
+    relaxation; displacements and forces are used as read. The relaxation ignores a net force (it
+    cannot be relaxed) left when the translational rows (including :math:`\sum_\tau \Pi_\tau = 0`
+    for FC1) are only fitted (``enforce_inv = 0``); the fitted FCs keep it. Also: the ``born_flag = 2`` correction computed for each
     supercell (several supercells gave wrong forces); :math:`\chi(\omega)` from the TO modes;
     elastic moduli for each elastic tensor in ``mech.dat``.
 
