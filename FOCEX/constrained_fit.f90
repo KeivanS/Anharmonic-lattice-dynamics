@@ -111,6 +111,65 @@
 
  end subroutine fit_kernel_basis
 !===============================================================================
+ subroutine lasso_support_errors(nrow,ncol,nker,a,b,kernel,x,svdcut,sigx)
+!! Standard errors of a LASSO solution x (enforce_inv=2,3; 2026-11-06, user: sd was 0 there).
+!! Support S as in lasso_constrained: |w_j x_j| > 1d-8 max, w_j = column rms of a (floored).
+!! Least squares on S with the invariances exact: x + K N z, N = null space of the rows of K
+!! off S (null_space_qr, as refit_support), by fit_kernel_basis on the basis K N; s^2 from the
+!! residual of that refit. enforce_inv=3: x is that refit, so this is its standard error.
+!! enforce_inv=2: the error the refit would have; neither includes the selection itself or
+!! the LASSO shrinkage. x is not changed.
+ use constants, only : r15
+ use ios, only : ulog
+ use lasso_constrained, only : null_space_qr
+ implicit none
+ integer, intent(in) :: nrow,ncol,nker
+ real(r15), intent(in) :: a(nrow,ncol),b(nrow),kernel(ncol,nker),x(ncol),svdcut
+ real(r15), intent(out):: sigx(ncol)
+ real(r15), allocatable :: w(:),bt(:,:),nb(:,:),kn(:,:),dx(:)
+ logical, allocatable :: sel(:)
+ real(r15) error,ermax,sig
+ integer i,j,m,p
+
+ sigx=0
+ if(nker.le.0) return
+ allocate(w(ncol),sel(ncol))
+ do j=1,ncol
+    w(j)=sqrt(dot_product(a(:,j),a(:,j))/nrow)
+ enddo
+ if(maxval(w).le.0) then
+    w=1
+ else
+    w=max(w,1d-8*maxval(w))
+ endif
+ sel = abs(w*x) .gt. 1d-8*maxval(abs(w*x))
+ m = count(.not.sel)
+ allocate(nb(nker,nker))
+ if(m.eq.0) then
+    p=nker ; nb=0
+    do j=1,nker ; nb(j,j)=1 ; enddo
+ else
+    allocate(bt(nker,m)) ; i=0
+    do j=1,ncol
+       if(sel(j)) cycle
+       i=i+1 ; bt(:,i)=kernel(j,:)
+    enddo
+    call null_space_qr(nker,m,bt,1d-9,p,nb)
+    deallocate(bt)
+ endif
+ write(ulog,'(a,i7,a,i7,a,i7)')'LASSO_SUPPORT_ERRORS: FCs kept',count(sel),' of',ncol, &
+ &     ', free parameters of the refit on them',p
+ if(p.gt.0) then
+    allocate(kn(ncol,p),dx(ncol))
+    kn = matmul(kernel,nb(:,1:p))
+    call fit_kernel_basis(nrow,ncol,p,a,b-matmul(a,x),kn,svdcut,dx,sigx,error,ermax,sig,'svd-lasso.dat')
+    write(ulog,'(a,g12.4)')'LASSO_SUPPORT_ERRORS: max |refit - LASSO| (not applied)=',maxval(abs(dx))
+    deallocate(kn,dx)
+ endif
+ deallocate(w,sel,nb)
+
+ end subroutine lasso_support_errors
+!===============================================================================
  subroutine lasso_kernel_basis(nrow,ncol,nker,a,b,kernel,x0,nfold,nlam,epsratio,refit, &
  &                             x,mu_opt,nnz,uio)
 !! LASSO on the force constants x themselves with the invariances exact
@@ -128,6 +187,8 @@
  use ios, only : ulog
  use lasso_constrained, only : classo_cv
  use svd_stuff, only : svdcut
+ use params, only : lasso_rule, lasso_l2, include_fc
+ use svd_stuff, only : map
  implicit none
  integer, intent(in) :: nrow,ncol,nker,nfold,nlam,uio
  real(r15), intent(in) :: a(nrow,ncol),b(nrow),kernel(ncol,nker),x0(ncol),epsratio
@@ -135,7 +196,7 @@
  real(r15), intent(out):: x(ncol),mu_opt
  integer, intent(out)  :: nnz
  character(len=16) envv
- integer info
+ integer info, r, colrank(ncol)
 
  call get_environment_variable('FOCEX_LASSO',envv)
  if(trim(envv).eq.'old') then
@@ -154,8 +215,20 @@
     x=x0 ; nnz=0 ; mu_opt=0
     return
  endif
+ colrank=0 ; info=0
+ do r=1,8
+    if(include_fc(r).ne.1) cycle
+    colrank(info+1:min(ncol,info+map(r)%nkeptind))=r ; info=info+map(r)%nkeptind
+ enddo
+ if(info.ne.ncol) then
+    write(ulog,*)'LASSO: FC counts per rank',info,' differ from',ncol,'; one prior width tau for all FCs'
+    colrank=1
+ endif
  call classo_cv(nrow,ncol,nker,a,b,kernel,x0,svdcut,nfold,nlam,epsratio,1d-10,300,refit, &
- &    x,mu_opt,nnz,info,uio)
+ &    x,mu_opt,nnz,info,uio,lasso_rule,colrank,lasso_l2)
+ if(lasso_l2.gt.0) write(ulog,*)'LASSO: L2 (ridge) term on, tau = ',lasso_l2,' x rms of each rank (default.params line 7)' 
+ if(lasso_rule.eq.1) write(ulog,*)'LASSO: lam by the noise test (default.params line 6 = 1), see lasso.dat'
+ if(lasso_rule.eq.1) write(*   ,*)'LASSO: lam by the noise test (default.params line 6 = 1), see lasso.dat' 
  write(ulog,'(a,i6,a,i6,a,es12.4,a,i2)')'LASSO: force constants selected=',nnz,' of ',ncol, &
  &    '  lam=',mu_opt,'  info=',info
  write(*   ,'(a,i6,a,i6,a,i2)')'LASSO: force constants selected=',nnz,' of ',ncol,'  info=',info

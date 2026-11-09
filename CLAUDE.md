@@ -69,6 +69,10 @@ extra supercells).
 
 - Released as FOCEX 9.7 (tag focex-9.7, 2026-11-04, user approved); the "After 9.6" items are in 9.7.
 - FOCEX 9.8 (2026-11-05): exact Coulomb relaxation by Broyden, relax-only reruns (see the relaxation section).
+- FOCEX 9.9 (2026-11-06): SVD cut in a gap (gap_cut) and automatic refit with the measured noise (svd_set,
+  only for the force fits: params svd_noise_check; kept only if it passes the noise test), LASSO errors,
+  noise test for lambda (line 6), SVD filter in LASSO, L2 prior (line 7), FC3/FC4 invariants in trace_fc.dat,
+  sd(8). Technical paper: FOCEX/notes/focex_9x_algorithms.tex.
 
 - Rule (user): OpenMP loops must give the same numbers as the serial code. Every parallel loop is over
   independent outputs (each element computed by one iteration, sums kept in their old order), checked
@@ -110,13 +114,41 @@ match the table. structure.params line 12 there is `0 1 1 1 1 1 1` (outputs iden
 User's rule for the manual: show the working path only, no history or failure lists; fix the
 code/scripts instead (collection scripts in FOCEX/utility now start FORCEDISP1 afresh).
 
+## Symmetry tests of matrices (rule, 2026-11-07, user)
+
+Relative tolerance 1e-6 or larger: a matrix is "not symmetric" only if max|A - A^T| / max|A| > 1e-6 (never an
+absolute threshold; a badly fitted MoTe2 model with entries ~6e5 stopped on round-off at "GAMA NOT SYMMETRIC").
+A matrix that vanishes by symmetry needs a physical scale instead of its own (round-off) largest element: zeta
+(sum phi R) and gama (sum phi R R) use max(max|zeta or gama|, max|phi|) -- with the purely relative test MgO
+(zeta = 0 by inversion) stopped at "Zeta NOT ANTISYMMETRIC" on 1e-15 round-off.
+Applied: dynamical.f90 (phi, zeta, gama in get_phi_zeta...), extratools.f90 check_herm_sym_R/G (were 1e-8
+absolute), common/linalgb.f90 symmetrize2 warning (was 1e-4 absolute); make_hermitian was already relative 1e-6.
+
+## Writing documentation and the technical notes (rule, 2026-11-07, user)
+
+Everything written in the paper (FOCEX/notes/*.tex), the manual and the FAQ about what the code does must be read
+from the code as it is at that moment (re-read the routine, cite file:routine), not recalled: the code changes
+many times in a session. Before committing documentation, re-check the parts that describe code changed since
+they were written.
+
+## Input files shown to users (rule, 2026-11-06, user)
+
+Every `default.params` put on GitHub or shown in the docs has a comment after the value on EVERY line saying
+what it is and its default (FOCEX reads only the first number of a line). Canonical form: `FOCEX/default.params`
+(7 lines: tolerance, force error, icutoff, margin, relax_ref, lasso_rule, lasso_l2). All tracked FOCEX default.params were
+rewritten in that form with their values unchanged (the old 36-line files had "maxterms" comments on lines 5, 6,
+which FOCEX reads as relax_ref and lasso_rule = 0). SCOP8/input_sample/default.params is SCOP8's own format.
+
 ## Regression testing FOCEX
 
 Build a reference binary from an untouched checkout and a second from the working
 tree, run both on the same inputs, and compare **every** output file, not just
 `fc*.dat`. Test inputs are in `~/PROJECTS/MATERIALS`; the three that span the
 symmetry range are **BZO** (cubic perovskite, ~2 min), **MoTe2/TEST**
-(hexagonal, deliberately short range, ~20 s) and **TEST_GeSe** (orthorhombic,
+(hexagonal, deliberately short range, ~20 s; 2026-11-06, user: its FORCEDISP1 snapshots 2-4 were inconsistent
+with the reference and were dropped -- original kept as FORCEDISP1.with_snaps2-4; the remaining snapshots all
+move one Te atom, so FORCEDISP1 alone no longer fixes the Mo FC2: use fdfiles 2 with FORCEDISP2, or compare
+regressions on FORCEDISP1.with_snaps2-4) and **TEST_GeSe** (orthorhombic,
 low symmetry, ~7 min). `NaCl` has no POSCAR/FORCEDISP and cannot run a fit.
 
 Runs are reproducible as of 2026-08-07. Before the `finitedif_vel` fix they were
@@ -124,6 +156,13 @@ not, and any phonon-level comparison was meaningless — check that first if
 outputs differ for no reason.
 
 ## focex-agent.py (FOCEX/AGENT/, since 2026-10-21; moved there 2026-10-23)
+
+focex-agent 1.4 (2026-11-07, user): FOCEX runs with structure.params line 5 = 1 1 1 1 (enforce_inv 1; NOBORN
+too) and the LASSO run with 1 1 1 3 (was 0 and 2). The fit-error parser (run_focex) and diagnose.py now accept
+both log lines: "Percent error, || F_dft-F_fit || / || F_dft || =" (enforce_inv 0) and "Relative residual
+||F_dft-F_fit||/||F_dft|| =" (1-3) -- without that every run was reported "FOCEX did not finish". Checked:
+extract_only on the Ge example data (POSCAR1 + FORCEDISP1): main 0.041 %, max omega 297 1/cm; with
+LASSO_RATIO 300 the LASSO run (1 1 1 3) also 0.041 %; plots made. diagnose.py __version__ was 1.2, now 1.4.
 
 POSCAR -> VASP relax/SCF/DFPT -> SC_SNAPS -> supercell VASP runs -> FORCEDISP1 -> FOCEX ->
 plots, restartable (`state.json`, `report.log`). Everything is in `FOCEX/AGENT/`: the script,
@@ -465,6 +504,63 @@ all FCs = exact to the 7 written digits. Pre-existing failures found (original r
   FOCEX_LASSO=old. History: memory lasso-work-log, FOCEX/notes/constrained_lasso.tex. The MoTe2/GeSe
   numbers once given here (88 kept, 789 of 795) were the old LASSO.
 
+Recommendation in the manual (runfocex.rst "Which value to use", 2026-11-06, user asked): use 1. With 0 the
+invariances hold only as well as the data allow: max |Ax-b| 1e-6 for LaP but 2e-3 (trans) / 7e-3 (rot) for
+BZO (2.7e5 force rows), from the violation tables of the 2026-11 logs. 3 for selection with accurate forces,
+2 only as a diagnostic. Not yet confirmed by an enforce_inv=1 run on LaP or BZO.
+
+LASSO lam rule and filter (2026-11-06, user): default.params line 6 = 1 -> noise test (largest lam whose
+refit satisfies RSS - RSS_full <= s^2 (dp + 2 sqrt(2 dp)), dp from the trace of the filtered hat matrix);
+line 7 = 1 -> L2 prior (s^2/N) sum x^2/(2 tau_rank^2), tau = rms per rank of the LS FCs (FOCEX_L2_TAU env
+scales tau, tests only). The SVD filter of svbksb (w^2/sqrt(w^6+wc^6)) replaced the hard cut in the LASSO
+(penalty g_k = s_k^2 (sqrt(1+(sc/s_k)^6)-1) on the singular directions of A K). Tested on the ZnO cubic
+exact model, FC3 7 shells vs model 5 (job scratch, not kept): exact forces -> exact model, 229/229, 0 false;
+1e-3 noise: noise test FC3 nz 374 (LS 624, CV 390), lost 10 (<= 3.2 sigma), false 155 (< 1.8 sigma),
+rms err 0.64 sigma (LS 0.99); filter = hard cut there (no direction below the filter scale); L2 negligible.
+
+SVD cut in a gap (gap_cut, svd_ridge.f90; 2026-11-06, user): if a singular value is amplified by the filter
+(r = w/w_max < c with r^2 > 10 c^3, the filter gain below the cut being r^2/c^3; or c <= r < 1e3 c),
+the filter scale moves into the first gap (>= 1e3; user, was 1e4) above them, to r_lo^0.1 r_hi^0.9 (user: alpha = 0.9, nearer
+the good values; was the geometric mean with a 1e-3 cap); used by svd_set
+and the LASSO filter. MgO-Safoura Born (fc2range 0, ei=1, 2 FD snapshots): kernel w/w_max up to 1.6e-10,
+then 9.1e-2; cut 1.6e-9 -> 1.21e-2 (alpha 0.9; 3.82e-6 with the geometric mean, same FCs to 4-5 digits); FC2 group 9 (Mg-O 6.991 A on the 4x4x4 WS boundary, image sum rank 2 of
+5) went from 3.85e5 to <= 5e-3 eV/A^2, fit 0.933 % unchanged; also with the user's line 2 = 4e-5 (c = 1.6e-9,
+above every small value, where the filter alone still gave FC2 300-500: gain 5e7 on the mode at 1.6e-10).
+ZnO X1, N1: byte-identical apart from timing (cut not moved).
+
+Automatic refit (2026-11-06, user): eps^2 = |Ax-b|^2/|b|^2 of the first fit; if eps^2 > 100 svdcut the
+solution is redone from the same SVD with the cut eps^2 (gap_cut on it), kept only if RSS_new - RSS_old <=
+s^2 (dp + 2 sqrt(2 dp)), dp = decrease of sum phi_k (filter factors w^3/sqrt(w^6+wc^6)). Same in the LASSO
+filter (classo_cv_res). Without that test a model misfit is taken for noise: MoTe2 FC2-only (eps 0.18) went
+to 97.8 % residual; with it the refit is rejected there. Off for fits of residuals (lasso_support_errors:
+eps ~ 1 by construction).
+MoTe2/TEST findings (2026-11-06, job scratch runs): FORCEDISP1 snapshots 2-4 (0.0100 A) were computed with
+other settings than the reference: atoms > 9 A from the moved one feel ~0 force (rms 6e-4) instead of the
+reference's Te +-4.906e-3 (snapshots 5-7 and 402/409 of FORCEDISP2 agree to < 2e-4). Without them FC2-only fits
+improve (10 shells 12.7 -> 3.2 %). Exact Huang with zero stress (no stress.params; the reference has residual
+Te forces) makes the interlayer shear E2g^2 -64.8 1/cm and 93 k unstable; ihuang=0: +26.3 1/cm, none unstable,
+residual 1.63 %. FC2 10 shells (ihuang 0): C11 150.3, C12 92.9, C13 15.6, C33 46.4, C44 25.0, C66 28.7 GPa.
+The default FC2 range (fc2range 0) stops in force_constants ("atom not found"; needs a larger icutoff).
+
+Constraint rows (audit 2026-11-06, user's design checked): all invariance rows in one ahom/bhom; d /= 0 from
+include_fc=2 (read-FC contributions, setup_amatrix.f90:223-226 for force rows, invariance_ranks gather_rows for
+invariance rows), stress (Huang, setup_amatrix.f90:125-126), born_flag 2 (rotational rank 2/3, Huang); solved as
+x = x_p + K y (exact; equals the homogeneous/inhomogeneous split). Fixed: itemp=1 now adds x_p; n_hom = 0 with
+enforce_inv >= 1 gives K = I (was: all FCs 0); WARNING when max|C x_p - d| > 1e-6 max|d| + 1e-8; violation
+tables print row, Cx-d, d. Open: compare2previous_lines ignores rhs; born_flag 3-9 no Coulomb rhs; read FCs not
+checked against their reference. (The audit also listed "Huang rows use an unsymmetrized stress.params"; wrong:
+setup_amatrix.f90:65 averages it over the point group, pointgroup_average2.)
+shell-optimizer (FOCEX/utility, linked by make python-tools): gap-based candidate radii; FC2 loop with a short
+FC3 (smallest radius) when FC3 is requested (FC2-only fits on pair snapshots absorbed FC3: C11 54..153 GPa across
+radii); if no radius is stable, invariances switched off one by one on the best radius and the loop redone;
+FC2 choice: stable, fit within tol of the best, dispersion change < tol to the next radius; FC3 choice by data
+support (choose_fc3: next radius while >= 25 % of the added FC3 are > 2 sigma); flagged invariance -> FC3 loop
+redone; Fortran overflow (*****) counted as infinite. MoTe2 (from 1 1 1 1): -> 1 0 0 1, FC2 13/21 shells
+(8.52 A, fit 0.647 %, C11 115.9 C33 44.2 C44 24.9), FC3 2/3 shells (3.80 A, 53 of 116 added FC3 > 2 sigma,
+gamma median 0.61). Job scratch mote2/opt/shellopt. Force predictor for held-out snapshots: job scratch mote2/predict.py (same formulas as
+ANFOMOD calculate_potential; only terms with the first atom in the primitive cell: fcN.dat also lists translated
+copies with the first atom outside, which must be skipped).
+
 `svd_set` declares its matrix `intent(inout)` and `svdcmp` returns U in it, so
 **it destroys the matrix you pass**. Give it a copy.
 
@@ -745,6 +841,19 @@ s = 0.9948e-3 / 1.0005e-3 / 0.9776e-3 (seeds 1, 2; enforce_inv=1, 0); (x-x_exact
 FC3 0.84-0.90 (FC3 errors 10-15 % below the estimate, cause not known), 72-76 % within 1 sigma.
 Jackknife (user's idea, done once, not in the code): 5 refits each leaving out 20 of the 100 noisy ZnO
 snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; rms ratio 0.96.
+- 2026-11-06 (user: "enforce_inv>0 prints sd=0"; it was LASSO, enforce_inv=1 already had sd):
+  enforce_inv=2,3 now get sigma from `lasso_support_errors` (constrained_fit.f90): support |w x| > 1e-8 max
+  (as lasso_constrained), N = null space of the kernel rows off the support (null_space_qr, now public),
+  fit_kernel_basis on K N with b - A x -> sigma; file svd-lasso.dat; x unchanged. enforce_inv=3: that is the
+  refit's own error (MoTe2: its refit reproduces LASSO's refit to 1.4e-6); 2: the error the refit would have.
+  Neither includes the selection or shrinkage. itemp=1 still 0. MoTe2 sd(1..3): ei0 2.8e-5/0.033/142,
+  ei2 3.0e-5/0.034/62.8, ei3 3.0e-5/0.029/47.8; FCs byte-identical to 9.8.
+- focex.f90 declared sd(4) while write_independent_fcs writes sd(8) (out of bounds); now sd(8), log end
+  line prints 8 values. svd_set no longer lists x(j), sigma(j) in svd-*.dat (user: the log has them).
+- trace_fc.dat blocks 1, 2 (2026-11-06, user): FC3/FC4 rotational invariants per triplet/quadruplet
+  (write_fc_invariants, ios.f90): Frobenius norm, FC4 also iso = sum_ab (Chi_aabb+Chi_abab+Chi_abba)/3,
+  vs the largest pair distance, nbody = distinct atoms; tail permutations listed once. Plotted by fcs.plt
+  (index 0 = FC2 now explicit). MoTe2 check (python from fc3.dat): 506 triplets, norms to 3e-5 (rounding).
 
 ## Things that bite
 
@@ -761,7 +870,7 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   identical freqs.dat/modes.dat, any flags work. Rebuilt copies in `~/BIN` and `~/ALADYN/bin`.
 - The parameter files are read positionally by list-directed `read`. A missing
   line or a missing value silently swallows the next record and crashes later
-  with a confusing message. `default.params` has 4 lines (the 32 maxterms/maxtermzero/maxtermsindep/maxgroups lines were
+  with a confusing message. `default.params` has 4 lines plus optional lines 5-7 (the 32 maxterms/maxtermzero/maxtermsindep/maxgroups lines were
   removed 2026-10-27: setup_maps sizes its arrays itself; an old 36-line file still works); line 2 of
   `latdyn.params` must carry **six** numbers (shift *and* normal).
 - `bands.dat` columns 6+ are ω², not ω (`bandgen.plt` applies `521.1*sqrt()`). Plot scripts and `bandplot` are in
@@ -863,7 +972,7 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   assignment on |<e(k-1)|e(k)>|^2 after aligning degenerate subspaces (polar decomposition),
   5 x mean level spacing window as before. The old greedy version left unconnected bands at
   their initial index: GeSe had a copied row at 179 of 180 k-points. Ge/BZO/MoTe2 unchanged.
-- Array sizes: no user-set limits (default.params has 4 lines); size_force_constants grows its own
+- Array sizes: no user-set limits (default.params has 4 lines, optional 5-7); size_force_constants grows its own
   work arrays (start 64/16/64, doubling). The "maxterms too small" retry messages of force_constants
   are no longer printed (2026-10-27); the final work sizes are in the log (SIZE_FORCE_CONSTANTS:
   work bounds). A real mismatch still stops: "SETUP_MAPS: sizing disagreement".

@@ -68,7 +68,8 @@ real(r15), allocatable :: xout(:),foldedk(:,:),rand(:),rand2(:),phi_naq0(:,:,:,:
 complex(r15), allocatable :: auxr(:),auxg(:),aravg(:),axavg(:),ax1(:),ax2(:),dynmat(:,:),ddyn(:,:,:)
 real(r15), allocatable :: mat(:,:),qmat(:),vsdum(:,:)
 integer, allocatable :: frc_constr(:),mp(:) 
-real(r15) error,ermax,sd(4),sig, volmax,sf,dsf(3) ,q2(3),qr(3),largestcutoff,matr(3,3)
+! sd(8): write_independent_fcs fills sd(1:8) (was sd(4), 2026-11-06)
+real(r15) error,ermax,sd(8),sig, volmax,sf,dsf(3) ,q2(3),qr(3),largestcutoff,matr(3,3)
 type(vector):: y1,y2,y3,k1,k2,k3
 real tim
 integer(8) wc0,wc1,wrate   ! wall clock (the SVDs run on OpenMP threads; cpu_time sums the threads)
@@ -391,8 +392,18 @@ real(r15) presid, dev0pos, dpos
 ! kernel basis K and, for rows with a right-hand side (Huang rows of a stressed reference, Coulomb
 ! parts), the particular solution: x = xpart + K y. One SVD of ahom gives both.
       allocate(xpart(dim_ac))
-      call kernel_and_particular(n_hom,dim_ac,ahom,bhom,any(bhom .ne. 0),svdcut,nkernel,kernelbasis, &
-     &     xpart,presid,uio)
+      if (n_hom .eq. 0) then
+! no invariance rows (itrans=irot=ihuang=0): every FC is free, K = identity (2026-11-06 audit: the SVD of an
+! empty matrix gave an empty kernel and all FCs zero)
+         kernelbasis = 0 ; xpart = 0 ; presid = 0 ; nkernel = dim_ac
+         do i=1,dim_ac
+            kernelbasis(i,i) = 1
+         enddo
+         write(ulog,*)'MAIN: no invariance rows: the kernel is the whole FC space'
+      else
+         call kernel_and_particular(n_hom,dim_ac,ahom,bhom,any(bhom .ne. 0),svdcut,nkernel,kernelbasis, &
+     &        xpart,presid,uio)
+      endif
       call cpu_time(tim) ; call system_clock(wc1)
       write(utimes,'(a,f12.4,a,f12.4)')' After the kernel SVD (and xpart),      TIME  IS ',tim,'   WALL ',dble(wc1-wc0)/wrate
       write(ulog,*)' Kernel of A, of dim ',n_hom,'x',dim_ac,' is of dimension ',nkernel
@@ -401,7 +412,13 @@ real(r15) presid, dev0pos, dpos
       if (any(bhom .ne. 0)) then
          write(ulog,*)'MAIN: invariance rows with a right-hand side: x = xpart + K y; max|C xpart - d|=',presid
          write(*   ,*)'MAIN: invariance rows with a right-hand side: x = xpart + K y; max|C xpart - d|=',presid
-         if (itemp.eq.1) write(*,*)'WARNING: itemp=1 projects on the kernel and ignores the stress of stress.params'
+! the rows with a right-hand side must be consistent (2026-11-06 audit: this was only logged)
+         if (presid .gt. 1d-6*maxval(abs(bhom)) + 1d-8) then   ! absolute floor: round-off right-hand sides (MgO ~5e-15)
+            write(ulog,*)'WARNING: the invariance rows with a right-hand side cannot all hold: max|C xpart - d|=', &
+     &           presid,' (read FCs, stress.params or Coulomb terms inconsistent with the other rows)'
+            write(*   ,*)'WARNING: the invariance rows with a right-hand side cannot all hold: max|C xpart - d|=', &
+     &           presid,' (read FCs, stress.params or Coulomb terms inconsistent with the other rows)'
+         endif
       endif
 
    endif
@@ -425,7 +442,10 @@ real(r15) presid, dev0pos, dpos
 ! of the projected FCs: none is reported (sd(rank) = 0)
       sigma=0
       call write_out(ulog,'TEMP: SVD solution before kernel projection',xout)
-      call project_on(dim_ac,nkernel,xout,kernelbasis(1:dim_ac,1:nkernel),fcs)
+! x = xpart + K K^T (xout - xpart): the invariance rows with a right-hand side hold (2026-11-06 audit: xpart was
+! not added, so C x = 0 instead of C x = d with stress.params, include_fc=2 or Coulomb right-hand sides)
+      call project_on(dim_ac,nkernel,xout-xpart,kernelbasis(1:dim_ac,1:nkernel),fcs)
+      fcs = fcs + xpart
       deallocate(kernelbasis,mat,qmat)
 
    else
@@ -450,7 +470,9 @@ real(r15) presid, dev0pos, dpos
       &       kernelbasis(1:dim_ac,1:nkernel),xpart,lasso_nfold,lasso_nlambda,   &
       &       lasso_epsratio,enforce_inv.eq.3,fcs,lasso_mu,nnzero,ulasso)
          close(ulasso)
-         sigma=0    ! LASSO returns no singular-value error estimate
+! standard errors: least squares on the FCs LASSO kept, invariances exact (was sigma=0, sd(rank)=0)
+         call lasso_support_errors(force_constraints,dim_ac,nkernel,aforce,bforce, &
+      &       kernelbasis(1:dim_ac,1:nkernel),fcs,svdcut,sigma)
          write(ulog,'(a,i6,a,i6)')'LASSO: selected terms (FCs; kernel coefficients if FOCEX_LASSO=old)=',nnzero
          write(*   ,'(a,i6,a,i6)')'LASSO: selected terms (FCs; kernel coefficients if FOCEX_LASSO=old)=',nnzero
        else
@@ -461,8 +483,10 @@ real(r15) presid, dev0pos, dpos
 ! ---- constrained least squares inside the kernel basis ----------------------
          allocate(bshift(force_constraints))
          bshift = bforce - matmul(aforce,xpart)
+         svd_noise_check = .true.    ! a fit of the forces: svd_set may raise the cut (measured noise)
          call fit_kernel_basis(force_constraints,dim_ac,nkernel,aforce,bshift,  &
       &       kernelbasis(1:dim_ac,1:nkernel),svdcut,fcs,sigma,error,ermax,sig,'svd-kernel.dat')
+         svd_noise_check = .false.
          fcs = fcs + xpart
          deallocate(bshift)
        endif
@@ -538,7 +562,9 @@ real(r15) presid, dev0pos, dpos
          deallocate (aforce,bforce)
 
          allocate(vsdum(dim_ac,dim_ac))
+         svd_noise_check = .true.
          call svd_set(dim_al,dim_ac,amat,bmat,fcs,sigma,vsdum,svdcut,error,ermax,sig,'svd-all.dat')
+         svd_noise_check = .false.
          deallocate(vsdum)
          write(ulog,'(a,f9.3,a)')'Percent error, || F_dft-F_fit || / || F_dft || =',sig,' %'
          call write_invariance_violations(ulog,dim_ac,fcs)

@@ -91,7 +91,7 @@ conventional cubic cell, :math:`a = 5.7022565` Å) and 36 snapshots.
    # after compiling (see the Installation chapter)
    mkdir -p ~/runs/Ge && cd ~/runs/Ge
    cp <path-to-repo>/FOCEX/example/Ge/{structure.params,dielectric.params,latdyn.params,kpbs.params,default.params,POSCAR1,FORCEDISP1} .
-   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-9.8.x
+   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-9.9.x
 
 On a single modern core the run takes a few minutes. It should end with
 
@@ -493,12 +493,14 @@ the fit is solved and takes the values 0 to 3.
   * ``itrans`` — translational invariance (acoustic sum rule). Keep it on;
     without it the acoustic branches will not go to zero at :math:`\Gamma`.
   * ``irot`` — rotational invariance. Relates rank :math:`n` to rank
-    :math:`n+1`; useful when several ranks are fitted together. There are no
+    :math:`n+1`; useful when several ranks are fitted together. When to switch it off: see the
+    :doc:`faq`. There are no
     rank-1 rows: the torque of FC1 changes when an atom is replaced by its
     lattice image, so it is not an invariance of a crystal.
   * ``ihuang`` — Huang: makes sure the elastic tensor is symmetric; needed for
     low-symmetry crystals. For a stressed reference structure, give its stress
-    in ``stress.params`` (see :ref:`below <focex-stress-params>`).
+    in ``stress.params`` (see :ref:`below <focex-stress-params>`); without it, for an
+    unrelaxed reference, set ``ihuang = 0`` (see the :doc:`faq`).
   * ``enforce_inv`` — how the fit is solved: ``0`` SVD of the stacked system (default),
     ``1`` fit inside the kernel of the invariances (exact), ``2`` the same with LASSO,
     ``3`` LASSO followed by a refit; see the explanation just below.
@@ -520,17 +522,20 @@ problems.
    * - ``0``
      - The invariance relations are appended as extra rows of the
        force-displacement system and the whole thing is solved by SVD. The
-       invariances are then satisfied only in the least-squares sense. This is
-       the default and the usual choice.
+       invariances are then satisfied only in the least-squares sense, traded
+       against the force rows. This is the default.
    * - ``1``
      - The force equations are fitted *subject to* the invariances, by working
        in the kernel of the constraint matrix. The invariances hold **exactly**.
+       **Recommended.**
    * - ``2``
      - As ``1``, but the reduced problem is solved by LASSO, which also decides
        which force constants the data actually supports. See below.
    * - ``3``
      - As ``2``, followed by a least-squares refit of the selected force
        constants under the same invariances. Use it when the forces are accurate.
+
+**Which value to use.** ``1`` (see the :doc:`faq` for why, and for what ``2`` and ``3`` do).
 
 **How ``1`` works.** The invariance relations are linear, so the force
 constants that satisfy them all form an affine subspace. If ``K`` is an
@@ -643,7 +648,9 @@ primitive cell (not per type).
 primitive cell are included for that rank. ``0`` means "no FC of this rank on
 this atom". Ranks whose flag on line 4 is ``0`` are ignored, but their line must
 still be present. The radius of each shell is listed in the log file and in
-``pairs.dat``, so you can convert shells to Å after a first run.
+``pairs.dat``, so you can convert shells to Å after a first run. ``shell-optimizer DIR`` chooses
+them for you: it puts the cutoffs at large gaps between shells, runs FOCEX for increasing ranges
+and reports a converged choice (see the :doc:`faq`).
 
 **20…** — one line per atom of the primitive cell: ``index type x y z``, where
 the index must run 1, 2, 3 … in order, ``type`` refers to lines 8–10, and
@@ -770,15 +777,20 @@ next. The label is a short string used for the tick marks in ``KTICS.BS`` file u
 ``default.params``
 ^^^^^^^^^^^^^^^^^^
 
-Four numerical thresholds, one per line. **A zero means "use the built-in default"**, given in
-the comment on that line — so in practice you copy this file unchanged.
+Four numerical thresholds and two optional switches, one per line; only the first number of a
+line is read, the rest is a comment saying what the number means. **A zero means "use the built-in
+default"**, given in that comment, so in practice you copy this file unchanged
+(``FOCEX/default.params``).
 
 .. code-block:: text
 
-   0      tolerance for equating to zero (1d-4)   # if 0 take the default value
-   0      force error value for inversion/regularization (1d-5)
-   0      cutoff for how many cells away (6 cells)
-   0      margin for eliminating small force constants (1d-6)
+   0      tolerance (Ang): coordinates closer than this are equal, for the symmetry search (0 = default 1d-4)
+   0      force error: expected noise of the forces; its square is the SVD cutoff (0 = default 1d-5)
+   0      icutoff: range of the neighbour search (0 = default 6)
+   0      margin: FCs smaller than this are not written to the fcN.dat files (0 = default 1d-6)
+   0      relax the reference with the fitted FCs: 1 = yes, 0 = no (default 0)
+   0      LASSO (enforce_inv=2,3) lambda: 1 = noise test, 0 = smallest cross-validation error (default 0)
+   0      LASSO L2 (ridge) prior term: 1 = add it, 0 = no (default 0)
 
 They are:
 
@@ -786,20 +798,22 @@ They are:
   are considered equal when identifying symmetry-equivalent atoms. Increase it
   if a slightly distorted or loosely converged structure makes FOCEX miss
   symmetry operations.
-* **force error** (default :math:`10^{-5}`) — the estimated noise level of the
-  DFT forces. Its square is used as the SVD cutoff: singular values smaller than
-  ``w_max × force_error²`` are discarded in the inversion.
+* **force error** (default :math:`10^{-5}`) — the expected noise of the DFT forces (eV/Å),
+  which sets the SVD cutoff. You rarely need to change it: FOCEX compares it with the noise
+  it measures in the fit and with gaps in the singular values, raises the cutoff when that is
+  needed and safe, and says so on the screen and in the log (``cut moved``, ``refit``).
 * **cutoff** (default 6) — how many cells away neighbors are searched for; it
   sets the size of the internal ``atompos`` list.
 * **margin** (default :math:`10^{-6}`) — FCs smaller than this are not written
   to the ``fcN.dat`` files.
 
+Optional **lines 6 and 7** matter only for LASSO (``enforce_inv = 2, 3``). Line 6 = ``1``: FOCEX
+keeps as few force constants as the noise in your forces allows (otherwise it uses
+cross-validation). Line 7 = ``1``: adds a mild ridge penalty; experimental. Both are explained in
+the technical notes.
+
 An optional **line 5** (absent or 0: off) relaxes the reference structure with the fitted force
-constants (since 2026-11-02):
-
-.. code-block:: text
-
-   1      relax the reference with the fitted FCs (1) or not (0)
+constants (since 2026-11-02): ``1`` on that line.
 
 FOCEX then minimizes the energy of the fitted Taylor expansion with respect to a homogeneous strain
 :math:`\eta` and the internal displacements :math:`u^0` (static displacement
@@ -853,7 +867,7 @@ input files in one directory, ``cd`` into it and run the binary.
    ls
    # default.params  dielectric.params  kpbs.params  latdyn.params
    # structure.params  POSCAR1  FORCEDISP1
-   ~/ALADYN/bin/focex-9.8.x | tee focex.out
+   ~/ALADYN/bin/focex-9.9.x | tee focex.out
 
 The run is serial and memory-bound: the largest array is the fit matrix, of
 size (number of force components + constraints) × (number of independent FCs).
@@ -935,9 +949,19 @@ and its fields are, from left to right:
     range of FC2 is trimmed to the supercell.
 
 ``trace_fc.dat``
-    Trace of the harmonic FC tensor for every pair, versus pair distance — the
-    quickest way to see how fast the harmonic interaction decays and whether
-    your range is sufficient. Plot it with ``fcs.plt``.
+    Three blocks (gnuplot ``index`` 0, 1, 2). Block 0: the trace of the harmonic
+    FC tensor for every pair, versus pair distance — the quickest way to see how
+    fast the harmonic interaction decays and whether your range is sufficient.
+    Block 1: for every triplet (i, j, k), the norm
+    :math:`\|\Psi\| = (\sum_{abc} \Psi_{abc}^2)^{1/2}` (eV/Å³) against the largest
+    of its three pair distances (column 5; norm in column 6, number of distinct
+    atoms in column 8). Block 2: the same for every quadruplet (eV/Å⁴), plus the
+    isotropic part :math:`\sum_{ab}(\chi_{aabb}+\chi_{abab}+\chi_{abba})/3`
+    (column 7, signed; 5 times the average of :math:`\chi(n,n,n,n)` over
+    directions :math:`n`). Both are invariant under rotations, so
+    symmetry-equivalent clusters have the same values; triplets and quadruplets
+    that differ only in the order of the last atoms are listed once. Blocks 1, 2
+    are empty when FC3, FC4 are not included. Plot them with ``fcs.plt``.
 
 ``bond_fci.dat``, ``springs1.dat``, ``springs2.dat``, ``pairs.dat``
     The pairs connected by FC2, and the shell radii and their multiplicities,
@@ -1076,10 +1100,14 @@ Diagnostics
 
 ``svd-all.dat`` (``enforce_inv = 0``) or ``svd-kernel.dat`` (``enforce_inv = 1``)
     The singular values of the fit matrix, its condition number, the cutoff
-    applied, the solution with its error bars, the residual ``Ax-b`` for every
+    applied, the residual ``Ax-b`` for every
     equation, and the summary line ``MAE, largest errors in force(eV/Ang),
     percent deviation``. With ``enforce_inv = 1`` the matrix is the reduced one,
-    so there are as many singular values as there are free parameters.
+    so there are as many singular values as there are free parameters. Each
+    force constant with its standard error is in the log, and ``sd(rank)``, the
+    mean standard error of each rank, at its end. ``svd-lasso.dat``
+    (``enforce_inv = 2, 3``): the same for the force constants LASSO kept, from
+    which their error bars are computed.
 
 ``lasso.dat`` (``enforce_inv = 2, 3``)
     The cross-validation scan used to pick :math:`\lambda`: one line per value
@@ -1256,7 +1284,7 @@ Troubleshooting
 
 ``End of file`` while reading ``default.params`` or ``latdyn.params``
     The file has fewer lines than expected. Start from the template in the ``FOCEX``
-    directory: ``default.params`` has 4 lines (an optional 5th), and line 2 of ``latdyn.params`` contains six
+    directory: ``default.params`` has 4 lines (optional 5th to 7th), and line 2 of ``latdyn.params`` contains six
     numbers (shift **and** normal).
 
 ``Bad real number in item 4 of list input`` (``latdyn.params``)
@@ -1326,6 +1354,23 @@ needs.
 
 Version history
 ---------------
+
+9.9 (2026-11-06)
+    The SVD cutoff adapts to the data. If the fit shows more noise than ``default.params`` line 2
+    assumes, or nearly undetermined force constants sit next to the cutoff, it is raised, but only
+    when the fit stays within the noise; the screen and the log say so. This removes spurious force
+    constants of 10\ :sup:`2`–10\ :sup:`5` eV/Å\ :sup:`2` that appeared when the data cannot fix
+    some of them (MgO: two displacements in a 4×4×4 cell, pairs on the supercell boundary).
+    ``enforce_inv = 2, 3``: error bars for the kept force constants; optional noise-based choice of
+    the LASSO weight (line 6) and ridge term (line 7); the same SVD regularisation as 0 and 1.
+    ``trace_fc.dat`` and ``fcs.plt`` also show the strength of FC3 and FC4 versus distance.
+    ``sd(rank)`` for all ranks. ``svd-*.dat`` no longer list every force constant (the log does).
+    Every ``default.params`` comes with a comment on each line. New tool ``shell-optimizer`` chooses the
+    FC2 and FC3 shells (and tells you when an invariance does not fit your model). Fixes: Boltzmann weighting
+    (``itemp = 1``) now keeps the invariance relations with a right-hand side; ``enforce_inv = 1`` without any
+    invariance rows no longer returns zero force constants; a warning when invariance relations contradict
+    each other; symmetry checks are relative (no more stops on round-off). A FAQ collects the advice.
+    Technical details: ``FOCEX/notes/focex_9x_algorithms.tex``.
 
 9.8 (2026-11-05)
     Relaxation with ``born_flag = 2`` and :math:`Z^* = z\,\mathbb{1}`: full Ewald energy of the charges at
