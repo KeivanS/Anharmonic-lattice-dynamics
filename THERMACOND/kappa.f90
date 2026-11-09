@@ -11,7 +11,11 @@
 !! V3*delta does not depend on temperature and is computed once.  latdyn.params line 10:
 !! 0 = one file per irreducible k-point in V3DELTA/ (reused by a later run on the same mesh),
 !! 1 = kept in memory.
-!! Serial and parallel runs are the same program:  tcond-2.0.x   or   mpirun -np N tcond-2.0.x
+!! Serial and parallel runs are the same program:  tcond-2.2.x   or   mpirun -np N tcond-2.2.x
+!! 2.2 (2026-11-09): mode-resolved and cumulative kappa (kappa_modes_T*, kappa_cumul_mfp_T*, kappa_cumul_freq_T*,
+!! kappa_summary, kappa_wigner_modes .dat), tau_eff fixed, 5-figure output, times in h:m:s.
+!! 2.1 (2026-11-09): |V3|^2 only where the tetrahedron delta weight is nonzero (v3_delta), and V3DELTA
+!! files with the nonzero elements only (the dense files of 2.0 are still read).
 !! Rank 0 works in the run folder; the other ranks work in .mpi_rank_NNN/ (removed at the end),
 !! so only rank 0's output files are kept.
  use ios, only : ulog,uposcar,uparams,utraj,ufco,umap,umatrx,utimes,ufc1,ufc2,ufc3,ufc4,ufc,ufit1,ufit2,ufit3,ufit4,uborn,write_out
@@ -71,6 +75,10 @@
  integer, allocatable :: counts(:),displs(:)
  integer ukvt,kapRTA,tauf,kapd,tauef,kappai,tauefi,udist,ukw
  real(8) kRTA(3,3),kdir(3,3),resid,kWP(3,3),kWC(3,3),kblk(3,3)
+ ! per IBZ point and mode, star summed (2.1, the mode-resolved and cumulative kappa): RTA (mode_kappa
+ ! with F_RTA), Wigner kappa_P and kappa_C (half of each pair s,s' to each mode), RTA rates 1/tau
+ real(8), allocatable :: cR_k(:,:,:,:),wP_k(:,:,:,:),wC_k(:,:,:,:),tauinvR(:,:)
+ integer usum,uwm
 ! modes closer than degtol (1/cm) are treated as degenerate (|V3|^2 averaging, Wigner kappa_P).
 ! Symmetry-degenerate modes of Ge come out split by up to 1.5e-5 1/cm (4e-7 relative), while
 ! the closest non-degenerate ones are 1e-2 1/cm apart.
@@ -95,7 +103,7 @@
   open(ugrun,file='bs_grun.dat',status='unknown')
   open(ugrun+1,file='FBZ_grun.dat',status='unknown')
 
- write(ulog,'(a30,3x,a10,3x,a12,3x,a)')' THERMACOND 2.0 launched at  ',today(1:4)//'/'  &
+ write(ulog,'(a30,3x,a10,3x,a12,3x,a)')' THERMACOND 2.2 launched at  ',today(1:4)//'/'  &
 &  //today(5:6)//'/'//today(7:8),now(1:2)//':'//now(3:4)//':'//now(5:10),zone
  write(ulog,*)' MPI processes: ',nprocs
 ! OpenMP threads (common/omp_threads.f90): with more than one MPI process, 1 unless TCOND_NUM_THREADS is set
@@ -107,8 +115,8 @@
  write(ulog,'(a,i4,a)')' OpenMP threads per process: ',nthreads,'  ('//trim(thrsrc)//'; set TCOND_NUM_THREADS to choose)'
  if (root) write(*,'(a,i4,a)')' OpenMP threads per process: ',nthreads,'  ('//trim(thrsrc)//'; set TCOND_NUM_THREADS to choose)'
  write(utimes,'(a,i4,a)')' OpenMP threads per process: ',nthreads,'  ('//trim(thrsrc)//')'
- write(utimes,'(a)')' (TIME: CPU seconds, summed over the OpenMP threads; WALL: elapsed seconds)'
- write(utimes,'(a,f12.4)')' At the start of the Program,        TIME IS ',cputim
+ write(utimes,'(a)')' (CPU: time summed over the OpenMP threads; WALL: elapsed time; hours:minutes:seconds)'
+ write(utimes,'(a,a)')' At the start of the Program,  CPU ',hms(dble(cputim))
 
 ! this is used to convert v33 to cm^_1
   const33 = 1d30*(hbar/uma)**1.5d0/(sqrt(ee*1d20/uma))**1.5d0*ee/h_plank/100/c_light
@@ -225,8 +233,19 @@
  character(*), intent(in) :: what
  call cpu_time(cputim)
  call system_clock(wclock1)
- write(utimes,'(a,a,f12.4,a,f12.4)') what,',  TIME IS ',cputim,'   WALL ',dble(wclock1-wclock0)/wrate
+ write(utimes,'(a,a,a,a,a)') what,',  CPU ',hms(dble(cputim)),'   WALL ',hms(dble(wclock1-wclock0)/wrate)
  end subroutine timing
+
+!---------------------------------------------------------------
+ character(len=13) function hms(t)
+!! seconds -> hhh:mm:ss.s
+ real(8), intent(in) :: t
+ integer h,m
+ real(8) sec
+ h=int(t/3600) ; m=int((t-3600d0*h)/60) ; sec=t-3600d0*h-60d0*m
+ write(hms,'(i3,a,i2.2,a,f4.1)') h,':',m,':',sec
+ if (sec.lt.9.95d0) hms(8:8)='0'
+ end function hms
 
 !---------------------------------------------------------------
  subroutine get_cwd(path)
@@ -374,32 +393,97 @@
 
 !---------------------------------------------------------------
  logical function read_v3(kk)
-!! reads P1smpi(1,...),P2smpi(1,...) of IBZ point kk from V3DELTA if it was made on this mesh
+!! reads P1smpi(1,...),P2smpi(1,...) of IBZ point kk from V3DELTA if it was made on this mesh: the sparse
+!! files of 2.1 (7-integer header ending in -2) or the dense ones of 2.0 (6 integers, then both arrays)
  integer, intent(in) :: kk
- integer u,hdr(6),st
+ integer u,hdr(6),st,fmt
+ integer(8) fsize,dense
  logical ex
  read_v3=.false.
- inquire(file=trim(v3file(kk)),exist=ex)
+ inquire(file=trim(v3file(kk)),exist=ex,size=fsize)
  if (.not.ex) return
  open(newunit=u,file=trim(v3file(kk)),form='unformatted',access='stream',status='old',iostat=st)
  if (st.ne.0) return
  read(u,iostat=st) hdr
  if (st.eq.0 .and. all(hdr.eq.[nc(1),nc(2),nc(3),ndyn,nibz,kk])) then
-    read(u,iostat=st) P1smpi(1,:,:,:,:),P2smpi(1,:,:,:,:)
-    read_v3 = (st.eq.0)
+    dense=24+16*int(nkc,8)*int(ndyn,8)**3
+    if (fsize.eq.dense) then
+       read(u,iostat=st) P1smpi(1,:,:,:,:),P2smpi(1,:,:,:,:)
+       read_v3 = (st.eq.0)
+    else
+       read(u,iostat=st) fmt
+       if (st.eq.0 .and. fmt.eq.-2) read_v3 = read_sparse(u,P1smpi) .and. read_sparse(u,P2smpi)
+    endif
  endif
  close(u)
  end function read_v3
 
 !---------------------------------------------------------------
  subroutine write_v3(kk)
+!! 2.1: only the nonzero elements (about 2 %): header [nc, ndyn, nibz, kk, -2], then for P1smpi and P2smpi
+!! the count (integer 8), the positions in P(1,:,:,:,:) (integer 8, column order) and the values (real 8)
  integer, intent(in) :: kk
  integer u
  open(newunit=u,file=trim(v3file(kk)),form='unformatted',access='stream',status='replace')
- write(u) [nc(1),nc(2),nc(3),ndyn,nibz,kk]
- write(u) P1smpi(1,:,:,:,:),P2smpi(1,:,:,:,:)
+ write(u) [nc(1),nc(2),nc(3),ndyn,nibz,kk,-2]
+ call write_sparse(u,P1smpi)
+ call write_sparse(u,P2smpi)
  close(u)
  end subroutine write_v3
+
+!---------------------------------------------------------------
+ subroutine write_sparse(u,p)
+ integer, intent(in) :: u
+ real(8), intent(in) :: p(:,:,:,:,:)
+ integer(8) m,lin
+ integer w,a,b,c
+ integer(8), allocatable :: idx(:)
+ real(8), allocatable :: val(:)
+ m=count(p(1,:,:,:,:).ne.0d0)
+ allocate(idx(m),val(m))
+ m=0 ; lin=0
+ do c=1,ndyn
+ do b=1,ndyn
+ do a=1,ndyn
+ do w=1,nkc
+    lin=lin+1
+    if (p(1,w,a,b,c).ne.0d0) then
+       m=m+1 ; idx(m)=lin ; val(m)=p(1,w,a,b,c)
+    endif
+ enddo
+ enddo
+ enddo
+ enddo
+ write(u) m
+ if (m.gt.0) write(u) idx,val
+ end subroutine write_sparse
+
+!---------------------------------------------------------------
+ logical function read_sparse(u,p)
+ integer, intent(in) :: u
+ real(8), intent(inout) :: p(:,:,:,:,:)
+ integer(8) m,k,t
+ integer st,w,a,b,c
+ integer(8), allocatable :: idx(:)
+ real(8), allocatable :: val(:)
+ read_sparse=.false.
+ read(u,iostat=st) m
+ if (st.ne.0 .or. m.lt.0) return
+ allocate(idx(m),val(m))
+ if (m.gt.0) then
+    read(u,iostat=st) idx,val
+    if (st.ne.0) return
+ endif
+ p(1,:,:,:,:)=0
+ do k=1,m
+    t=idx(k)-1
+    w=int(mod(t,int(nkc,8)))+1 ; t=t/nkc
+    a=int(mod(t,int(ndyn,8)))+1 ; t=t/ndyn
+    b=int(mod(t,int(ndyn,8)))+1 ; c=int(t/ndyn)+1
+    p(1,w,a,b,c)=val(k)
+ enddo
+ read_sparse=.true.
+ end function read_sparse
 
 !---------------------------------------------------------------
  subroutine read_whole(f,txt,ex)
@@ -510,12 +594,7 @@
     allocate(v33s8(nloc,nkc,ndyn,ndyn,ndyn))
     allocate(P1smpi(nloc,nkc,ndyn,ndyn,ndyn),P2smpi(nloc,nkc,ndyn,ndyn,ndyn))
     P1smpi=0 ; P2smpi=0
-    if (nloc.gt.0) then
-       call calculate_w3_ibz_split_sq(kglob,nloc*nkc*ndyn**3,ndyn,nkc,kpc,eigenval,eigenvec,nv3o)
-       call average_degenerate_v3(kglob)
-       call calculate_FGR_mpi2(kglob,ndyn,nv3o)
-       call average_degenerate_p(kglob)
-    endif
+    if (nloc.gt.0) call v3_delta(kglob)
     deallocate(v33s8)
     call timing('V3*delta in memory')
  else                                                  ! one file per IBZ point, reused if present
@@ -532,10 +611,7 @@
        endif
        ksub=[k,k]
        P1smpi=0 ; P2smpi=0
-       call calculate_w3_ibz_split_sq(ksub,nkc*ndyn**3,ndyn,nkc,kpc,eigenval,eigenvec,nv3o)
-       call average_degenerate_v3(ksub)
-       call calculate_FGR_mpi2(ksub,ndyn,nv3o)
-       call average_degenerate_p(ksub)
+       call v3_delta(ksub)
        call write_v3(k)
        nnew=nnew+1
     enddo
@@ -544,6 +620,166 @@
     call timing('V3*delta on disk')
  endif
  end subroutine v3_delta_ibz
+
+!---------------------------------------------------------------
+ subroutine v3_delta(kr)
+!! P1smpi, P2smpi of the IBZ points kr (2.1, 2026-11-09). Before 2.1 every |V3|^2 of the point was
+!! computed (nkc*ndyn^3 matrix elements) and then weighted by the tetrahedron delta, which is zero for
+!! about 98 % of them (Cu2O 18^3: 0.9-1.5 % of P1, P2 nonzero). Now: (1) the tetrahedron weights alone
+!! (calculate_FGR_mpi2 with |V3|^2 = 1; they depend on the frequencies only); (2) v3_need = the elements
+!! these weights need, closed over the degenerate sets; (3) only those |V3|^2; (4) their degenerate
+!! average as before; (5) P = weight x |V3|^2 as calculate_FGR_mpi2 forms it; (6) the degenerate average
+!! of P as before. Same P up to rounding: (sum_t c_t/6) F instead of sum_t (c_t/6 F).
+ integer, intent(in) :: kr(2)
+ integer nv3w,nv3c
+ nv3w=(kr(2)-kr(1)+1)*nkc*ndyn**3
+ v3_weights_only=.true.
+ call calculate_FGR_mpi2(kr,ndyn,nv3w)                  ! (1) weights in P1smpi, P2smpi
+ v3_weights_only=.false.
+ call v3_needed(kr)                                     ! (2)
+ write(ulog,'(a,2i7,a,f8.4,a)')' V3*delta: IBZ points ',kr,': ',100*count(v3_need)/dble(size(v3_need)), &
+      ' % of the |V3|^2 elements needed'
+ call calculate_w3_ibz_split_sq(kr,nv3w,ndyn,nkc,kpc,eigenval,eigenvec,nv3c)   ! (3)
+ deallocate(v3_need)
+ call average_degenerate_v3(kr)                         ! (4)
+ call apply_v3_weights(kr)                              ! (5)
+ call average_degenerate_p(kr)                          ! (6)
+ end subroutine v3_delta
+
+!---------------------------------------------------------------
+ subroutine v3_needed(kr)
+!! v3_need(s,n2,l1,l2,l3): the |V3|^2 elements the weights in P1smpi, P2smpi multiply. Process 1 of
+!! calculate_FGR_mpi2 puts the element of q2 = w at P1(w), process 2 that of q2 = -w at P2(w)
+!! (F_arbi(nk2n) with nk2n the index of -q2). average_degenerate_v3 mixes the partners of each
+!! degenerate set at q1, q2 and q3 = -q1-q2, so the partners of a needed element are needed too.
+ use lattice, only : g1,g2,g3
+ integer, intent(in) :: kr(2)
+ integer s,n1,n2,i1,i3,ia,ib,ic,ins,ng,w,l1,l2,l3
+ integer g(ndyn),mw(nkc)
+ real(8) q(3)
+ if (allocated(v3_need)) deallocate(v3_need)
+ allocate(v3_need(kr(2)-kr(1)+1,nkc,ndyn,ndyn,ndyn))
+ v3_need=.false.
+ do w=1,nkc
+    q=-kpc(:,w)
+    call get_k_info(q,NC,mw(w),ia,ib,ic,g1,g2,g3,ins)
+ enddo
+ s=0
+ do n1=kr(1),kr(2)
+    s=s+1
+    do l3=1,ndyn
+    do l2=1,ndyn
+    do l1=1,ndyn
+    do w=1,nkc
+       if (P1smpi(s,w,l1,l2,l3).ne.0d0) v3_need(s,w,l1,l2,l3)=.true.
+       if (P2smpi(s,w,l1,l2,l3).ne.0d0) v3_need(s,mw(w),l1,l2,l3)=.true.
+    enddo
+    enddo
+    enddo
+    enddo
+    i1=mapinv(n1)
+    call degenerate_sets(i1,g,ng)
+    call close_axis(s,0,1,g,ng)
+    do n2=1,nkc
+       call degenerate_sets(n2,g,ng)
+       call close_axis(s,n2,2,g,ng)
+       q=-kpc(:,i1)-kpc(:,n2)
+       call get_k_info(q,NC,i3,ia,ib,ic,g1,g2,g3,ins)
+       call degenerate_sets(i3,g,ng)
+       call close_axis(s,n2,3,g,ng)
+    enddo
+ enddo
+ end subroutine v3_needed
+
+!---------------------------------------------------------------
+ subroutine close_axis(s,n2,ax,grp,n)
+!! v3_need(s,n2,...) true for every member of a degenerate set along axis ax (1: l1, 2: l2, 3: l3) when it
+!! is true for one of them; n2 = 0: every q2
+ integer, intent(in) :: s,n2,ax,grp(ndyn),n
+ integer k,a,b,m,qa,qb,q2
+ logical(1) any1
+ if (n.eq.ndyn) return                                  ! no degenerate set
+ if (n2.eq.0) then
+    qa=1 ; qb=nkc
+ else
+    qa=n2 ; qb=n2
+ endif
+ do k=1,n
+    if (count(grp.eq.k).lt.2) cycle
+    do q2=qa,qb
+    do b=1,ndyn
+    do a=1,ndyn
+       any1=.false.
+       do m=1,ndyn
+          if (grp(m).ne.k) cycle
+          select case (ax)
+          case (1) ; any1 = any1 .or. v3_need(s,q2,m,a,b)
+          case (2) ; any1 = any1 .or. v3_need(s,q2,a,m,b)
+          case (3) ; any1 = any1 .or. v3_need(s,q2,a,b,m)
+          end select
+       enddo
+       if (.not.any1) cycle
+       do m=1,ndyn
+          if (grp(m).ne.k) cycle
+          select case (ax)
+          case (1) ; v3_need(s,q2,m,a,b)=.true.
+          case (2) ; v3_need(s,q2,a,m,b)=.true.
+          case (3) ; v3_need(s,q2,a,b,m)=.true.
+          end select
+       enddo
+    enddo
+    enddo
+    enddo
+ enddo
+ end subroutine close_axis
+
+!---------------------------------------------------------------
+ subroutine apply_v3_weights(kr)
+!! P1smpi, P2smpi (the tetrahedron weights) times |V3|^2 as calculate_FGR_mpi2 forms it from v33s8:
+!! x (2 pi)^2/nkc, and 0 for an acoustic mode (index <= 3) of q2 or q3 at Gamma (index NC/2+1 in
+!! every direction). Process 1: q2 = kpc(w), q3 = q1+q2, into P1(w); process 2: q2 = kpc(j), Gamma
+!! tested on -q2, q3 = q1+q2, into P2(index of -q2). Same code as there.
+ use lattice, only : g1,g2,g3
+ integer, intent(in) :: kr(2)
+ integer s,n1,i,j,ii,jj,kk,ins,i2,j2,k2,i3,j3,k3,nk2,nk3
+ integer nk2n(nkc)
+ logical gam2(nkc),gam2n(nkc),gam3(nkc)
+ real(8) q1(3),q2(3),f
+ s=0
+ do n1=kr(1),kr(2)
+    s=s+1
+    i=mapinv(n1)
+    q1=kpc(:,i)
+    do j=1,nkc
+       q2=kpc(:,j)
+       call get_k_info(q2,NC,nk2,i2,j2,k2,g1,g2,g3,ins)
+       gam2(j) = i2.eq.NC(1)/2+1 .and. j2.eq.NC(2)/2+1 .and. k2.eq.NC(3)/2+1
+       call get_k_info(-q2,NC,nk2n(j),i2,j2,k2,g1,g2,g3,ins)
+       gam2n(j) = i2.eq.NC(1)/2+1 .and. j2.eq.NC(2)/2+1 .and. k2.eq.NC(3)/2+1
+       call get_k_info(q1+q2,NC,nk3,i3,j3,k3,g1,g2,g3,ins)
+       gam3(j) = i3.eq.NC(1)/2+1 .and. j3.eq.NC(2)/2+1 .and. k3.eq.NC(3)/2+1
+    enddo
+    do kk=1,ndyn
+    do jj=1,ndyn
+    do ii=1,ndyn
+    do j=1,nkc
+       f=v33s8(s,j,ii,jj,kk) * (2*pi)**2 / nkc
+       if ((jj.le.3 .and. gam2(j)) .or. (kk.le.3 .and. gam3(j))) then
+          P1smpi(s,j,ii,jj,kk)=0
+       else
+          P1smpi(s,j,ii,jj,kk)=P1smpi(s,j,ii,jj,kk)*f
+       endif
+       if ((jj.le.3 .and. gam2n(j)) .or. (kk.le.3 .and. gam3(j))) then
+          P2smpi(s,nk2n(j),ii,jj,kk)=0
+       else
+          P2smpi(s,nk2n(j),ii,jj,kk)=P2smpi(s,nk2n(j),ii,jj,kk)*f
+       endif
+    enddo
+    enddo
+    enddo
+    enddo
+ enddo
+ end subroutine apply_v3_weights
 
 !---------------------------------------------------------------
  subroutine thermal_rates(it_first)
@@ -604,7 +840,19 @@
  real(8), allocatable :: CMt(:,:),CMg(:,:),Ax(:)
  n=nibz*ndyn*3
  allocate(FFF(nibz,ndyn,3))
+ allocate(kappa_k(nibz,ndyn,3,3),cR_k(nibz,ndyn,3,3),wP_k(nibz,ndyn,3,3),wC_k(nibz,ndyn,3,3),tauinvR(nibz,ndyn))
  if (root) then
+    open(newunit=usum,file='kappa_summary.dat',status='replace')
+    write(usum,'(a)')'# kappa (W/mK) versus T: average (xx+yy+zz)/3, then xx yy zz, for RTA = kappa_P (the RTA'// &
+ &   ' with degenerate modes as blocks), the full solution (job 2 direct, job 3 iterative; same block form)'
+    write(usum,'(a)')'# and Wigner = kappa_P + kappa_C (Simoncelli-Marzari-Mauri). Per mode and cumulative: kappa_modes_T*.dat,'// &
+ &   ' kappa_cumul_mfp_T*.dat, kappa_cumul_freq_T*.dat'
+    write(usum,'(a)')'# T(K)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz'
+    open(newunit=uwm,file='kappa_wigner_modes.dat',status='replace')
+    write(uwm,'(a)')'# Wigner kappa (W/mK) summed over the lowest bands at every q (TA1 = band 1, TA2 = band 2,'// &
+ &   ' LA = band 3; by frequency): band 1, bands 1-2, bands 1-3, all bands (= the total)'
+    write(uwm,'(a)')'# kappa_C of a pair of modes counted half to each. Columns: T(K), then for each of the 4: avg xx yy zz'
+    write(uwm,'(a)')'# T(K)  TA1: avg xx yy zz   TA1+TA2: avg xx yy zz   TA1+TA2+LA: avg xx yy zz   all: avg xx yy zz'
     tauf=3450 ; kapRTA=6450 ; ukvt=6460
     open(tauf,file='tau_RTA.dat',status='unknown')
     open(kapRTA,file='kappa_RTA.dat',status='unknown')
@@ -646,13 +894,16 @@
     call gather_2d(QUloc,Qvalue_U)
     call Qandtau(ndyn,tempk)                 ! tau_N, tau_U, tau_total
     call calculate_RTA_distributionfunction(nibz,nkc,kibz,ndyn,tempk,veloc,eigenval)  ! FFF = F_RTA
+    if (.not.allocated(F_RTA)) allocate(F_RTA(nibz,ndyn,3))
+    F_RTA=FFF                                ! for tau_eff in mode_kappa (2.2)
     call mode_kappa(ndyn,tempk,veloc,eigenval)
     call total_kappa(kRTA)
+    cR_k=kappa_k ; tauinvR=tauinv_tot
     if (root) call write_kappa(ndyn,tempk,veloc,eigenval,kapRTA,tauf)
     if (root) call write_F('RTA')
     if (root) then
        call wigner_kappa(kWP,kWC)
-       write(ukw,'(f9.2,24(1x,es13.6))')tempk,(kRTA(i,i),i=1,3),kRTA(1,2),kRTA(1,3),kRTA(2,3),        &
+       write(ukw,'(f8.2,24(1x,es11.4))')tempk,(kRTA(i,i),i=1,3),kRTA(1,2),kRTA(1,3),kRTA(2,3),        &
  &        (kWP(i,i),i=1,3),kWP(1,2),kWP(1,3),kWP(2,3),(kWC(i,i),i=1,3),kWC(1,2),kWC(1,3),kWC(2,3), &
  &        (kWP(i,i)+kWC(i,i),i=1,3),kWP(1,2)+kWC(1,2),kWP(1,3)+kWC(1,3),kWP(2,3)+kWC(2,3)
        flush(ukw)
@@ -698,10 +949,11 @@
           call write_kappa(ndyn,tempk,veloc,eigenval,kapd,tauef)
           call write_F('direct')
           kblk=kdir+kWP-kRTA
-          write(ukvt,'(f9.2,12(1x,f12.5),1x,es10.3,12(1x,f12.5))')tempk,(kWP(i,i),i=1,3),kWP(1,2),kWP(1,3),kWP(2,3), &
+          write(ukvt,'(f8.2,12(1x,es11.4),1x,es9.2,12(1x,es11.4))')tempk,(kWP(i,i),i=1,3),kWP(1,2),kWP(1,3),kWP(2,3), &
                (kblk(i,i),i=1,3),kblk(1,2),kblk(1,3),kblk(2,3),resid, &
                (kRTA(i,i),i=1,3),kRTA(1,2),kRTA(1,3),kRTA(2,3),(kdir(i,i),i=1,3),kdir(1,2),kdir(1,3),kdir(2,3)
           flush(ukvt)
+          call write_modes()
           deallocate(Collision_Matrix,Ax)
        endif
        call timing('direct solution')
@@ -711,16 +963,17 @@
        if (root) then
           call write_F('iterative')
           kblk=kdir+kWP-kRTA
-          write(ukvt,'(f9.2,12(1x,f12.5),1x,i5,12(1x,f12.5))')tempk,(kWP(i,i),i=1,3),kWP(1,2),kWP(1,3),kWP(2,3), &
+          write(ukvt,'(f8.2,12(1x,es11.4),1x,i5,12(1x,es11.4))')tempk,(kWP(i,i),i=1,3),kWP(1,2),kWP(1,3),kWP(2,3), &
                (kblk(i,i),i=1,3),kblk(1,2),kblk(1,3),kblk(2,3),nit, &
                (kRTA(i,i),i=1,3),kRTA(1,2),kRTA(1,3),kRTA(2,3),(kdir(i,i),i=1,3),kdir(1,2),kdir(1,3),kdir(2,3)
           flush(ukvt)
+          call write_modes()
        endif
        call timing('iterative solution')
     endif
  enddo
  if (root) then
-    close(tauf) ; close(kapRTA) ; close(ukvt) ; close(udist) ; close(ukw)
+    close(tauf) ; close(kapRTA) ; close(ukvt) ; close(udist) ; close(ukw) ; close(usum) ; close(uwm)
     if (job.eq.2) then
        close(tauef) ; close(kapd)
     else
@@ -856,6 +1109,7 @@
  tcm=tempk*k_b/(100*h_plank*c_light)
  vfac=cnst*1d-10*100*2*pi*c_light                   ! (dD/dk)/w -> m/s, as in get_freq_vg
  kP=0 ; kC=0
+ wP_k=0 ; wC_k=0
  do nk=1,nkc
     ib=mapibz(nk)
     call set_dynamical_matrix(kpc(:,nk),dyn,ndyn,dd)
@@ -889,14 +1143,167 @@
           x=pre*real(vm(s,sp,al)*vm(sp,s,be))
           if (abs(w(s)-w(sp))*cnst.lt.degtol) then
              kP(al,be)=kP(al,be)+x
+             wP_k(ib,s,al,be)=wP_k(ib,s,al,be)+x/2 ; wP_k(ib,sp,al,be)=wP_k(ib,sp,al,be)+x/2
           else
              kC(al,be)=kC(al,be)+x
+             wC_k(ib,s,al,be)=wC_k(ib,s,al,be)+x/2 ; wC_k(ib,sp,al,be)=wC_k(ib,sp,al,be)+x/2
           endif
        enddo ; enddo
     enddo ; enddo
  enddo
  kP=kP/(nkc*volume_r*1d-30) ; kC=kC/(nkc*volume_r*1d-30)
+ wP_k=wP_k/(nkc*volume_r*1d-30) ; wC_k=wC_k/(nkc*volume_r*1d-30)
  end subroutine wigner_kappa
+
+!---------------------------------------------------------------
+ subroutine write_modes()
+!! 2.1 (2026-11-09): mode-resolved and cumulative kappa at this temperature, from the per-IBZ-point tensors
+!! (each star summed, so the components are symmetrized), with the totals of kappa_vs_T.dat and
+!! kappa_wigner.dat:  RTA = kappa_P per mode (wP_k),  full = full solution + kappa_P - RTA per mode
+!! (kappa_k + wP_k - cR_k, the block form of kappa_vs_T.dat),  Wigner = kappa_P + kappa_C (wP_k + wC_k).
+!! Mean free path |v| tau in nm: tau = 1/tau_RTA for RTA and Wigner, 1/tau_eff of the full solution for full
+!! (mode_kappa: tau_eff = tau_RTA (F_RTA.v)/(F.v)); 0 where the rate is not positive. Cumulative: modes sorted by their mean free path (each kind
+!! separately) or by frequency (without the 3 acoustic modes at Gamma, gamma_acoustic), added from the smallest.
+ integer u,i,ii,m,n,k,o,lst
+ character(len=40) tl
+ real(8), allocatable :: om(:),vn(:),mfp(:,:),c(:,:,:),cum(:)
+ integer, allocatable :: ord(:,:)
+ logical, allocatable :: ac(:)
+ real(8) t(3),cs(4,3),wm(4,4)
+ n=nibz*ndyn
+ allocate(om(n),vn(n),mfp(n,3),c(n,4,3),ord(n,3),cum(4),ac(n))
+ m=0
+ do i=1,nibz ; do ii=1,ndyn
+    m=m+1
+    ac(m)=gamma_acoustic(ii,mapinv(i))
+    om(m)=frequency(mapinv(i),ii)
+    vn(m)=sqrt(sum(veloc(:,ii,mapinv(i))**2))*c_light       ! veloc is in units of c (veltest.dat: x c_light = m/s)
+    t(1)=0 ; if (tauinvR(i,ii).gt.0) t(1)=1/tauinvR(i,ii)
+    t(2)=0 ; if (tauinv_eff(i,ii).gt.0) t(2)=1/tauinv_eff(i,ii)
+    mfp(m,1)=vn(m)*t(1)*1d9 ; mfp(m,2)=vn(m)*t(2)*1d9 ; mfp(m,3)=mfp(m,1)      ! nm
+    do k=1,3
+       c(m,k+1,1)=wP_k(i,ii,k,k)
+       c(m,k+1,2)=kappa_k(i,ii,k,k)+wP_k(i,ii,k,k)-cR_k(i,ii,k,k)
+       c(m,k+1,3)=wP_k(i,ii,k,k)+wC_k(i,ii,k,k)
+    enddo
+    c(m,1,:)=(c(m,2,:)+c(m,3,:)+c(m,4,:))/3
+ enddo ; enddo
+ if (abs(tempk-nint(tempk)).lt.1d-6) then
+    write(tl,'(a,i0)') 'T',nint(tempk)
+ else
+    write(tl,'(a,f0.1)') 'T',tempk
+ endif
+ ! per mode
+ open(newunit=u,file='kappa_modes_'//trim(tl)//'.dat',status='replace')
+ write(u,'(a,f8.2,a)')'# T = ',tempk,' K: kappa (W/mK) of each IBZ point and mode, its star summed (sums = the totals of'// &
+ &   ' kappa_summary.dat); avg = (xx+yy+zz)/3'
+ write(u,'(a)')'# mean free paths mfp = |v| tau in nanometres (nm): tau_RTA for RTA and Wigner, tau_eff = tau_RTA (F_RTA.v)/(F.v) of the'// &
+ &   ' full solution for full (mfp 0 where tau_eff <= 0 or v = 0); kappa_C half to each mode of a pair'
+ write(u,'(a)')'# ibz mode omega(1/cm) omega(THz) |v|(m/s) tau_RTA(ps) tau_eff(ps) mfp_RTA(nm) mfp_eff(nm)'// &
+ &   '  RTA: avg xx yy zz  full: avg xx yy zz  Wigner: avg xx yy zz'
+ m=0
+ do i=1,nibz ; do ii=1,ndyn
+    m=m+1
+    t=0
+    if (tauinvR(i,ii).gt.0) t(1)=1d12/tauinvR(i,ii)
+    if (tauinv_eff(i,ii).gt.0) t(2)=1d12/tauinv_eff(i,ii)
+    write(u,'(i6,i4,7(1x,es11.4),12(1x,es11.4))') i,ii,om(m),om(m)*c_light*100*1d-12,vn(m),t(1),t(2),mfp(m,1),mfp(m,2), &
+         c(m,:,1),c(m,:,2),c(m,:,3)
+ enddo ; enddo
+ close(u)
+ ! cumulative versus mean free path, each kind sorted by its own mfp
+ do k=1,3
+    call sort_real(n,mfp(:,k),ord(:,k))
+ enddo
+ open(newunit=u,file='kappa_cumul_mfp_'//trim(tl)//'.dat',status='replace')
+ write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK) versus mean free path (in nanometres, nm), modes sorted by'// &
+ &   ' their mean free path, each kind by its own; the last line holds the totals'
+ write(u,'(a)')'# mfp_RTA(nm)  RTA: avg xx yy zz   mfp_eff(nm)  full: avg xx yy zz   mfp_RTA(nm)  Wigner: avg xx yy zz'
+ cs=0
+ do o=1,n
+    do k=1,3
+       cs(:,k)=cs(:,k)+c(ord(o,k),:,k)
+    enddo
+    write(u,'(3(es11.4,4(1x,es11.4),2x))') (mfp(ord(o,k),k),cs(:,k),k=1,3)
+ enddo
+ close(u)
+ ! cumulative versus frequency
+ call sort_real(n,om,ord(:,1))
+ open(newunit=u,file='kappa_cumul_freq_'//trim(tl)//'.dat',status='replace')
+ write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK), modes sorted by frequency (the acoustic modes at Gamma left out);'// &
+ &   ' the last line holds the totals'
+ write(u,'(a)')'# omega(1/cm) omega(THz)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz (no acoustic modes at Gamma)'
+ cs=0
+ do o=1,n
+    m=ord(o,1)
+    if (ac(m)) cycle                                     ! acoustic modes at Gamma (omega ~ 0, no heat)
+    cs=cs+c(m,:,:)
+    write(u,'(2(es11.4,1x),3(4(1x,es11.4),1x))') om(m),om(m)*c_light*100*1d-12,cs(:,1),cs(:,2),cs(:,3)
+ enddo
+ close(u)
+ ! Wigner over the lowest bands, and the summary line
+ wm=0
+ m=0
+ do i=1,nibz ; do ii=1,ndyn
+    m=m+1
+    do lst=1,4
+       if (lst.le.3 .and. ii.gt.lst) cycle
+       wm(:,lst)=wm(:,lst)+c(m,:,3)
+    enddo
+ enddo ; enddo
+ write(uwm,'(f8.2,16(1x,es11.4))') tempk,wm(:,1),wm(:,2),wm(:,3),wm(:,4)
+ flush(uwm)
+ do k=1,3
+    cum=0
+    do m=1,n
+       cum=cum+c(m,:,k)
+    enddo
+    cs(:,k)=cum
+ enddo
+ write(usum,'(f8.2,12(1x,es11.4))') tempk,cs(:,1),cs(:,2),cs(:,3)
+ flush(usum)
+ deallocate(om,vn,mfp,c,ord,cum,ac)
+ end subroutine write_modes
+
+!---------------------------------------------------------------
+ subroutine sort_real(n,x,ord)
+!! ord: the permutation sorting x in increasing order (merge sort, stable)
+ integer, intent(in) :: n
+ real(8), intent(in) :: x(n)
+ integer, intent(out) :: ord(n)
+ integer, allocatable :: tmp(:)
+ integer w,lo,mid,hi,i,j,m
+ allocate(tmp(n))
+ do i=1,n
+    ord(i)=i
+ enddo
+ w=1
+ do while (w.lt.n)
+    lo=1
+    do while (lo.le.n)
+       mid=min(lo+w-1,n) ; hi=min(lo+2*w-1,n)
+       i=lo ; j=mid+1 ; m=lo
+       do while (i.le.mid .and. j.le.hi)
+          if (x(ord(i)).le.x(ord(j))) then
+             tmp(m)=ord(i) ; i=i+1
+          else
+             tmp(m)=ord(j) ; j=j+1
+          endif
+          m=m+1
+       enddo
+       do while (i.le.mid)
+          tmp(m)=ord(i) ; i=i+1 ; m=m+1
+       enddo
+       do while (j.le.hi)
+          tmp(m)=ord(j) ; j=j+1 ; m=m+1
+       enddo
+       ord(lo:hi)=tmp(lo:hi)
+       lo=lo+2*w
+    enddo
+    w=2*w
+ enddo
+ deallocate(tmp)
+ end subroutine sort_real
 
 !---------------------------------------------------------------
  subroutine write_F(label)
@@ -905,7 +1312,7 @@
  integer kk
  write(udist,'(a,f9.2,2a)')'# T(K)= ',tempk,'  solution: ',label
  do kk=1,nibz ; do la=1,ndyn
-    write(udist,'(i6,i4,3(1x,es20.12))')kk,la,FFF(kk,la,:)
+    write(udist,'(i6,i4,3(1x,es11.4))')kk,la,FFF(kk,la,:)
  enddo ; enddo
  write(udist,*)
  end subroutine write_F
@@ -939,7 +1346,8 @@
  integer, intent(out) :: niter
  integer kk
  real(8), allocatable :: kold(:,:,:)
- if (.not.allocated(F_RTA)) allocate(F_RTA(nibz,ndyn,3),F2(nibz,ndyn,3),F2loc(nloc,ndyn,3))
+ if (.not.allocated(F_RTA)) allocate(F_RTA(nibz,ndyn,3))
+ if (.not.allocated(F2)) allocate(F2(nibz,ndyn,3),F2loc(nloc,ndyn,3))
  allocate(kold(ndyn,3,3))
  F_RTA=FFF
  do niter=1,max_iter

@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.5 $\cdot$ November 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.9 $\cdot$ November 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -200,13 +200,16 @@ computer that has gnuplot.
 cd ~
 git clone https://github.com/KeivanS/Anharmonic-lattice-dynamics.git
 cd Anharmonic-lattice-dynamics
+./configure --no-agent             # compilers and MPI: writes make.local; ends with "Ready"
 make focex sc_snaps python-tools      # about 3 minutes
 \end{doit}
 \begin{explain}
-The programs go to \cmd{~/ALADYN/bin} (the \cmd{DESTDIR} of \cmd{make.inc}). \cmd{python-tools} puts
+\cmd{configure} finds the Fortran compiler and MPI, tests them, and writes their settings to
+\cmd{make.local}, which the Makefiles read (\cmd{--no-agent}: the agent's checks come in step 5).
+The programs go to \cmd{~/ALADYN/bin} (the \cmd{DESTDIR} of \cmd{make.local}). \cmd{python-tools} puts
 there the links \cmd{focex-agent} and \cmd{focex-diagnose} to the two Python scripts of
 \cmd{FOCEX/AGENT}. A plain \cmd{make} builds also THERMACOND (thermal conductivity) and ANFOMOD.
-To update later: \cmd{git pull}, then the same \cmd{make} line.
+To update later: \cmd{git pull}, \cmd{./configure}, then the same \cmd{make} line.
 \end{explain}
 
 \subsection*{Step 3. VASP-Flow}
@@ -223,7 +226,7 @@ records that place.
 \subsection*{Step 4. The Python environment}
 \begin{doit}
 python3 -m venv ~/myenv
-~/myenv/bin/pip install numpy spglib pymatgen matplotlib
+~/myenv/bin/pip install numpy spglib pymatgen matplotlib flask
 \end{doit}
 \begin{explain}
 One environment, \cmd{~/myenv}, serves both VASP-Flow and the agent. It is needed whenever
@@ -235,13 +238,15 @@ so batch jobs need no activation.
 
 \subsection*{Step 5. Let the configuration script find everything}
 \begin{doit}
-source ~/myenv/bin/activate
-cd ~/Anharmonic-lattice-dynamics/FOCEX/AGENT
-bash focex-configure.sh               # 1. look and report only
-bash focex-configure.sh --install     # 2. after "Ready": make it permanent
+cd ~/Anharmonic-lattice-dynamics
+./configure                        # 1. look and report only
+./configure --install              # 2. after "Ready": make it permanent
 \end{doit}
 \begin{explain}
-\cmd{focex-configure.sh} finds out what this computer has and where: the operating system and
+\cmd{configure} runs the agent's checks, \cmd{FOCEX/AGENT/focex-configure.sh} (which can also be run
+alone), and reads their settings from \cmd{~/.aladyn.env}. The environment need not be active here: it
+takes \cmd{~/myenv/bin/python} by itself (for an environment elsewhere, activate it or give
+\opt{python}). They find out what this computer has and where: the operating system and
 processor, the number of cores, SLURM, gfortran and mpif90, the FOCEX, SC-SNAPS and
 \cmd{read_outcar.x} programs, Python and its packages, VASP-Flow, the POTCAR library (it searches
 your home folder and \cmd{/opt}, \cmd{/usr/local}, \cmd{/share}, \cmd{/apps}, \cmd{/sw} for folders
@@ -252,11 +257,12 @@ as \textbf{ok}, \textbf{WARN} (optional, or needed only for some calculations) o
 \smallskip\noindent It writes the settings, and only these, to \cmd{~/.focex-agent.env}: \cmd{VASP_POTCAR_DIR},
 \cmd{VASP_STD}, \cmd{MPI_LAUNCH}, \cmd{VASP_FLOW_DIR} and \cmd{~/ALADYN/bin} added to \cmd{PATH}
 (Section~\ref{sec:env}). It then tests them: VASP-Flow builds a POTCAR from the library, and
-\cmd{focex-agent.py --version} starts. With \opt{install} it also adds one line to your shell
-start-up file (\cmd{~/.bash_profile} on a Mac with bash, \cmd{~/.bashrc} on Linux, \cmd{~/.zshrc}
-with zsh; a copy of the old file is kept) so that every new terminal and every batch job reads
-\cmd{~/.focex-agent.env}. Running it again is safe: the line is not added twice, and the previous
-settings are kept as \cmd{~/.focex-agent.env.bak}.
+\cmd{focex-agent.py --version} starts. \cmd{configure} also writes \cmd{~/.aladyn.env} (the programs'
+folder in \cmd{PATH}, the macOS MPI settings, and a line reading \cmd{~/.focex-agent.env}), and with
+\opt{install} it adds one line to your shell start-up file (\cmd{~/.bash_profile} on a Mac with bash,
+\cmd{~/.bashrc} on Linux, \cmd{~/.zshrc} with zsh; a copy of the old file is kept) so that every new
+terminal and every batch job reads \cmd{~/.aladyn.env}. Running it again is safe: the line is not added
+twice, and the previous settings are kept as \cmd{~/.aladyn.env.bak} and \cmd{~/.focex-agent.env.bak}.
 
 \smallskip\noindent\textbf{If it finds the wrong thing, or nothing}, tell it: \opt{potcar} \cmd{/path/to/potpaw_PBE.54}
 (the folder with \cmd{Si/}, \cmd{O/}, \dots), \opt{vasp} \cmd{/path/to/vasp_std}, \opt{python}
@@ -267,30 +273,41 @@ settings are kept as \cmd{~/.focex-agent.env.bak}.
 \begin{doit}
 echo $VASP_POTCAR_DIR                 # the POTCAR library found in step 5
 source ~/myenv/bin/activate
-focex-agent --version                 # prints: focex-agent 1.5
+focex-agent --version                 # prints: focex-agent 1.9
 \end{doit}
 \begin{explain}
 An empty first line means the start-up file was not read: on a Mac, check that the terminal runs
-the shell named by \cmd{echo $SHELL}, or type \cmd{source ~/.focex-agent.env}. \cmd{focex-agent:
+the shell named by \cmd{echo $SHELL}, or type \cmd{source ~/.aladyn.env}. \cmd{focex-agent:
 command not found} means \cmd{~/ALADYN/bin} is not in \cmd{PATH} (step 2 with \cmd{python-tools},
-then step 5).
+then step 5). The activation is needed in every new terminal in which you start \cmd{focex-agent},
+\cmd{focex-diagnose}, \cmd{aladyn-gui} or \cmd{kappaplots}: they run with the \cmd{python3} found first
+in \cmd{PATH}, and without \cmd{~/myenv} that one lacks numpy, spglib and pymatgen. Batch jobs need
+none: the scripts the agent writes carry the full path of the Python.
 \end{explain}
 
-\subsection*{Step 7. Only on a cluster: a profile}
+\subsection*{Step 7. Only on a cluster: the profile}
 \begin{doit}
-cd ~/VASP-Flow/profiles
-cp slurm.json mycluster.json
-nano mycluster.json                   # VASP, modules, partition, time, account
+module load gcc openmpi               # your cluster's compiler and MPI modules, before step 5
+cat ~/VASP-Flow/profiles/$FOCEX_PROFILE.json   # the profile step 5 drafted: check it
 \end{doit}
 \begin{explain}
 On a cluster VASP is started by SLURM, so the agent needs to know how: a \emph{profile}, a small
-JSON file in \cmd{~/VASP-Flow/profiles/}. Set \cmd{vasp_std} (the VASP command, often just
-\cmd{vasp_std}), \cmd{modules} (what to load, e.g.\ \cmd{["gcc", "openmpi", "vasp/6.4.2"]}),
-\cmd{mpi_cmd} (\cmd{srun}), and in the \cmd{slurm} block \cmd{partition}, \cmd{nodes},
-\cmd{ntasks_per_node}, \cmd{time} and \cmd{account} (your allocation; required). Then add
-\cmd{PROFILE: mycluster} to the instruction file, or give \opt{profile mycluster}. On a workstation
-no profile is needed: VASP is started with \cmd{MPI_LAUNCH} and \cmd{run_workflow.sh} with
-\cmd{bash}.
+JSON file in \cmd{~/VASP-Flow/profiles/}. On a cluster (\cmd{sbatch} found), step 5 drafts it as
+\cmd{<cluster name>.json} (\opt{profile-name} for another name): the default partition and its cores
+per node (\cmd{sinfo}), your account (\cmd{sacctmgr}; with several, the first, and a warning), the
+loaded modules and the newest \cmd{vasp} module (\cmd{module avail}, test-loaded for \cmd{vasp_std}),
+\cmd{mpi_cmd} \cmd{srun}, 1 node, 12 hours. An existing profile is never overwritten. Its name goes
+into \cmd{~/.aladyn.env} as \cmd{FOCEX_PROFILE}, the default of the agent and of \cmd{aladyn-gui}
+(\cmd{PROFILE:} in an instruction file or \opt{profile} wins). Check \cmd{account}, \cmd{partition},
+\cmd{time} and \cmd{modules}; to write one by hand, copy \cmd{slurm.json} (the template) to a new
+name.
+
+\smallskip\noindent\textbf{The number of VASP ranks.} With \cmd{srun} VASP runs on all tasks of the
+job, nodes $\times$ \cmd{ntasks_per_node} (\cmd{NODES:}, \cmd{NTASKS_PER_NODE:} in the instruction
+file replace those of the profile). Without an \cmd{MPI} line that is the number of ranks, and KPAR and
+NCORE are chosen for it. \cmd{MPI: N} fewer than the tasks is run as \cmd{srun -n N} (a WARNING says
+the others stay idle); more than the tasks stops the set-up. On a workstation no profile is needed:
+VASP is started with \cmd{MPI_LAUNCH} on \cmd{MPI} ranks, and \cmd{run_workflow.sh} with \cmd{bash}.
 \end{explain}
 
 \subsection{Settings outside the instruction file}\label{sec:env}
@@ -305,6 +322,8 @@ VASP\_POTCAR\_DIR\_LDA & PBE folder with PBE$\to$LDA in its name & the LDA libra
 VASP\_STD & \cmd{~/BIN/vasp_std} & the VASP executable (workstation; a profile overrides it) \\
 MPI\_LAUNCH & \cmd{mpirun -np} & the command before the number of ranks and VASP \\
 VASP\_FLOW\_DIR & \cmd{~/VASP-Flow} & where VASP-Flow is \\
+FOCEX\_PROFILE & no profile & the VASP-Flow profile used without \cmd{PROFILE:} (\cmd{./configure} on a
+  cluster) \\
 VASP\_OMP\_NUM\_THREADS & 1 & OpenMP threads per MPI rank of VASP (box below) \\
 \bottomrule
 \end{tabularx}
@@ -344,13 +363,14 @@ EOF
 \begin{explain}
 This is the minimal file; Section~\ref{sec:keywords} explains each line and every keyword that you
 may add. \cmd{MPI} is the number of cores VASP uses: \cmd{focex-configure.sh} prints a suggestion
-for this computer.
+for this computer. With a SLURM profile it may be left out: VASP then runs on the job's tasks, nodes
+$\times$ ntasks\_per\_node of the profile (Step 7).
 \end{explain}
 
 \subsection*{3. Set up the project}
 \begin{doit}
 source ~/myenv/bin/activate
-focex-agent                           # on a cluster: focex-agent --profile mycluster
+focex-agent                           # on a cluster: the profile of ./configure, or --profile NAME
 \end{doit}
 \begin{explain}
 This takes seconds and runs no VASP. It creates the project folder (\cmd{Si}, after \cmd{Project:};
@@ -640,6 +660,9 @@ GGA\_U & auto: tabulated U on d/f elements if the compound has O, S, Se, Te or a
 DFPT & auto: Born charges and $\varepsilon_\infty$ if the SCF shows a gap ($>$0.05\,eV) & DFPT: off
   \quad (or on) \\
 BORN\_TRANSPOSE & yes (Section~\ref{sec:born}) & BORN\_TRANSPOSE: no \\
+VASP\_RUN & here: the agent starts VASP & VASP\_RUN: external \quad (inputs written, the agent stops as
+  WAITING and goes on from the outputs; \cmd{aladyn-gui} bundles or submits them) \\
+THERMACOND\_RUN & here & THERMACOND\_RUN: external \quad (the same for THERMACOND) \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{snapshots}}} \\
 SUPERCELL & SMALL: faces $\geq$10\,\AA\ apart, $\leq$100 atoms (Section~\ref{sec:supercell}) &
   SUPERCELL: LARGE \quad or \quad SUPERCELL: 2 0 0 0 2 0 0 0 2 \\
@@ -661,7 +684,7 @@ THERMACOND\_SOLVER & 0: conjugate gradient (job 2) & THERMACOND\_SOLVER: 1 \quad
 FOCEX\_X & the newest \cmd{~/ALADYN/bin/focex-*.x} & FOCEX\_X: ~/ALADYN/bin/focex-9.8.x \\
 SC\_SNAPS\_X & \cmd{~/ALADYN/bin/sc_snaps.x} (else \cmd{~/BIN/sc_snaps.x}) & SC\_SNAPS\_X: /path/sc\_snaps.x \\
 READ\_OUTCAR\_X & \cmd{~/ALADYN/bin/read_outcar.x} & READ\_OUTCAR\_X: /path/read\_outcar.x \\
-THERMACOND\_X & the newest \cmd{~/ALADYN/bin/tcond-*.x} (MPI build) & THERMACOND\_X: /path/tcond-2.0.x \\
+THERMACOND\_X & the newest \cmd{~/ALADYN/bin/tcond-*.x} (MPI build; the serial one if there is no MPI build) & THERMACOND\_X: /path/tcond-2.2-serial.x \quad (serial build: one process on the job's cores as threads, no \cmd{srun}) \\
 \bottomrule
 \end{longtable}
 Further VASP keywords are those of VASP-Flow (its manual lists them all); single INCAR tags are
@@ -676,6 +699,18 @@ after the file: a line with its name, the contents, and a line with the name fol
 \item \textbf{INCAR blocks are merged tag by tag}: the tags you give replace or add to those the
   agent writes; the others stay. \cmd{INCAR} applies to every VASP step; \cmd{INCAR_relax},
   \cmd{INCAR_scf}, \cmd{INCAR_dfpt}, \cmd{INCAR_snaps} to one.
+\item \textbf{Magnetic order and +U are the same in every step}: \cmd{MAGMOM}, \cmd{ISPIN},
+  \cmd{NUPDOWN}, \cmd{LNONCOLLINEAR}, \cmd{LSORBIT}, \cmd{SAXIS}, \cmd{M_CONSTR}, \cmd{I_CONSTRAINED_M},
+  \cmd{LAMBDA}, \cmd{LDAU}, \cmd{LDAUTYPE}, \cmd{LDAUL}, \cmd{LDAUU}, \cmd{LDAUJ} and \cmd{LMAXMIX}, given in
+  any INCAR block (\cmd{INCAR_scf} too), go to the relaxation, the SCF, DFPT and the supercells; the same
+  tag with different values in two blocks stops the agent. A \cmd{MAGMOM} (or \cmd{M_CONSTR}) with one
+  value, or three for non-collinear moments, per atom of the cell is written for the supercells with
+  each atom's value taken from its site in the cell (an antiferromagnet keeps its order); a list of the
+  supercell's length is used as it is, any other length stops the supercells task. \cmd{LDAUL/U/J} are
+  per species, and the supercells have the species of the cell. Give the per-atom list in the order of
+  your POSCAR: the agent keeps that order. \cmd{04_supercells/snapshots_mag.xyz} shows the moments of
+  every supercell (Jmol's xyz format, the moment as the vector of each atom, collinear ones along $z$; in
+  Jmol \cmd{vectors on}); the POSCARs are left as VASP reads them.
 \item \textbf{Every other block replaces the whole file}, so it must be complete: \cmd{KPOINTS}
   (relaxation and SCF), \cmd{KPOINTS_snaps}, \cmd{cell_inp}, \cmd{supercell_inp}, \cmd{snaps_inp}
   (SC-SNAPS), \cmd{structure_params}, \cmd{latdyn_params}, \cmd{kpbs_params},
@@ -958,7 +993,7 @@ THERMACOND_T: 100 900 9       # line 6: Tmin, Tmax (K), number of temperatures
 The task copies \cmd{lat_fc.dat}, \cmd{fc2.dat}, \cmd{fc3.dat}, \cmd{structure.params},
 \cmd{dielectric.params} and \cmd{kpbs.params} from \cmd{05_focex} to \cmd{07_thermacond}, writes
 there FOCEX's \cmd{latdyn.params} with lines 1, 6, 8 and 9 from these keywords, and runs
-\cmd{tcond-2.0.x} with the MPI command of the profile; \cmd{05_focex} is not changed. A
+\cmd{tcond-2.2.x} (the newest) with the MPI command of the profile; \cmd{05_focex} is not changed. A
 \cmd{latdyn_params} block (Section~\ref{sec:override}) sets all 13 lines for both FOCEX and
 THERMACOND, and its line 8 is the job unless \cmd{THERMACOND_JOB} is given. The mesh is the
 expensive choice: the FOCEX default (\cmd{fine}) is usually far too dense, so set
@@ -980,6 +1015,23 @@ is read back from \cmd{07_thermacond/V3DELTA} when the force constants and the m
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.9] 2026-11-09: the serial THERMACOND build (\cmd{tcond-*-serial.x}) is started as one process on threads
+  (\cmd{TCOND_NUM_THREADS}), not with \cmd{srun}, also in aladyn-gui's bundles (one task, \cmd{--cpus-per-task});
+  without an MPI build the agent takes the serial one; \cmd{run_workflow.sh} says where its module lines come from
+  (\cmd{module spider}); \cmd{./configure} writes THERMACOND job examples (MPI, OpenMP) to \cmd{~/ALADYN/jobs}.
+\item[1.8] 2026-11-09: with a SLURM profile VASP runs on the job's tasks (nodes $\times$ ntasks\_per\_node; before, without
+  an \cmd{MPI} line, on one core), \cmd{MPI: N} below them as \cmd{srun -n N}, above them an error; \cmd{NODES:},
+  \cmd{NTASKS_PER_NODE:}, \cmd{WALLTIME:} reach the job header; \cmd{FOCEX_PROFILE}; \cmd{./configure} drafts the
+  profile on a cluster; the installation steps follow \cmd{./configure}.
+\item[1.7] 2026-11-09: \cmd{MAGMOM}, \cmd{ISPIN}, \cmd{LDAU} and the other magnetic and +U tags of any INCAR
+  block apply to every step; per-atom \cmd{MAGMOM} / \cmd{M_CONSTR} carried to the supercell atoms through
+  their sites (antiferromagnets), shown in \cmd{04_supercells/snapshots_mag.xyz}; THERMACOND 2.2 plots after
+  the thermacond task.
+\item[1.6] 2026-11-07: \cmd{VASP_RUN: external} and \cmd{THERMACOND_RUN: external} (the inputs of a stage
+  are written and the agent stops as WAITING; it goes on from the outputs, which \cmd{aladyn-gui} brings back
+  from a cluster); a \cmd{thermacond_params} block (the latdyn.params of \cmd{07_thermacond}, used as it
+  is); the SCF reads the gap also from an OUTCAR made elsewhere and reuses the relaxation's CHGCAR only when it
+  is there.
 \item[1.5] 2026-11-07: DFPT in its own folder \cmd{06_dfpt}, as in VASP-Flow, and THERMACOND in
   \cmd{07_thermacond} (older projects keep \cmd{02_scf/dfpt} and \cmd{06_thermacond}); \cmd{EFIELD_PEAD}
   from the gap and the k-mesh, checks of the Born charges and $\varepsilon_\infty$, \cmd{born_charges.txt}

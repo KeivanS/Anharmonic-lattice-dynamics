@@ -3,7 +3,7 @@
 FOCEX agent: from a crystal structure to phonons
 ================================================
 
-Version 1.5 (2026-11-07, with FOCEX 9.9). The same manual as a PDF: ``FOCEX/AGENT/focexagent_manual.pdf`` in the repository; the agent, its
+Version 1.9 (2026-11-09, with FOCEX 9.9). The same manual as a PDF: ``FOCEX/AGENT/focexagent_manual.pdf`` in the repository; the agent, its
 instruction file and ``diagnose.py`` are in ``FOCEX/AGENT``.
 
 What the FOCEX agent does
@@ -105,8 +105,9 @@ and GCC first, e.g. ``module load gcc python``).
    # 1. this repository: FOCEX, its utilities, SC-SNAPS, the agent
    git clone https://github.com/KeivanS/Anharmonic-lattice-dynamics.git
    cd Anharmonic-lattice-dynamics
-   make focex sc_snaps     # FOCEX, read_outcar.x, ..., sc_snaps.x -> ~/ALADYN/bin (3 min)
-                           # plain "make" also builds THERMACOND (needs MPI) and ANFOMOD
+   ./configure --no-agent  # compilers and MPI -> make.local (the agent's checks come in step 4)
+   make focex sc_snaps python-tools   # FOCEX, read_outcar.x, ..., sc_snaps.x, the focex-agent link
+                           # -> ~/ALADYN/bin (3 min); plain "make" also builds THERMACOND and ANFOMOD
    cd ~
 
    # 2. VASP-Flow; the agent imports it from ~/VASP-Flow
@@ -115,12 +116,13 @@ and GCC first, e.g. ``module load gcc python``).
 
    # 3. one Python environment for VASP-Flow and the FOCEX agent
    python3 -m venv ~/myenv
-   source ~/myenv/bin/activate
-   pip install numpy spglib pymatgen matplotlib
+   ~/myenv/bin/pip install numpy spglib pymatgen matplotlib flask
 
-   # 4. optional: the commands focex-agent and focex-diagnose (symlinks in ~/ALADYN/bin)
-   (cd Anharmonic-lattice-dynamics && make python-tools)
-   export PATH=~/ALADYN/bin:$PATH     # put this line in ~/.bashrc
+   # 4. the settings (VASP, POTCARs, PATH, ...) for every new terminal; ends with "Ready"
+   (cd Anharmonic-lattice-dynamics && ./configure --install)
+
+   # in every new terminal where you start focex-agent yourself (batch jobs need none):
+   source ~/myenv/bin/activate
 
 The agent finds the programs at these places; a program installed elsewhere is named in the
 instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). With step 4 and the environment active, ``focex-agent`` and ``focex-diagnose`` are
@@ -155,11 +157,16 @@ Tell VASP-Flow where VASP, MPI and the POTCARs are
      - a template for a SLURM cluster: edit ``profiles/slurm.json`` (VASP command, ``modules`` to
        load, partition, nodes, tasks per node, time, account)
    * - *your own* (``mycluster`` below)
-     - your cluster: copy ``slurm.json`` to ``mycluster.json``, edit it, and use
-       ``--profile mycluster``
+     - your cluster: ``./configure`` on the cluster drafts it (``<cluster name>.json``, from ``sinfo``,
+       ``sacctmgr`` and ``module avail``; an existing one is kept) and makes it the default
+       (``FOCEX_PROFILE`` in ``~/.aladyn.env``); or copy ``slurm.json`` to ``mycluster.json``, edit
+       it, and use ``--profile mycluster``
 
 With a SLURM profile, ``run_workflow.sh`` begins with the ``#SBATCH`` lines and the
-``module load`` lines of the profile and is submitted with ``sbatch``.
+``module load`` lines of the profile and is submitted with ``sbatch``. VASP runs on all tasks of the
+job, nodes x ``ntasks_per_node`` (``NODES:`` and ``NTASKS_PER_NODE:`` in the instruction file replace
+the profile's); KPAR and NCORE are chosen for that number. ``MPI: N`` fewer than the tasks is run as
+``srun -n N``; more than the tasks stops the set-up.
 
 Check the set-up
 ~~~~~~~~~~~~~~~~
@@ -510,8 +517,9 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      - R2SCAN
      - PBE, PBEsol, LDA, AM05, R2SCAN, HSE06, VV10
    * - ``MPI``
-     - the profile's
-     - MPI ranks for VASP
+     - 1; with a SLURM profile nodes x ntasks_per_node
+     - MPI ranks for VASP (with a SLURM profile: fewer than the job's tasks runs as ``srun -n N``, more
+       stops the set-up)
    * - ``ACCURACY``
      - Accurate
      - or Normal (:ref:`agent-scratch`)
@@ -580,6 +588,14 @@ VASP-Flow (its manual lists all of them); the common ones are below.
    * - ``THERMACOND_SOLVER``
      - 0
      - job 2: 0 conjugate gradient, 1 SVD (line 9)
+   * - ``VASP_RUN``
+     - here
+     - ``external``: the agent writes the inputs of each VASP stage and stops as WAITING; the runs are
+       made elsewhere (``aladyn-gui``: bundle or submit, :doc:`aladyngui`) and the agent continues from
+       their outputs
+   * - ``THERMACOND_RUN``
+     - here
+     - the same for THERMACOND
    * - **programs**
      -
      -
@@ -593,8 +609,9 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      - ``~/ALADYN/bin/read_outcar.x``
      - reads OUTCARs
    * - ``THERMACOND_X``
-     - newest ``~/ALADYN/bin/tcond-*.x``
-     - THERMACOND (MPI build)
+     - newest ``~/ALADYN/bin/tcond-*.x`` (MPI build; the serial one if there is none)
+     - THERMACOND; the serial build (``tcond-*-serial.x``) runs as one process on the job's cores as
+       threads (no ``srun``), see :doc:`runthermacond`
 
 .. _agent-override:
 
@@ -607,6 +624,18 @@ the file: a line with its name, the contents, and a line with the name followed 
 - **INCAR blocks are merged tag by tag**: the tags you give replace or add to those the agent
   writes; the others stay. ``INCAR`` applies to every VASP step; ``INCAR_relax``, ``INCAR_scf``,
   ``INCAR_dfpt``, ``INCAR_snaps`` to one.
+- **Magnetic order and +U are the same in every step**: ``MAGMOM``, ``ISPIN``, ``NUPDOWN``,
+  ``LNONCOLLINEAR``, ``LSORBIT``, ``SAXIS``, ``M_CONSTR``, ``I_CONSTRAINED_M``, ``LAMBDA``, ``LDAU``,
+  ``LDAUTYPE``, ``LDAUL``, ``LDAUU``, ``LDAUJ`` and ``LMAXMIX``, given in any INCAR block (``INCAR_scf``
+  too), go to the relaxation, the SCF, DFPT and the supercells; the same tag with different values in
+  two blocks stops the agent. A ``MAGMOM`` (or ``M_CONSTR``) with one value, or three for
+  non-collinear moments, per atom of the cell is written for the supercells with each atom's value
+  taken from its site in the cell (an antiferromagnet keeps its order); a list of the supercell's
+  length is used as it is, any other length stops the supercells task. ``LDAUL/U/J`` are per species
+  and the supercells have the species of the cell. Give the per-atom list in the order of your
+  POSCAR: the agent keeps that order. ``04_supercells/snapshots_mag.xyz`` shows the moments of every
+  supercell (Jmol's xyz format, the moment as the vector of each atom, collinear ones along z; in Jmol
+  ``vectors on``); the POSCARs are left as VASP reads them.
 - **Every other block replaces the whole file**, so it must be complete: ``KPOINTS`` (relaxation
   and SCF), ``KPOINTS_snaps``, ``cell_inp``, ``supercell_inp``, ``snaps_inp`` (SC-SNAPS),
   ``structure_params``, ``latdyn_params``, ``kpbs_params``, ``dielectric_params``,
@@ -816,7 +845,7 @@ instruction file:
 
 The task copies ``lat_fc.dat``, ``fc2.dat``, ``fc3.dat``, ``structure.params``,
 ``dielectric.params`` and ``kpbs.params`` from ``05_focex`` to ``07_thermacond``, writes there
-FOCEX's ``latdyn.params`` with lines 1, 6, 8 and 9 from these keywords, and runs ``tcond-2.0.x``
+FOCEX's ``latdyn.params`` with lines 1, 6, 8 and 9 from these keywords, and runs ``tcond-2.2.x``
 with the MPI command of the profile; ``05_focex`` is not changed. A ``latdyn_params`` block
 (:ref:`agent-override`) sets all 13 lines for both FOCEX and THERMACOND, and its line 8 is the job
 unless ``THERMACOND_JOB`` is given. The mesh is the expensive choice: the FOCEX default (``fine``)
@@ -836,6 +865,29 @@ new temperatures).
 
 Version history
 ---------------
+
+1.9
+   2026-11-09: the serial THERMACOND build runs as one process on threads (``TCOND_NUM_THREADS``), not with
+   ``srun``, also in aladyn-gui's bundles (one task, ``--cpus-per-task``); without an MPI build the agent takes
+   the serial one; ``run_workflow.sh`` says where its module lines come from; ``./configure`` writes THERMACOND
+   job examples (MPI, OpenMP) to ``~/ALADYN/jobs``.
+
+1.8
+   2026-11-09: with a SLURM profile VASP runs on the job's tasks (nodes x ntasks_per_node; before, without
+   an ``MPI`` line, on one core), ``MPI: N`` below them as ``srun -n N``, above them an error; ``NODES:``,
+   ``NTASKS_PER_NODE:``, ``WALLTIME:`` reach the job header; ``FOCEX_PROFILE``; ``./configure`` drafts the
+   profile on a cluster; the installation block follows ``./configure``.
+
+1.7
+   2026-11-09: MAGMOM, ISPIN, LDAU and the other magnetic and +U tags of any INCAR block apply to every
+   step; per-atom MAGMOM / M_CONSTR carried to the supercell atoms through their sites (antiferromagnets),
+   shown in ``04_supercells/snapshots_mag.xyz``; THERMACOND 2.2 plots after the thermacond task.
+
+1.6
+   2026-11-07: ``VASP_RUN: external`` and ``THERMACOND_RUN: external`` (inputs written, the agent stops as
+   WAITING and continues from the outputs; used by ``aladyn-gui``); a ``thermacond_params`` block (the
+   latdyn.params of ``07_thermacond``, used as it is); the SCF reads the gap also when its OUTCAR came from
+   elsewhere, and reuses the relaxation's CHGCAR only when it is there.
 
 1.5
    2026-11-07: DFPT in its own folder ``06_dfpt``, as in VASP-Flow, and THERMACOND in

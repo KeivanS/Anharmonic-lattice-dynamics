@@ -17,8 +17,8 @@ Building
 .. code-block:: bash
 
    cd THERMACOND
-   make            # parallel build with mpif90  -> ~/ALADYN/bin/tcond-2.0.x
-   make serial     # serial build, no MPI library -> ~/ALADYN/bin/tcond-2.0-serial.x
+   make            # parallel build with mpif90  -> ~/ALADYN/bin/tcond-2.2.x
+   make serial     # serial build, no MPI library -> ~/ALADYN/bin/tcond-2.2-serial.x
    make DEBUG=1    # either of the above with -g -fbounds-check instead of -O2
 
 Objects and module files go to ``obj_mpi/`` or ``obj_serial/``. On macOS with
@@ -40,8 +40,8 @@ shared among the processes:
 
 .. code-block:: bash
 
-   tcond-2.0.x                 # one process (or tcond-2.0-serial.x)
-   mpirun -np 8 tcond-2.0.x    # eight processes
+   tcond-2.2.x                 # one process (or tcond-2.2-serial.x)
+   mpirun -np 8 tcond-2.2.x    # eight processes
 
 A serial run is the reference for a parallel one: built with the same compiler, both give the
 same output files (``make serial`` uses the compiler of ``mpif90``; ``make serial FC=...``
@@ -51,7 +51,7 @@ a set of degenerate modes do.
 Rank 0 writes all output in the run folder; the other processes work in
 ``.mpi_rank_NNN/``, which are removed at the end.
 
-A single process (``tcond-2.0-serial.x``, or ``tcond-2.0.x`` without ``mpirun``) runs the
+A single process (``tcond-2.2-serial.x``, or ``tcond-2.2.x`` without ``mpirun``) runs the
 V3, V3·delta, collision-matrix and iterative-update loops on OpenMP threads (since
 2026-11-04; same output files, bit for bit). The number of threads is chosen as for FOCEX
 (:ref:`installation <focex-install>`): ``TCOND_NUM_THREADS`` if set, 1 per process with more
@@ -115,6 +115,39 @@ Input files
     job 2, then costs seconds instead of the V3 time. ``V3DELTA/`` keeps copies of the
     ``lat_fc.dat``, ``fc2.dat``, ``fc3.dat``, ``structure.params`` and ``dielectric.params``
     it was made from; if any of them has changed, it is computed again.
+
+    Since version 2.1 the tetrahedron weights are computed first, from the frequencies
+    alone, and the three-phonon matrix elements only where a weight is not zero: about 2 % of
+    them on an 18x18x18 mesh (Cu2O), 12-14 % on 6x6x6 (MgO). The files of ``V3DELTA/``
+    hold only the nonzero elements; the dense files of version 2.0 are still read. Tests
+    against 2.0 (2026-11-09, two threads): every conductivity file identical and P1, P2 equal
+    to 6e-16 for MgO 6x6x6 (job 3; on disk, in memory, two MPI ranks, 2.0 files reused), the
+    Ge example (job 2) and Cu2O 6x6x6 (job 3). Cu2O 6x6x6: V3*delta 2238 s -> 222 s, the run
+    46 -> 12 min, ``V3DELTA/`` 391 -> 34 MB.
+
+    The effective lifetime of the full solution is tau_eff = tau_RTA (F_RTA.v)/(F.v), the projection of
+    F on the velocity relative to that of the RTA (version 2.2; it equals tau_RTA for the RTA). The
+    output files give 5 significant figures.
+
+Plots
+-----
+
+In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; template
+``FOCEX/PLOTTING/kappa.plt``) or ``kappaplots`` (matplotlib; ``_mpl`` in the names) makes, as
+(xx+yy+zz)/3:
+
+* ``kappa_T-NAME.pdf``: RTA, full solution and Wigner versus temperature;
+* ``kappa_wigner_modes-NAME.pdf``: Wigner kappa from TA1, TA1+TA2, TA1+TA2+LA and all bands, stacked;
+* ``kappa_cumul_mfp_T<T>-NAME.pdf``: cumulative kappa versus mean free path (nm, logarithmic, from
+  0.001 nm), one file per temperature;
+* ``kappa_cumul_freq_T<T>-NAME.pdf``: cumulative kappa versus frequency, one file per temperature.
+
+.. code-block:: bash
+
+   allplots . --name MgO       # gnuplot
+   kappaplots . --name MgO     # matplotlib
+
+The FOCEX agent makes them after its THERMACOND task (gnuplot when installed, otherwise matplotlib).
 
     Isotope scattering uses the natural isotopic abundances of the elements named in
     ``structure.params`` (built-in table).
@@ -187,8 +220,21 @@ file                           contents
 ``lw-selfenergy.dat``          job 1: linewidths along the path, one line per mode and k
 ``lw-selfenergy2.dat``         job 1: the same, one line per k
 ``V3DELTA/``                   V3*delta, one file per irreducible k-point (line 10 = 0)
+``kappa_summary.dat``          jobs 2, 3 (version 2.2): one line per temperature: RTA, full solution and
+                               Wigner (kappa_P + kappa_C), each as (xx+yy+zz)/3, xx, yy, zz (W/mK)
+``kappa_wigner_modes.dat``     jobs 2, 3: Wigner kappa summed over band 1 (TA1), bands 1-2, bands 1-3
+                               (TA1+TA2+LA) and all bands, per temperature (bands by frequency; kappa_C
+                               of a pair half to each mode)
+``kappa_modes_T<T>.dat``       jobs 2, 3, one file per temperature: per irreducible point and mode
+                               (star summed): frequency, abs(v) (m/s), tau_RTA and tau_eff (ps), mean free
+                               paths (nm) and the RTA, full and Wigner contributions; they add up to the
+                               totals of ``kappa_summary.dat``
+``kappa_cumul_mfp_T<T>.dat``   jobs 2, 3: cumulative kappa versus mean free path in nm (abs(v) tau_RTA for
+                               RTA and Wigner, abs(v) tau_eff for the full solution), each sorted by its own
+``kappa_cumul_freq_T<T>.dat``  jobs 2, 3: cumulative kappa versus frequency (the acoustic modes at Gamma
+                               left out)
 ``phonlog.dat``                log of the run
-``times.dat``                  CPU time of each step
+``times.dat``                  CPU and elapsed time of each step (hours:minutes:seconds)
 ============================== ======================================================================
 
 Checks
@@ -202,13 +248,89 @@ Checks
 * An empty ``fc3.dat`` (all cubic FCs zero in the FOCEX fit) stops the run instead of giving
   infinite lifetimes.
 
+Batch jobs on a SLURM cluster
+-----------------------------
+
+Two job scripts are in ``THERMACOND/jobs``; on a cluster ``./configure`` writes them, filled in with the
+partition, the account, the cores per node and the modules loaded when it ran, to ``~/ALADYN/jobs``.
+Copy one into the folder with the inputs and submit it there (``sbatch thermacond_mpi.sbatch``).
+
+* **MPI** (``tcond-<version>.x``): one rank per core. Every rank holds its own V3 arrays, about
+  24 bytes x n1 n2 n3 x (3 x atoms)^3 (2 GB for 6 atoms on 24x24x24), so 40 ranks need 40 times that.
+* **OpenMP** (the serial build, ``tcond-<version>-serial.x``, made without ``mpif90``): one task with
+  all cores of the node as threads and one copy of the arrays. For large cells or meshes it is the one
+  that fits; ``TCOND_NUM_THREADS`` sets the threads (THERMACOND does not read ``OMP_NUM_THREADS``).
+  Ranks and threads can be combined: fewer ``--ntasks-per-node``, ``--cpus-per-task`` and
+  ``TCOND_NUM_THREADS`` per rank.
+
+To find the module names on a cluster: ``module spider openmpi`` lists the versions,
+``module spider openmpi/5.0.10`` what has to be loaded before one (usually a ``gcc``). Load the compiler
+and MPI THERMACOND was built with.
+
+.. code-block:: bash
+
+   #!/bin/bash
+   # THERMACOND with MPI on a SLURM cluster: one MPI rank per core, nodes x ntasks-per-node ranks.
+   # Submit it in the folder that holds the THERMACOND inputs:   sbatch thermacond_mpi.sbatch
+   #
+   # Memory: every rank holds its own V3 arrays, about 24 bytes x nk x (3 x atoms)^3 (nk = n1 n2 n3 of
+   # latdyn.params line 1; e.g. 2 GB per rank for 6 atoms on 24x24x24). If the ranks do not fit in the node's
+   # memory, use thermacond_openmp.sbatch (one copy shared by all threads), or fewer ranks with several threads
+   # each (export TCOND_NUM_THREADS=<threads per rank>, and --cpus-per-task with fewer --ntasks-per-node).
+   #
+   # Modules: the compiler and MPI THERMACOND was built with (./configure writes the ones loaded when it ran).
+   # To find module names on any cluster:  module spider openmpi        (the versions there are)
+   #                                       module spider openmpi/5.0.10 (what has to be loaded before it)
+   #SBATCH --job-name=thermacond
+   #SBATCH --partition=@PARTITION@
+   #SBATCH --account=@ACCOUNT@
+   #SBATCH --nodes=1
+   #SBATCH --ntasks-per-node=@CORES@
+   #SBATCH --time=24:00:00
+   #SBATCH --output=slurm-%j.out
+   #SBATCH --error=slurm-%j.err
+
+   @MODULES@
+   cd "$SLURM_SUBMIT_DIR"
+   srun @TCOND_MPI@ > thermacond.out 2>&1
+
+.. code-block:: bash
+
+   #!/bin/bash
+   # THERMACOND without MPI (the serial build, tcond-<version>-serial.x) on one node, multithreaded with OpenMP:
+   # one task with all the cores of the node as threads, and one copy of the V3 arrays for all of them
+   # (about 24 bytes x nk x (3 x atoms)^3, e.g. 2 GB for 6 atoms on 24x24x24).
+   # Submit it in the folder that holds the THERMACOND inputs:   sbatch thermacond_openmp.sbatch
+   #
+   # Modules: the compiler THERMACOND was built with (./configure writes the ones loaded when it ran).
+   # To find module names on any cluster:  module spider gcc            (the versions there are)
+   #                                       module spider gcc/11.4.0     (what has to be loaded before it)
+   #SBATCH --job-name=thermacond
+   #SBATCH --partition=@PARTITION@
+   #SBATCH --account=@ACCOUNT@
+   #SBATCH --nodes=1
+   #SBATCH --ntasks=1
+   #SBATCH --cpus-per-task=@CORES@
+   #SBATCH --time=24:00:00
+   #SBATCH --output=slurm-%j.out
+   #SBATCH --error=slurm-%j.err
+
+   @MODULES@
+   cd "$SLURM_SUBMIT_DIR"
+   export TCOND_NUM_THREADS=$SLURM_CPUS_PER_TASK      # THERMACOND's threads (it does not read OMP_NUM_THREADS)
+   @TCOND_SERIAL@ > thermacond.out 2>&1
+
+The FOCEX agent and ``aladyn-gui`` start the serial build the same way, as one task on threads, when it
+is the THERMACOND binary they are given (``THERMACOND_X``; the GUI's "THERMACOND binary"), and the MPI
+build with ``srun``.
+
 Example
 -------
 
 With the FOCEX Ge example run in a folder (``FOCEX/example/Ge``), THERMACOND runs in the
 same folder: set lines 1, 6 and 8 of ``latdyn.params``, e.g. ``6 6 6``, ``300 300 1``
-and ``2``, then ``tcond-2.0.x``. On a 6x6x6 mesh (16 irreducible points) this takes about a minute
-and a half on one core (almost all of it V3*delta) and gives at 300 K kappa_P = 30.90 W/mK in
+and ``2``, then ``tcond-2.2.x``. On a 6x6x6 mesh (16 irreducible points) V3*delta takes 11 s on two
+threads (57 s with version 2.0; 2026-11-09, on a loaded M1 Pro), and it gives at 300 K kappa_P = 30.90 W/mK in
 ``kappa_wigner.dat`` (kappa_C = 0.017); rerunning with
 ``100 400 4`` on line 6 reuses ``V3DELTA/`` and takes a few seconds. Converged values need
 much denser meshes (the paper uses up to 30x30x30 and extrapolates in 1/n).
@@ -232,3 +354,18 @@ As of October 2026:
   (IBZ-reduced) collision matrix is being checked;
 * before 22 October 2026 the k-point symmetry was wrong for hexagonal, trigonal, monoclinic
   and triclinic cells.
+
+Version history
+---------------
+
+2.2
+   2026-11-09: mode-resolved and cumulative conductivity (``kappa_summary.dat``, ``kappa_wigner_modes.dat``,
+   ``kappa_modes_T*``, ``kappa_cumul_mfp_T*``, ``kappa_cumul_freq_T*``) and their plots (``kappa.plt``,
+   ``kappaplots``); tau_eff fixed (it was reset inside the mode loop, so only one mode kept a value, and its
+   formula was off by a constant); output with 5 significant figures; ``times.dat`` in hours:minutes:seconds.
+   The conductivities are those of 2.1 (MgO 6x6x6 job 3, Ge example job 2: equal to the 5 printed figures).
+
+2.1
+   2026-11-09: V3*delta computes the matrix elements only where the tetrahedron delta weight is
+   nonzero (``v3_delta`` in ``kappa.f90``), and ``V3DELTA/`` keeps only the nonzero elements (the
+   dense files of 2.0 are still read). Same conductivities as 2.0.

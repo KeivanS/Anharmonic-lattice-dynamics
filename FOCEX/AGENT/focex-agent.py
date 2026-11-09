@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""focex-agent.py 1.5 (FOCEX/AGENT) -- force constants and phonons with FOCEX, from a crystal
+"""focex-agent.py 1.9 (FOCEX/AGENT) -- force constants and phonons with FOCEX, from a crystal
 structure (MODE: from_scratch, VASP + SC_SNAPS + FOCEX) or from existing force-displacement data
 (MODE: extract_only, FOCEX only).  Manual: FOCEX/AGENT/focexagent_manual.pdf
 
@@ -27,6 +27,8 @@ Tasks (each is recorded in <PROJECT_DIR>/report.log and skipped once done):
   focex      the five *.params files, FOCEX with enforce_inv 1 (+ NOBORN, and LASSO with refit, when needed)
   plots      PDF plots by PLOTTING/allplots (bands, Gruneisen, velocities, QHA, ...), makeplots.sh
   thermacond THERMACOND in 07_thermacond if THERMACOND_JOB (latdyn.params line 8) is 1, 2 or 3
+VASP_RUN: external (THERMACOND_RUN: external): the inputs of each stage are written and the agent stops
+as WAITING (exit code 3); it goes on from the outputs once they are in the folders (aladyn-gui, bundle.py).
 MODE: extract_only (DATA: <folder> with POSCAR1, FORCEDISP1, [POSCAR2, FORCEDISP2, ...],
 optionally POSCAR = primitive cell and dielectric.params, all in the frame of the data) rotates
 the data into the FOCEX frame and does focex and plots only.
@@ -34,7 +36,8 @@ the data into the FOCEX frame and does focex and plots only.
 Every generated input can be replaced by a block in the instruction file, named after the
 file:  INCAR ... INCAR_END  (also INCAR_relax, INCAR_scf, INCAR_dfpt, INCAR_snaps),
 KPOINTS, KPOINTS_snaps, cell_inp, supercell_inp, snaps_inp, structure_params,
-latdyn_params, kpbs_params, dielectric_params, default_params  (END_<NAME> also accepted,
+latdyn_params, kpbs_params, dielectric_params, default_params, thermacond_params (the latdyn.params
+of 07_thermacond)  (END_<NAME> also accepted,
 any case).  INCAR blocks are merged tag by tag; the others are written verbatim.
 VASP keywords (FUNCTIONAL, MAGMOM, GGA_U, MPI, ENCUT, ...) are those of VASP-Flow.
 """
@@ -60,7 +63,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.5'
+__version__ = '1.9'
 AGENT = os.path.dirname(os.path.realpath(__file__))          # FOCEX/AGENT (realpath: works through a symlink)
 HERE = os.path.dirname(AGENT)                                # the FOCEX folder: templates, utility/
 VASPFLOW = os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow'))
@@ -91,7 +94,7 @@ METALS = set('''Li Be Na Mg Al K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Rb Sr Y Zr N
  Tl Pb Bi Po Fr Ra Ac Th Pa U Np Pu Am Cm'''.split())
 BLOCKS = ('incar', 'incar_relax', 'incar_scf', 'incar_dfpt', 'incar_snaps', 'kpoints',
           'kpoints_snaps', 'cell_inp', 'supercell_inp', 'snaps_inp', 'structure_params',
-          'latdyn_params', 'kpbs_params', 'dielectric_params', 'default_params')
+          'latdyn_params', 'kpbs_params', 'dielectric_params', 'default_params', 'thermacond_params')
 INSTR = 'focex-agent-instructions.txt'    # default instruction file; its copy in the project folder
 OLD_INSTR = 'instructions.txt'            # name of that copy before 2026-10-23
 MODES = ('from_scratch', 'extract_only')
@@ -201,12 +204,15 @@ def parse_instructions(path):
     fx['sc_snaps_x'] = os.path.expanduser(keyword(rest, 'SC_SNAPS_X') or first_file(
         '~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'))
     fx['read_outcar_x'] = os.path.expanduser(keyword(rest, 'READ_OUTCAR_X') or '~/ALADYN/bin/read_outcar.x')
-    fx['profile'] = keyword(rest, 'PROFILE')
+    # PROFILE: in the instruction file, else FOCEX_PROFILE (written to ~/.aladyn.env by ./configure on a cluster)
+    fx['profile'] = keyword(rest, 'PROFILE') or os.environ.get('FOCEX_PROFILE') or None
+    fx['mpi_given'] = keyword(rest, 'MPI') is not None      # the parser gives MPI = 1 when it is missing
     # THERMACOND: latdyn.params line 8 decides; THERMACOND_JOB, else line 8 of a latdyn_params block
     job = keyword(rest, 'THERMACOND_JOB')
-    if job is None and blocks.get('latdyn_params'):
-        lines = blocks['latdyn_params'].splitlines()
-        job = lines[7].split()[0] if len(lines) > 7 and lines[7].split() else None
+    for blk in ('thermacond_params', 'latdyn_params'):        # line 8 of the THERMACOND latdyn.params
+        if job is None and blocks.get(blk):
+            lines = blocks[blk].splitlines()
+            job = lines[7].split()[0] if len(lines) > 7 and lines[7].split() else None
     try:
         fx['tc_job'] = int(job) if job is not None else 0
     except ValueError:
@@ -220,8 +226,48 @@ def parse_instructions(path):
     if fx['tc_mesh'] and len(fx['tc_mesh']) != 3 or fx['tc_T'] and len(fx['tc_T']) != 3:
         sys.exit('THERMACOND_MESH needs 3 integers (n1 n2 n3), THERMACOND_T 3 numbers (Tmin Tmax nT)')
     fx['thermacond_x'] = os.path.expanduser(keyword(rest, 'THERMACOND_X') or newest_tcond())
+    # where VASP and THERMACOND run: 'here' (the agent starts them) or 'external' (the agent writes the
+    # inputs and stops as WAITING; aladyn-gui bundles them for a cluster, or submits them there, and the
+    # agent continues when the outputs are in the folders)
+    for k, name in (('vasp_run', 'VASP_RUN'), ('tc_run', 'THERMACOND_RUN')):
+        fx[k] = (keyword(rest, name) or 'here').lower()
+        if fx[k] not in ('here', 'external'):
+            sys.exit(f'{name} must be here or external, not {fx[k]!r}')
     fx['blocks'] = blocks
     return inst, fx
+
+
+def slurm_setup(inst, prof, fx):
+    """A SLURM profile: NODES:, NTASKS_PER_NODE:, WALLTIME:, PARTITION: of the instruction file replace those of
+    the profile (so that the #SBATCH lines and the rank count agree), and the VASP ranks are the job's tasks,
+    nodes x ntasks_per_node, unless MPI: N is given. With 'srun' (no rank count) VASP runs on every task, so an
+    MPI: N below them is run as 'srun -n N' (KPAR/NCORE are chosen for N); above them is an error.
+    Returns (profile, note); note starts with ERROR for the error. Without a SLURM block: (prof, '')."""
+    if not prof.get('slurm'):
+        return prof, ''
+    prof = json.loads(json.dumps(prof))
+    s = prof['slurm']
+    for k, ik in (('nodes', 'slurm_nodes'), ('ntasks_per_node', 'slurm_ntasks_per_node'),
+                  ('time', 'slurm_walltime'), ('partition', 'slurm_partition')):
+        if inst.get(ik) is not None:
+            s[k] = inst[ik]
+    nodes, ntpn = int(s.get('nodes', 1)), int(s.get('ntasks_per_node', 1))
+    ntask = nodes * ntpn
+    n = int(inst.get('mpi_np') or 1)
+    if not fx.get('mpi_given'):
+        inst['mpi_np'] = prof['mpi_np'] = ntask
+        return prof, f'VASP ranks = the job\'s tasks: {nodes} node(s) x {ntpn} = {ntask} (no MPI line)'
+    prof['mpi_np'] = n
+    if n == ntask:
+        return prof, f'VASP ranks: MPI {n} = {nodes} node(s) x {ntpn}'
+    if n > ntask:
+        return prof, (f'ERROR MPI: {n} is more than the job\'s {nodes} node(s) x {ntpn} = {ntask} tasks: raise NODES / '
+                      'NTASKS_PER_NODE (instruction file or profile), or lower MPI')
+    cmd = prof.get('mpi_cmd', 'srun').strip()
+    if cmd == 'srun':
+        prof['mpi_cmd'] = 'srun -n {np}'
+    return prof, (f'WARNING: MPI {n} is fewer than the job\'s {ntask} tasks ({nodes} x {ntpn}): VASP runs on {n} '
+                  f'({prof["mpi_cmd"].replace("{np}", str(n))}), the other tasks stay idle')
 
 
 def first_file(*paths):
@@ -230,10 +276,16 @@ def first_file(*paths):
 
 
 def newest_tcond():
-    """The newest MPI build ~/ALADYN/bin/tcond-<version>.x (not the -serial one)."""
-    c = sorted((f for f in glob.glob(os.path.expanduser('~/ALADYN/bin/tcond-[0-9]*.x')) if 'serial' not in f),
-               key=os.path.getmtime)
-    return c[-1] if c else '~/ALADYN/bin/tcond-2.0.x'
+    """The newest MPI build ~/ALADYN/bin/tcond-<version>.x, else (no MPI build, e.g. no mpif90) the newest serial one,
+    tcond-<version>-serial.x. THERMACOND_X chooses another; a serial build runs on threads (is_serial_tcond)."""
+    c = sorted(glob.glob(os.path.expanduser('~/ALADYN/bin/tcond-[0-9]*.x')), key=os.path.getmtime)
+    mpi = [f for f in c if 'serial' not in os.path.basename(f)]
+    return (mpi or c or ['~/ALADYN/bin/tcond-2.2.x'])[-1]
+
+
+def is_serial_tcond(exe):
+    """The serial (OpenMP, no MPI) build of THERMACOND: one process with threads, not srun/mpirun."""
+    return 'serial' in os.path.basename(exe)
 
 
 def newest_focex():
@@ -244,6 +296,52 @@ def newest_focex():
         if c:
             return c[-1]
     return '~/ALADYN/bin/focex-9.1.x'
+
+
+# tags that fix the magnetic order and +U: given in any INCAR block they apply to every step (relax, SCF, DFPT,
+# supercells), so that all of them describe the same system (2026-11-09, user: MAGMOM of an antiferromagnet in INCAR_scf)
+PHYS_TAGS = ('MAGMOM', 'ISPIN', 'NUPDOWN', 'LNONCOLLINEAR', 'LSORBIT', 'SAXIS', 'M_CONSTR', 'I_CONSTRAINED_M', 'LAMBDA',
+             'LDAU', 'LDAUTYPE', 'LDAUL', 'LDAUU', 'LDAUJ', 'LMAXMIX')
+PER_ATOM_TAGS = {'MAGMOM': (1, 3), 'M_CONSTR': (3,)}          # values per atom (collinear, non-collinear)
+
+
+def phys_lines(fx):
+    """The PHYS_TAGS lines of all INCAR blocks (one per tag); the same tag with two values stops the agent."""
+    seen = {}
+    for b in ('incar', 'incar_relax', 'incar_scf', 'incar_dfpt', 'incar_snaps'):
+        for l in incar_lines(fx['blocks'].get(b)):
+            t, v = l.split('=', 1)
+            t, v = t.strip().upper(), re.split('[!#]', v)[0].strip()
+            if t in PHYS_TAGS:
+                if t in seen and expand_values(seen[t][0]) != expand_values(v):
+                    sys.exit(f'{t} is {seen[t][0]!r} in the {seen[t][1].upper()} block and {v!r} in {b.upper()}: '
+                             'the magnetic order and +U must be the same in every step; give it once (INCAR block)')
+                seen.setdefault(t, (v, b))
+    return [f'{t} = {v}' for t, (v, b) in seen.items()]
+
+
+def expand_values(v):
+    """'2*5.0 -5 0' -> ['5.0', '5.0', '-5', '0'] (VASP's N*value notation)"""
+    out = []
+    for tok in v.split():
+        if '*' in tok:
+            n, x = tok.split('*', 1)
+            out += [x] * int(n)
+        else:
+            out.append(tok)
+    return out
+
+
+def compress_values(vals):
+    """['5', '5', '-5'] -> '2*5 -5'"""
+    out, i = [], 0
+    while i < len(vals):
+        j = i
+        while j < len(vals) and vals[j] == vals[i]:
+            j += 1
+        out.append(vals[i] if j - i == 1 else f'{j - i}*{vals[i]}')
+        i = j
+    return ' '.join(out)
 
 
 def vasp_inst(inst, fx, step, extra=()):
@@ -260,7 +358,8 @@ def vasp_inst(inst, fx, step, extra=()):
         step_list = ['EDIFF = 1E-8'] + step_list             # linear response wants it tight
     # VASP-Flow applies 'all' and then the step's list, later lines winning; scf and snaps
     # INCARs are made from the relaxation INCAR, so their list goes under 'relax'
-    d['incar_raw'] = {'all': first + user_all,
+    # the magnetic and +U tags of any block in every step (PHYS_TAGS); the step's own lines still come last
+    d['incar_raw'] = {'all': first + user_all + phys_lines(fx),
                       'relax' if step in ('relax', 'scf', 'snaps') else step: step_list}
     kp = b.get('kpoints_snaps' if step == 'snaps' else 'kpoints')
     d['kpoints_raw'] = {'all': kp} if kp else {}
@@ -601,6 +700,26 @@ def read_born(outcar, natom, transpose):
     return eps, [z.T if transpose else z for z in Z]
 
 
+class ExternalRun(Exception):
+    """VASP_RUN / THERMACOND_RUN external: the folders dirs are ready to run outside the agent; after maps a
+    folder to the one it must wait for (DFPT after the SCF)."""
+    def __init__(self, dirs, after=None, kind='vasp'):
+        super().__init__(kind)
+        self.dirs, self.after, self.kind = list(dirs), dict(after or {}), kind
+
+
+def copy_if_changed(src, dst_dir):
+    """Copy src into dst_dir unless an identical file is there (keeps its time stamp)."""
+    dst = os.path.join(dst_dir, os.path.basename(src))
+    if not (os.path.isfile(dst) and open(src, 'rb').read() == open(dst, 'rb').read()):
+        shutil.copy(src, dst)
+
+
+def write_if_changed(path, text):
+    if not (os.path.isfile(path) and open(path).read() == text):
+        write(path, text)
+
+
 # ── the agent ─────────────────────────────────────────────────────────────────
 class Agent:
     def __init__(self, proj):
@@ -610,6 +729,9 @@ class Agent:
         self.state = json.load(open(st)) if os.path.isfile(st) else {}
         self.inst, self.fx = parse_instructions(self.instr_file())
         self.profile = vagent.load_profile(self.fx['profile'] or self.state.get('profile') or '')
+        self.profile, self.mpi_note = slurm_setup(self.inst, self.profile, self.fx)
+        if self.mpi_note.startswith('ERROR'):
+            sys.exit(self.mpi_note[6:])
 
     def instr_file(self):
         f = os.path.join(self.proj, INSTR)
@@ -628,12 +750,15 @@ class Agent:
         return g
 
     def vasp(self, d, gen):
-        """Run VASP in d; an existing OUTCAR is kept as OUTCAR.1, OUTCAR.2, ... (never overwritten)."""
+        """Run VASP in d; an existing OUTCAR is kept as OUTCAR.1, OUTCAR.2, ... (never overwritten).
+        VASP_RUN external: the inputs are ready, nothing is run (ExternalRun)."""
         if os.path.isfile(os.path.join(d, 'OUTCAR')):
             k = 1
             while os.path.exists(os.path.join(d, f'OUTCAR.{k}')):
                 k += 1
             shutil.move(os.path.join(d, 'OUTCAR'), os.path.join(d, f'OUTCAR.{k}'))
+        if self.fx['vasp_run'] == 'external':          # also with the old OUTCAR set aside, so that it is
+            raise ExternalRun([d])                     # not read again as the result
         cmd = gen._get_mpi_cmd(gen._get_vasp_exec())
         t0 = time.time()
         subprocess.run(f'{cmd} > vasp.out 2>&1', shell=True, cwd=d)
@@ -693,8 +818,10 @@ class Agent:
         os.makedirs(d, exist_ok=True)
         ok, msg = outcar_status(d, 'static')
         if ok:
-            return True, msg
-        reuse = self.state.get('reuse_relax')
+            return True, self.scf_done(d, msg)
+        # the relaxation's CHGCAR/WAVECAR only when they are there (a relaxed POSCAR given, or a
+        # relaxation run elsewhere, has none)
+        reuse = self.state.get('reuse_relax') and os.path.isfile(self.d('01_relax', 'CHGCAR'))
         g = self.gen(self.d('POSCAR0'), 'scf', ['IBRION = -1', 'NSW = 0', 'ISIF = 1'])
         incar = g._generate_incar_relax()
         incar = set_tags(incar, {'ISTART': 1 if reuse else 0, 'ICHARG': 1 if reuse else 2,
@@ -707,17 +834,28 @@ class Agent:
             for f in ('CHGCAR', 'WAVECAR'):
                 if os.path.isfile(self.d('01_relax', f)):
                     shutil.copy(self.d('01_relax', f), d)
-        dt = self.vasp(d, g)
+        if self.fx['vasp_run'] == 'external' and self.fx['dfpt'] != 'off':
+            # the DFPT inputs go with the SCF, to run after it (its CHGCAR stays where it ran); with
+            # DFPT: auto the job skips itself when the SCF shows no gap (bundle.py)
+            dd = self.dfpt_dir()
+            self.write_dfpt(dd)
+            raise ExternalRun([d, dd], after={dd: d})
+        self.vasp(d, g)
         ok, msg = outcar_status(d, 'static')
         if ok:
             self.clean(self.d('01_relax'))
-            gap = band_gap(d)
-            self.state['gap'] = gap
-            msg += f'; band gap {gap:.3f} eV' if gap is not None else '; band gap unreadable'
-            species = read_vasp_cell(self.d('POSCAR0'))['species']
-            if gap is not None and gap < 0.05 and not self.is_metal(species) and not self.fx['blocks'].get('kpoints'):
-                msg += ' -- WARNING: metallic, but the coarse k-mesh was used (set KMESH_DENSITY: fine)'
+            msg = self.scf_done(d, msg)
         return ok, msg
+
+    def scf_done(self, d, msg):
+        """Band gap of the converged SCF in d, into state['gap'] and the message."""
+        gap = band_gap(d)
+        self.state['gap'] = gap
+        msg += f'; band gap {gap:.3f} eV' if gap is not None else '; band gap unreadable'
+        species = read_vasp_cell(self.d('POSCAR0'))['species']
+        if gap is not None and gap < 0.05 and not self.is_metal(species) and not self.fx['blocks'].get('kpoints'):
+            msg += ' -- WARNING: metallic, but the coarse k-mesh was used (set KMESH_DENSITY: fine)'
+        return msg
 
     def want_dfpt(self):
         m = self.fx['dfpt']
@@ -775,13 +913,8 @@ class Agent:
         user_field = has_tag(incar_lines(self.fx['blocks'].get('incar')) +
                              incar_lines(self.fx['blocks'].get('incar_dfpt')), 'EFIELD_PEAD')
         if not ok:
-            g = self.gen(self.d('POSCAR0'), 'dfpt')
-            g.generate_dfpt_input(d, self.d('02_scf'))
-            self.link_potcar(d)
-            e = self.safe_efield(d)
-            if e and not user_field and (self.incar_value(d, 'LCALCEPS') or [''])[0].upper().startswith('.T'):
-                self.set_efield(d, e, 'half of the Zener limit E_g/(10 N_i |a_i|)')
-            subprocess.run('bash copy_from_scf.sh', shell=True, cwd=d)
+            g = self.write_dfpt(d)
+            subprocess.run('bash copy_from_scf.sh', shell=True, cwd=d, capture_output=True)
             self.vasp(d, g)
             ok, msg = outcar_status(d, 'dfpt')
         if not ok:
@@ -821,6 +954,19 @@ class Agent:
         self.state['eps'] = eps.tolist()
         self.state['Z'] = [z.tolist() for z in Z]
         return True, msg + '; checks passed'
+
+    def write_dfpt(self, d):
+        """The DFPT inputs in d (VASP-Flow's), with EFIELD_PEAD from the SCF gap when it is known; without it
+        (SCF not run yet) VASP-Flow's set_efield.py sets it when the job starts."""
+        user_field = has_tag(incar_lines(self.fx['blocks'].get('incar')) +
+                             incar_lines(self.fx['blocks'].get('incar_dfpt')), 'EFIELD_PEAD')
+        g = self.gen(self.d('POSCAR0'), 'dfpt')
+        g.generate_dfpt_input(d, self.d('02_scf'))
+        self.link_potcar(d)
+        e = self.safe_efield(d)
+        if e and not user_field and (self.incar_value(d, 'LCALCEPS') or [''])[0].upper().startswith('.T'):
+            self.set_efield(d, e, 'half of the Zener limit E_g/(10 N_i |a_i|)')
+        return g
 
     def dfpt_checks(self, d, eps, Z):
         """What is wrong with a DFPT result: VASP's Zener warning (EFIELD_PEAD too large for the gap and
@@ -1071,6 +1217,10 @@ class Agent:
         incar = static_incar(g._generate_incar_relax(), '# supercell snapshot, static (focex-agent)')
         if not has_tag(incar_lines(self.fx['blocks'].get('incar_snaps')), 'LORBIT'):
             incar = set_tags(incar, {'LORBIT': None, 'EDIFFG': None, 'ISTART': 0, 'ICHARG': 2})
+        incar, note = self.per_atom_to_supercell(incar, base)
+        if note.startswith('ERROR'):
+            return False, note[6:]
+        note += self.magnetic_xyz(incar, [os.path.join(top, 'snap_' + f.rsplit('_', 1)[1], 'POSCAR') for f in snaps])
         for f in snaps:
             i = f.rsplit('_', 1)[1]
             # the undistorted supercell gives the stress of the reference: full tensor (ISIF=1 is the trace only)
@@ -1080,7 +1230,70 @@ class Agent:
         return True, (f'{len(snaps)} folders{made}' + (f', {aside} set aside in unused/' if aside else '') +
                       f'; KPOINTS {mesh} from the primitive {Np}; '
                       f'{sum(base["counts"])} atoms' + (f'; KPAR {inst_k["relax_kpar"]} NCORE {inst_k["relax_ncore"]}'
-                                                       if inst_k else ''))
+                                                       if inst_k else '') + note)
+
+    def per_atom_to_supercell(self, incar, sc):
+        """MAGMOM (and M_CONSTR) of the supercell INCAR: values given per atom of POSCAR0 (1 or 3 per atom) are
+        carried to every supercell atom through its POSCAR0 site, as magmom_for_supercell does for the MAGMOM
+        keyword; a list of the supercell's length is kept; any other length is an error. LDAUL/U/J must have one
+        value per species of the supercell (its species are those of POSCAR0). Returns (incar, note)."""
+        p = read_vasp_cell(self.d('POSCAR0'))
+        npr, nsc = len(p['F']), len(sc['X'])
+        inv = np.linalg.inv(p['A'])
+        site = []
+        for x in sc['X']:
+            f = (x - p['F'] @ p['A']) @ inv
+            site.append(int(np.argmin(np.abs(f - np.rint(f)).sum(1))))
+        notes, tags = [], {}
+        for l in incar.splitlines():
+            m = re.match(r'\s*([A-Za-z_]+)\s*=\s*([^!#]*)', l)
+            if m:
+                tags[m.group(1).upper()] = m.group(2).strip()
+        for t, comps in PER_ATOM_TAGS.items():
+            if t not in tags:
+                continue
+            vals = expand_values(tags[t])
+            c = next((c for c in comps if len(vals) == c * npr), None)
+            if c is not None and npr != nsc:
+                new = [v for k in site for v in vals[c * k:c * k + c]]
+                incar = set_tags(incar, {t: compress_values(new)})
+                notes.append(f'{t} of the {npr} POSCAR0 atoms carried to the {nsc} supercell atoms')
+            elif not any(len(vals) == c * nsc for c in comps):
+                return incar, (f'ERROR {t} has {len(vals)} values: neither {" or ".join(str(c * npr) for c in comps)} '
+                               f'(POSCAR0, {npr} atoms) nor {" or ".join(str(c * nsc) for c in comps)} (supercell)')
+        nsp = len(sc['species'])
+        for t in ('LDAUL', 'LDAUU', 'LDAUJ'):
+            if t in tags and len(expand_values(tags[t])) != nsp:
+                return incar, f'ERROR {t} has {len(expand_values(tags[t]))} values for the {nsp} species of the supercell'
+        if 'LDAUU' in tags:
+            notes.append(f"LDAUU {tags['LDAUU']} for {' '.join(sc['species'])}")
+        return incar, ''.join('; ' + n for n in notes)
+
+    def magnetic_xyz(self, incar, poscars):
+        """04_supercells/snapshots_mag.xyz: one frame per supercell folder, Jmol's xyz format 'El x y z 0 mx my mz'
+        with the vector = the initial moment of the INCAR (collinear: along z), for viewing the magnetic order
+        (Jmol: vectors on). snapshots.xyz of SC-SNAPS keeps its velocities in these columns. '' without MAGMOM."""
+        m = re.search(r'^\s*MAGMOM\s*=\s*([^!#\n]*)', incar, re.M | re.I)
+        if not m:
+            return ''
+        vals = [float(v) for v in expand_values(m.group(1))]
+        out = []
+        for f in poscars:
+            p = read_vasp_cell(f)
+            n = len(p['X'])
+            if len(vals) == 3 * n:
+                mv = np.array(vals).reshape(n, 3)
+            elif len(vals) == n:
+                mv = np.zeros((n, 3)); mv[:, 2] = vals
+            else:
+                return f'; snapshots_mag.xyz not written (MAGMOM has {len(vals)} values for {n} atoms)'
+            el = [p['species'][t] for t in p['types']]
+            out.append(f'{n}\n {os.path.basename(os.path.dirname(f))}: initial moments (muB) as vectors'
+                       + (' (collinear: along z)' if len(vals) == n else '') + '\n')
+            out += [f'{e:3s} {x[0]:14.8f} {x[1]:14.8f} {x[2]:14.8f}  0.0  {v[0]:8.3f} {v[1]:8.3f} {v[2]:8.3f}\n'
+                    for e, x, v in zip(el, p['X'], mv)]
+        write(os.path.join(os.path.dirname(os.path.dirname(poscars[0])), 'snapshots_mag.xyz'), ''.join(out))
+        return '; magnetic moments in 04_supercells/snapshots_mag.xyz (Jmol: vectors on)'
 
     def magmom_for_supercell(self, g, sc):
         spec = self.inst.get('magmom')
@@ -1103,6 +1316,12 @@ class Agent:
             return False, why
         g = self.gen(os.path.join(dirs[0], 'POSCAR'), 'snaps')
         failed, ran = [], 0
+        if self.fx['vasp_run'] == 'external':
+            todo = [d for d in dirs if not outcar_status(d, 'static')[0] and
+                    (retry or not os.path.isfile(os.path.join(d, 'OUTCAR')) or
+                     outcar_status(d, 'static')[1].startswith('VASP did not finish'))]
+            if todo:
+                raise ExternalRun(todo)                 # all at once: independent runs
         for d in dirs:
             ok, msg = outcar_status(d, 'static')
             if ok:
@@ -1127,7 +1346,10 @@ class Agent:
     def write_workflow(self, poscar):
         """run_workflow.sh: the batch preamble of the profile (or none), then 'focex-agent.py run'."""
         g = self.gen(poscar, 'relax')
-        write(self.d('run_workflow.sh'), '#!/bin/bash\n' + g._run_sh_preamble('focex_agent') +
+        note = ('# The #SBATCH and module load lines come from the profile (~/VASP-Flow/profiles/<name>.json: slurm, modules).\n'
+                '# Module names on any cluster: module spider <name> (e.g. module spider vasp), and\n'
+                '# module spider <name>/<version> for what has to be loaded before it.\n') if self.profile.get('slurm') else ''
+        write(self.d('run_workflow.sh'), '#!/bin/bash\n' + note + g._run_sh_preamble('focex_agent') +
               f'cd "{self.proj}"\n"{sys.executable}" "{os.path.abspath(__file__)}" run "{self.proj}"\n', 0o755)
 
     def next_step(self):
@@ -1395,10 +1617,13 @@ class Agent:
         return r.returncode == 0, '; '.join(lines)
 
     # ---- task 8: THERMACOND ----------------------------------------------------
-    def tc_latdyn(self):
-        """latdyn.params of 07_thermacond: that of 05_focex with lines 1, 6, 8, 9 from THERMACOND_*"""
+    def tc_latdyn(self, base=None):
+        """latdyn.params of 07_thermacond: a thermacond_params block as it is, else that of 05_focex with
+        lines 1, 6, 8, 9 from THERMACOND_*"""
         fx, job = self.fx, self.fx['tc_job']
-        L = open(self.d('05_focex', 'latdyn.params')).read().splitlines()
+        if fx['blocks'].get('thermacond_params'):
+            return fx['blocks']['thermacond_params'].rstrip('\n').splitlines()
+        L = (base or open(self.d('05_focex', 'latdyn.params')).read()).splitlines()
         if fx['tc_mesh']:
             L[0] = ' '.join(fx['tc_mesh']) + '        # 1 kmesh (THERMACOND_MESH)'
         if fx['tc_T']:
@@ -1426,14 +1651,30 @@ class Agent:
         os.makedirs(d, exist_ok=True)
         # the files are copied over those of an earlier run; V3DELTA/ stays: THERMACOND reuses it when
         # lat_fc/fc2/fc3/structure/dielectric and the mesh are those it was made with
-        for f in ('lat_fc.dat', 'fc2.dat', 'fc3.dat', 'structure.params', 'dielectric.params', 'kpbs.params'):
+        # copied only when changed, so that their time stamps say whether thermacond.out is newer
+        ins = ('lat_fc.dat', 'fc2.dat', 'fc3.dat', 'structure.params', 'dielectric.params', 'kpbs.params')
+        for f in ins:
             if os.path.isfile(os.path.join(src, f)):
-                shutil.copy(os.path.join(src, f), d)
+                copy_if_changed(os.path.join(src, f), d)
         L = self.tc_latdyn()
-        write(os.path.join(d, 'latdyn.params'), '\n'.join(L) + '\n')
-        cmd = self.gen(self.d('POSCAR0'), 'scf')._get_mpi_cmd(fx['thermacond_x'])
+        write_if_changed(os.path.join(d, 'latdyn.params'), '\n'.join(L) + '\n')
         t0 = time.time()
-        rc = subprocess.run(f'{cmd} > thermacond.out 2>&1', shell=True, cwd=d).returncode
+        if fx['tc_run'] == 'external':
+            out = os.path.join(d, 'thermacond.out')
+            newest = max(os.path.getmtime(os.path.join(d, f)) for f in ins + ('latdyn.params',)
+                         if os.path.isfile(os.path.join(d, f)))
+            if not (os.path.isfile(out) and os.path.getmtime(out) > newest):
+                raise ExternalRun([d], kind='thermacond')
+            rc = 0                                      # run elsewhere; its outputs are judged below
+        else:
+            if is_serial_tcond(fx['thermacond_x']):
+                # serial build: one process on threads (MPI ranks of the job/MPI line as the thread count);
+                # srun/mpirun would start that many independent copies
+                n = int(self.inst.get('mpi_np') or 1)
+                cmd = (f'TCOND_NUM_THREADS={n} ' if n > 1 else '') + f'"{fx["thermacond_x"]}"'
+            else:
+                cmd = self.gen(self.d('POSCAR0'), 'scf')._get_mpi_cmd(fx['thermacond_x'])
+            rc = subprocess.run(f'{cmd} > thermacond.out 2>&1', shell=True, cwd=d).returncode
         head = (f"job {job} ({TC_JOB[job]}), mesh {L[0].split('#')[0].strip()}, T {L[5].split('#')[0].strip()}, "
                 f'{(time.time() - t0) / 60:.1f} min')
         if job == 1:
@@ -1453,7 +1694,23 @@ class Agent:
         if low:
             msg.append(f'WARNING: the {full} solution is below the RTA at {len(low)} temperature(s); the full '
                        'solution should not be lower -- the direct solver has an open issue (compare with job 3)')
+        msg.append(self.tc_plots(d))
         return True, '\n  '.join(msg)
+
+    def tc_plots(self, d):
+        """THERMACOND 2.2 plots in d: kappa(T), Wigner by bands, cumulative kappa versus mean free path and frequency
+        per temperature -- gnuplot (allplots, kappa.plt) when it is there, else matplotlib (kappaplots)."""
+        if not os.path.isfile(os.path.join(d, 'kappa_summary.dat')):
+            return 'plots: no kappa_summary.dat (THERMACOND before 2.2)'
+        name = os.path.basename(self.proj)
+        if shutil.which('gnuplot'):
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'PLOTTING', 'allplots'), '.', '--name', name],
+                               cwd=d, capture_output=True, text=True)
+            ok = [l.strip() for l in r.stdout.splitlines() if 'kappa.plt' in l]
+            return 'plots (gnuplot): ' + (ok[0] if ok else (r.stdout + r.stderr)[-200:])
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'PLOTTING', 'kappaplots'), '.', '--name', name],
+                           cwd=d, capture_output=True, text=True)
+        return 'plots (matplotlib): ' + (r.stdout + r.stderr).strip()[-300:]
 
     @staticmethod
     def kappa_rows(path):
@@ -1528,7 +1785,19 @@ class Agent:
             self.rep(f'=== {t} -- started')
             t0 = time.time()
             fn = getattr(self, 't_' + t)
-            ok, msg = fn(retry) if t == 'vasp_snaps' else fn()
+            try:
+                ok, msg = fn(retry) if t == 'vasp_snaps' else fn()
+            except ExternalRun as x:
+                rel = [os.path.relpath(d, self.proj) for d in x.dirs]
+                self.state['waiting'] = {'task': t, 'kind': x.kind, 'dirs': rel, 'since': now(),
+                                         'after': {os.path.relpath(a, self.proj): os.path.relpath(b, self.proj)
+                                                   for a, b in x.after.items()}}
+                self.save()
+                self.rep(f'=== {t} -- WAITING: {"VASP" if x.kind == "vasp" else "THERMACOND"} inputs ready in '
+                         f'{len(rel)} folder(s): {" ".join(rel[:4])}{" ..." if len(rel) > 4 else ""}; run them '
+                         'outside the agent (aladyn-gui: bundle or submit), then continue')
+                return 'waiting'
+            self.state.pop('waiting', None)
             self.rep(f'=== {t} -- {"OK" if ok else "FAILED"} ({(time.time() - t0) / 60:.1f} min): {msg}')
             if not ok:
                 self.state['failed'] = t
@@ -1578,6 +1847,8 @@ def init(args):
     rep = a.rep
     rep(f"focex-agent init: {fx['project']}, {len(p['F'])} atoms, space group {c['sg']}, accuracy "
         f"{fx['accuracy']}, relax/SCF k-mesh {dens}")
+    if a.mpi_note:
+        rep('  ' + a.mpi_note)
     potcar_dir, _ = potcar_dir_for(inst.get('functional', 'R2SCAN'))
     if potcar_dir and os.path.isdir(potcar_dir):
         vagent.build_potcar(p['species'], potcar_dir, os.path.join(proj, 'POTCAR'))
@@ -1675,7 +1946,8 @@ def main():
             ap.add_argument('--retry-failed', action='store_true', help='rerun the failed supercell VASP runs')
         args = ap.parse_args(sys.argv[2:])
         if cmd == 'run':
-            sys.exit(0 if Agent(args.project).run(args.only, args.retry_failed) else 1)
+            r = Agent(args.project).run(args.only, args.retry_failed)
+            sys.exit(0 if r is True else 3 if r == 'waiting' else 1)      # 3: waiting for an external run
         sys.exit(0 if Agent(args.project).run('plots') else 1)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--instr', default=INSTR, help=f'instruction file (default {INSTR})')
