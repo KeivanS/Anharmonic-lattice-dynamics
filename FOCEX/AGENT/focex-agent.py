@@ -755,6 +755,30 @@ def functional_ignored(d, t):
     return None
 
 
+def scf_hit_nelm(t, kind):
+    """Message if an electronic loop in the OUTCAR text t used all NELM steps, else None.
+    2026-11-26 (user): VASP 5.4.4 prints 'aborting loop because EDIFF is reached' at the end of EVERY electronic
+    loop, also one stopped at NELM (91/101 FePS3-AF supercells passed unconverged). Converged means fewer than NELM
+    iterations. static: every ionic step; relax: the last ionic step (the final forces); dfpt: the ground state
+    (ionic step 1)."""
+    m = re.search(r'^\s*NELM\s*=\s*(\d+)', t, re.M)
+    if not m:
+        return None
+    nelm = int(m.group(1))
+    steps = {}
+    for ion, it in re.findall(r'Iteration\s+(\d+)\(\s*(\d+)\)', t):
+        steps[int(ion)] = max(steps.get(int(ion), 0), int(it))
+    if not steps:
+        return None
+    check = {'relax': [max(steps)], 'dfpt': [min(steps)]}.get(kind, sorted(steps))
+    bad = [i for i in check if steps[i] >= nelm]
+    if bad:
+        return (f'electronic SCF did not converge: NELM = {nelm} iterations used in ionic step(s) '
+                f'{" ".join(map(str, bad[:5]))} (VASP 5 prints "EDIFF is reached" also at NELM); '
+                'try INCAR_snaps: ALGO = All, smaller mixing (AMIX, AMIX_MAG) or a larger NELM')
+    return None
+
+
 def outcar_status(d, kind):
     """(ok, message) for the OUTCAR in d; kind: relax | static | dfpt."""
     f = os.path.join(d, 'OUTCAR')
@@ -775,6 +799,9 @@ def outcar_status(d, kind):
     if kind in ('static', 'dfpt') and 'EDIFF is reached' not in t:
         return False, ('electronic SCF did not converge within NELM; '
                        'try INCAR_snaps: ALGO = All or a larger NELM')
+    nelm_msg = scf_hit_nelm(t, kind)
+    if nelm_msg:
+        return False, nelm_msg
     if kind == 'dfpt' and 'BORN EFFECTIVE CHARGES' not in t:
         return False, 'no Born effective charges in OUTCAR'
     m = re.search(r'Elapsed time \(sec\):\s*([\d.]+)', t)
