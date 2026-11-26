@@ -690,6 +690,23 @@ def kmesh_from_kpra(g, kpra):
     return tuple(max(1, int(math.floor(s * x + 0.5))) for x in bb) + ((1,) if flat else ())
 
 
+def kmesh_equivalent(S, Nprim, Msc):
+    """True if the Gamma mesh Msc of supercell S (rows, primitive units) unfolds exactly onto the Gamma mesh Nprim of
+    the primitive cell, i.e. the supercell forces of the undistorted cell are those of the primitive SCF.
+    2026-11-26 (user): FePS3-AF had 5 3 4 in the primitive and 3 3 2 in the 2x1x2 supercell (= 6 3 4)."""
+    S = np.asarray(S, float); Si = np.linalg.inv(S).T            # rows: supercell b_i in primitive b units
+    n = int(round(abs(np.linalg.det(S))))
+    if np.prod(Msc) * n != np.prod(Nprim):
+        return False
+    key = lambda f: tuple(np.round((f - np.floor(f + 1e-9)) * 1e6).astype(int) % 1000000)
+    prim = {key(np.array(i) / np.array(Nprim)) for i in np.ndindex(*Nprim)}
+    sc = set()
+    for i in np.ndindex(*Msc):
+        for m in np.ndindex(n, n, n):
+            sc.add(key((np.array(i) / np.array(Msc) + np.array(m)) @ Si))
+    return sc == prim
+
+
 def sc_kmesh(S, V, Nprim):
     """Commensurate Gamma mesh for supercell S (rows, prim units): N/n_i for a diagonal S,
     otherwise the same k-spacing as the primitive mesh."""
@@ -1343,6 +1360,11 @@ class Agent:
         if kind != 'mesh' and not self.fx['blocks'].get('kpoints_snaps'):
             return False, '02_scf/KPOINTS is not an automatic mesh: give a KPOINTS_snaps block'
         mesh = sc_kmesh(S, V, Np)
+        if not self.fx['blocks'].get('kpoints_snaps') and not kmesh_equivalent(S, Np, mesh):
+            return False, (f'the supercell mesh {mesh} does not unfold onto the primitive mesh {Np} (02_scf), so the '
+                           'forces of the undistorted supercell would differ from those of the relaxed cell; set KMESH: '
+                           'n1 n2 n3 in the instructions to a primitive mesh the supercell matrix divides, and relax '
+                           'again (or give a KPOINTS_snaps block to override)')
         # ISYM=0, time reversal only: k and -k are one point, except the points with k = -k (2 per
         # even mesh direction of a Gamma mesh); VASP 5.4.4 IBZKPT counts on Si for 1,2,3,4,5 and mixed
         # meshes agree (2x2x2: 8, not (8+1)//2 = 4)
