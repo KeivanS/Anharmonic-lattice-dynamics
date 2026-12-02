@@ -283,6 +283,82 @@ The converter used by the *open in Jmol* buttons is also a standalone tool:
 It handles both the modern and the old POSCAR layouts, direct and Cartesian
 coordinates, negative (volume) scale factors and selective-dynamics lines.
 
+Snapshots from fitted phonons: ``fc-snaps``
+-------------------------------------------
+
+SC-SNAPS needs no force constants: its spring model sets only the shape of the
+displacement distribution, and its temperature is an amplitude scale. Once a
+first FOCEX fit exists, ``FOCEX/utility/fc_snaps.py`` (installed as
+``fc-snaps`` by ``make python-tools``) samples the phonons of that fit instead,
+so the snapshots follow the real modes of the crystal at a real temperature.
+Use it for effective (temperature-dependent) force constants, or to sample soft
+directions on purpose.
+
+.. code-block:: bash
+
+   fc-snaps FOCEX_DIR POSCAR_SUPERCELL OUTDIR -T 300 --nthermal 100 --seed 300
+   fc-snaps FOCEX_DIR POSCAR_SUPERCELL OUTDIR -T 300 --nsingle 20 --umax 0.10 --first 101
+
+``FOCEX_DIR`` is any FOCEX run folder; only its ``fc2.dat`` and ``lat_fc.dat``
+are read. ``POSCAR_SUPERCELL`` is the undistorted supercell (VASP format, the
+element line required). Its atom order is kept, so the snapshots can be run and
+collected exactly like SC-SNAPS ones, with the same ``POSCAR1``.
+
+How it works:
+
+#. The supercell force-constant matrix is assembled from every FC2 term of
+   ``fc2.dat`` whose first atom is in the primitive cell, each placed on the
+   supercell atom it reaches (periodic images summed). Its eigenmodes are the
+   :math:`k=0` modes of the supercell, i.e. all phonons at the wave vectors
+   commensurate with it. The three rigid translations are identified by their
+   overlap with uniform shifts and left out.
+#. ``--nthermal N``: every mode :math:`\lambda` gets a Gaussian normal coordinate
+   :math:`Q_\lambda` with variance
+
+   .. math::
+      \langle Q_\lambda^2\rangle = \frac{\hbar}{2\omega_\lambda}
+      \coth\frac{\hbar\omega_\lambda}{2k_BT}
+      \quad (\omega_\lambda^2>0), \qquad
+      \langle Q_\lambda^2\rangle = \frac{k_BT}{|\omega_\lambda^2|}
+      \quad (\omega_\lambda^2<0),
+
+   and :math:`u_i = \sum_\lambda e_{i\lambda} Q_\lambda/\sqrt{m_i}`, with the
+   centre of mass kept fixed. ``--classical`` uses :math:`k_BT/\omega^2` for
+   every mode. An imaginary mode is sampled classically with :math:`|\omega^2|`:
+   the coth form has no meaning there, and the sign of :math:`\omega^2` would
+   only go into the sign of :math:`Q`, which is random anyway.
+#. ``--nsingle K``: one snapshot per mode, for the ``K`` lowest modes by signed
+   frequency (imaginary modes first). The amplitude is set by ``--umax``
+   (largest atomic displacement in Å, default 0.10) or by ``--nsigma S``
+   (``S`` times the thermal rms of that mode). One mode at its own thermal
+   amplitude moves each atom very little in a large supercell: its
+   :math:`k_BT` is spread over all atoms. ``--both-signs`` adds the
+   :math:`-Q` snapshot of each mode.
+#. Frequencies below ``--wfloor`` (default 20 cm\ :sup:`-1`) are raised to it
+   for the amplitudes only, so that a nearly free mode cannot produce huge
+   displacements.
+
+Options: ``--seed`` (random numbers; default 1), ``--first`` (number of the
+first ``poscar_NNN``; default 1), ``--asr`` (impose the acoustic sum rule on the
+on-site blocks), ``--check`` (only build and diagonalize, write ``modes.dat``).
+
+Output in ``OUTDIR``:
+
+- ``poscar_NNN``: the snapshots (Direct coordinates); line 1 names the kind,
+  the temperature or mode, and the FOCEX folder.
+- ``snaps.txt``: one line per snapshot with its kind, mode and amplitude,
+  largest displacement and closest atom pair (appended on each call).
+- ``modes.dat``: the supercell frequencies in cm\ :sup:`-1` (negative =
+  imaginary).
+
+The screen output gives the asymmetry and the acoustic-sum-rule error of the
+supercell matrix, the translation frequencies, the lowest and highest
+frequencies and the number of imaginary modes. For thermal snapshots it also
+gives the rms displacement per species and direction, and the mean harmonic
+energy :math:`\langle\tfrac12 u^T\Phi u\rangle` next to the value the variances
+imply. The two should agree to sampling accuracy. An imaginary mode contributes
+a negative energy, so the classical total lies below :math:`k_BT/2` per mode.
+
 From snapshots to force constants
 ---------------------------------
 
