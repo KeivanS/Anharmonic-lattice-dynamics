@@ -597,6 +597,31 @@ exactly (CaF\ :sub:`2`, wurtzite ZnO; 100 snapshots, 1499 and 1927 unknowns;
 
 With noisy forces the selection has not been tested this way.
 
+**Following a LASSO run.** Each :math:`\lambda` and fold is a separate
+interior-point solve, so a large fit makes several hundred of them. The run
+reports its progress as it goes; the output is flushed, so it can be read while
+the run is going. On the screen:
+
+* the setup steps with their wall times (``LASSO timing: ...``) and one line
+  ``LASSO progress: rows ..., FCs ..., kernel ...``;
+* one line per solve: ``LASSO fold f/n`` (or ``all rows`` for the final pass),
+  ``lam k/n``, :math:`\lambda/\lambda_{max}`, the interior-point iterations, the
+  final duality gap, whether it converged, the number of terms selected, the
+  seconds of the solve and of its refit, the time elapsed and an estimate of
+  the hours ``left``;
+* after the first solve that needs iterations, one ``LASSO progress: estimate``
+  line for the whole grid. Smaller :math:`\lambda` usually need more
+  iterations, and a grid extension adds another pass, so treat it as a lower
+  bound;
+* ``LASSO progress: CV done`` with the selected ``k``, and ``LASSO progress:
+  done``.
+
+``lasso_progress.dat`` has one line per interior-point iteration, which shows
+whether a solve is converging or stalling. See the output files below.
+
+The interior-point solves, the Gram matrices of the folds and the refits run on
+``FOCEX_NUM_THREADS`` OpenMP threads, like the SVDs.
+
 .. tip::
 
    If nearly all force constants are selected, the data already determines
@@ -1134,6 +1159,17 @@ Diagnostics
     preceded by per-fold iteration counts. The last line gives the selected
     ``k``. Plot column 4 (column 3 for ``enforce_inv = 2``) against column 2 to
     see where the error turns over. See :ref:`LASSO <focex-lasso>`.
+
+``lasso_progress.dat`` (``enforce_inv = 2, 3``)
+    One line per interior-point iteration: fold (0 = all rows), :math:`\lambda`
+    index, iteration, barrier parameter :math:`\mu`, relative duality gap,
+    relative dual residual, residual of :math:`\alpha+\beta=\lambda` relative to
+    :math:`\lambda`, step taken,
+    :math:`\lambda/\lambda_{max}`, and the seconds of the iteration, of the solve so
+    far and of the LASSO so far. Iteration 0 marks a :math:`\lambda` at or above
+    :math:`\lambda_{max}`, where the solution is zero without iterating. A gap that
+    stops decreasing while the step stays small is a stalled solve; the screen line
+    of that solve then shows ``conv F``.
 
 ``times.dat``
     CPU time after each stage of the run (summed over the threads), wall time after the
