@@ -55,8 +55,30 @@
  integer, parameter :: dp = kind(1d0)
  real(dp), parameter :: sel_tol = 1d-8, null_tol = 1d-9, refit_cut = 1d-13, w_floor = 1d-8, &
 &     eps_min = 1d-8
+! progress report (2026-12-02; always on, output only, no effect on the numbers): one line per (fold, lam)
+! solve on unit 6 (flushed), one line per interior-point iteration in lasso_progress.dat (unit pg_unit).
+! pg_fold: fold of the current path (0 = all rows), pg_done/pg_total: solves done / planned in this grid,
+! pg_tsolve: their wall time, pg_t0: start of classo_cv, pg_lmax: lam_max of the grid
+! pg_unit: unit of lasso_progress.dat (open: /= 0; newunit numbers are negative)
+ integer :: pg_unit = 0, pg_fold = 0, pg_nfold = 0, pg_k = 0, pg_done = 0, pg_total = 0
+ real(dp) :: pg_t0 = 0, pg_tsolve = 0, pg_lmax = 1
+ logical :: pg_eta = .false.
 
  contains
+!-------------------------------------------------------------------------------
+ real(dp) function wsec()
+!! wall-clock seconds, for the progress timing (environment FOCEX_LASSO_TIMING=1)
+ integer(8) c, r
+ call system_clock(c, r)
+ wsec = dble(c)/dble(r)
+ end function wsec
+!-------------------------------------------------------------------------------
+ logical function ltiming()
+ character(len=4) e
+ e = ' '
+ call get_environment_variable('FOCEX_LASSO_TIMING', e)
+ ltiming = (e(1:1) == '1')
+ end function ltiming
 !-------------------------------------------------------------------------------
  subroutine classo_setup(nrow, ncol, nker, A, b, Kb, nfold, fold, w, Q, Gf, cf, bf, nf, info)
 !! column weights w, orthonormal basis Q of range(W Kb), and per-fold Gram data in t:
@@ -67,7 +89,7 @@
  real(dp), intent(out) :: w(ncol), Q(ncol,nker), Gf(nker,nker,nfold), cf(nker,nfold), bf(nfold)
  integer, intent(out) :: nf(nfold), info
  real(dp), allocatable :: V(:,:), sv(:), row(:)
- real(dp) sn
+ real(dp) sn, tq
  integer i, j, f
  info = 0
  sn = sqrt(dble(nrow))
@@ -86,20 +108,61 @@
  do j = 1, nker
     Q(:,j) = w*Kb(:,j)
  enddo
+ tq = wsec()
  call svdcmp(Q, ncol, nker, sv, V)
+ write(*,'(a,f9.2,a)') ' LASSO timing: setup, svd of W Kb ',wsec()-tq,' s' ; flush(6)
  if (minval(sv) <= 1d-12*maxval(sv)) info = 1
+ tq = wsec()
  Gf = 0 ; cf = 0 ; bf = 0 ; nf = 0
+! per fold f: R = (A(rows of f,:)/w) Q / sqrt(N), Gf = R^T R, cf = R^T b_f / sqrt(N), by blocked matrix
+! products in parallel (2026-11-12: the row-by-row loop took 9 min for 7440 rows x 6000 FCs)
  do i = 1, nrow
-    f = fold(i) ; nf(f) = nf(f) + 1
-    row = matmul(A(i,:)/w, Q)/sn
-    do j = 1, nker
-       if (row(j) == 0) cycle
-       Gf(:,j,f) = Gf(:,j,f) + row*row(j)
-    enddo
-    cf(:,f) = cf(:,f) + row*b(i)/sn
-    bf(f) = bf(f) + b(i)**2/nrow
+    nf(fold(i)) = nf(fold(i)) + 1
  enddo
+ do f = 1, nfold
+    call fold_gram(f)
+ enddo
+ write(*,'(a,f9.2,a)') ' LASSO timing: setup, fold Gram matrices ',wsec()-tq,' s' ; flush(6)
  deallocate(V, sv, row)
+ contains
+    subroutine fold_gram(f)
+    integer, intent(in) :: f
+    real(dp), allocatable :: Af(:,:), R(:,:), Rt(:,:), bv(:)
+    integer, parameter :: nb = 64
+    integer k, kb, ke, jb, je
+    allocate(Af(nf(f),ncol), R(nf(f),nker), bv(nf(f)))
+    k = 0
+    do i = 1, nrow
+       if (fold(i) /= f) cycle
+       k = k + 1 ; bv(k) = b(i)
+    enddo
+!$omp parallel do schedule(static) private(j,k,i)
+    do j = 1, ncol
+       k = 0
+       do i = 1, nrow
+          if (fold(i) /= f) cycle
+          k = k + 1 ; Af(k,j) = A(i,j)/(w(j)*sn)
+       enddo
+    enddo
+!$omp end parallel do
+!$omp parallel do schedule(dynamic) private(kb,ke)
+    do kb = 1, nker, nb
+       ke = min(kb+nb-1, nker)
+       R(:,kb:ke) = matmul(Af, Q(:,kb:ke))
+    enddo
+!$omp end parallel do
+    deallocate(Af)
+    allocate(Rt(nker,nf(f))) ; Rt = transpose(R)
+!$omp parallel do schedule(dynamic) private(jb,je)
+    do jb = 1, nker, nb
+       je = min(jb+nb-1, nker)
+       Gf(:,jb:je,f) = matmul(Rt, R(:,jb:je))
+    enddo
+!$omp end parallel do
+    cf(:,f) = matmul(bv, R)/sn
+    bf(f) = sum(bv**2)/nrow
+    deallocate(R, Rt, bv)
+    end subroutine fold_gram
  end subroutine classo_setup
 !-------------------------------------------------------------------------------
  subroutine ipm_classo(n, nx, G, c, Q, z0, lam, tol, maxit, t, z, gap, nit, conv)
@@ -120,15 +183,25 @@
  logical, intent(out) :: conv
  real(dp) s(nx), al(nx), be(nx), a(nx), bv(nx), rt(n), rs(nx), ra(nx), rb(nx)
  real(dp) dt(n), ds(nx), da(nx), db(nx), dal(nx), dbe(nx), A1(nx), B1(nx), Dpl(nx), Dm(nx), Dd(nx)
- real(dp) M(n,n), L(n,n), daa(nx), dba(nx), dala(nx), dbea(nx)
- real(dp) mu, mua, sig, st, sca, zs, tr, obj
+ real(dp) daa(nx), dba(nx), dala(nx), dbea(nx)
+ real(dp), allocatable :: M(:,:), L(:,:), Qt(:,:)
+ real(dp) mu, mua, sig, st, sca, zs, tr, obj, tip0, tipl, stp
  integer it, j
  conv = .false.
+ tip0 = wsec() ; tipl = tip0 ; stp = 0
 ! lam >= ||Q c||_inf: t = 0 is the solution (nu = Q c is dual feasible); an interior
 ! point cannot reach that boundary, so return it directly
  if (all(z0 == 0) .and. maxval(abs(matmul(Q, c))) <= lam) then
-    t = 0 ; z = 0 ; gap = 0 ; nit = 0 ; conv = .true. ; return
+    t = 0 ; z = 0 ; gap = 0 ; nit = 0 ; conv = .true.
+    if (pg_unit /= 0) then
+       write(pg_unit,'(i5,i5,i5,6es12.4,3f12.2)') pg_fold, pg_k, 0, 0d0, 0d0, 0d0, 0d0, 0d0, lam/pg_lmax, &
+&         0d0, 0d0, wsec()-pg_t0
+       flush(pg_unit)
+    endif
+    return
  endif
+ allocate(M(n,n), L(n,n), Qt(n,nx))
+ Qt = transpose(Q)
  tr = 0
  do j = 1, n ; tr = tr + G(j,j) ; enddo
  zs = max(maxval(abs(c))/max(tr/n, tiny(1d0)), tiny(1d0))
@@ -143,13 +216,20 @@
     obj = 0.5d0*dot_product(t, matmul(G, t)) - dot_product(c, t) + lam*sum(abs(z))
     sca = 0.5d0*abs(dot_product(t, matmul(G, t))) + abs(dot_product(c, t)) + lam*sum(abs(z)) + maxval(abs(c))*zs
     gap = 2*nx*mu/sca
+    if (pg_unit /= 0) then
+! fold, lam index, iteration, mu, gap, dual residual / max|c|, al+be residual / lam, step taken to reach
+! this iterate, lam/lam_max, s for the last iteration, s since the start of this solve, s since LASSO start
+       write(pg_unit,'(i5,i5,i5,6es12.4,3f12.2)') pg_fold, pg_k, it, mu, gap, &
+&         maxval(abs(rt))/max(maxval(abs(c)), tiny(1d0)), maxval(abs(rs))/lam, stp, lam/pg_lmax, &
+&         wsec()-tipl, wsec()-tip0, wsec()-pg_t0
+       flush(pg_unit)
+       tipl = wsec()
+    endif
     if (maxval(abs(rt)) <= tol*maxval(abs(c)) .and. maxval(abs(rs)) <= tol*lam .and. gap <= tol) then
        conv = .true. ; exit
     endif
     A1 = al/a ; B1 = be/bv ; Dpl = A1 + B1 ; Dm = A1 - B1 ; Dd = 4*A1*B1/Dpl
-    do j = 1, n
-       M(:,j) = G(:,j) + matmul(Dd*Q(:,j), Q)
-    enddo
+    call form_gqdq(n, nx, G, Q, Qt, Dd, M)     ! M = G + Q^T diag(Dd) Q
     call chol_fac(n, M, 0d0, L)
 ! predictor (affine scaling)
     ra = -al*a ; rb = -be*bv
@@ -166,8 +246,10 @@
     if (.not. (all(abs(dt) <= huge(1d0)) .and. all(abs(ds) <= huge(1d0)) .and. &
 &       all(abs(dal) <= huge(1d0)) .and. all(abs(dbe) <= huge(1d0)) .and. st == st)) exit
     t = t + st*dt ; s = s + st*ds ; al = al + st*dal ; be = be + st*dbe
+    stp = st
  enddo
  z = z0 + matmul(Q, t)
+ deallocate(M, L, Qt)
  contains
     subroutine newton
     real(dp) e(nx), f(nx), qdt(nx), rhs(n)
@@ -213,7 +295,9 @@
  real(dp), intent(in), optional :: Gd(n,n)
  real(dp), allocatable :: B(:,:), Nb(:,:), Hm(:,:), Vh(:,:), wh(:), hv(:), s(:), tp(:), Hd(:,:)
  integer m, i, j, p
+ real(dp) tq0, tq1, tr0, tr1, tr2
  m = count(.not. sel)
+ tq0 = wsec() ; tq1 = tq0
  t = 0
  allocate(tp(n)) ; tp = 0
  if (m > 0 .and. any(z0 /= 0)) call shift_part(tp)
@@ -230,13 +314,17 @@
     enddo
     allocate(Nb(n,n))
     call null_space_qr(n, m, B, null_tol, p, Nb)
+    tq1 = wsec()
     deallocate(B)
     if (p == 0) then ; t = tp ; if (present(pf)) pf = 0 ; return ; endif
  endif
  allocate(Hm(p,p), Vh(p,p), wh(p), hv(p), s(p))
- Hm = matmul(transpose(Nb(:,1:p)), matmul(G, Nb(:,1:p)))
+ tr0 = wsec()
+ call sandwich(n, p, G, Nb(:,1:p), Hm)        ! Hm = N^T G N
  hv = matmul(c - matmul(G, tp), Nb(:,1:p))
+ tr1 = wsec()
  call svdcmp(Hm, p, p, wh, Vh)                ! Hm symmetric PSD: H = U W V^T
+ tr2 = wsec()
  s = 0
  do j = 1, p
     if (wh(j) <= refit_cut*maxval(wh)) cycle
@@ -245,14 +333,21 @@
  t = tp + matmul(Nb(:,1:p), s)
  if (present(pf)) then
     if (present(Gd)) then
-       Hd = matmul(transpose(Nb(:,1:p)), matmul(Gd, Nb(:,1:p)))
+       allocate(Hd(p,p))
+       call sandwich(n, p, Gd, Nb(:,1:p), Hd)
+       call pmatmul(p, p, p, Hd, Vh, Hm)         ! Hm (no longer needed) = Hd V
        pf = 0
        do j = 1, p
-          if (wh(j) > refit_cut*maxval(wh)) pf = pf + dot_product(Vh(:,j), matmul(Hd, Vh(:,j)))/wh(j)
+          if (wh(j) > refit_cut*maxval(wh)) pf = pf + dot_product(Vh(:,j), Hm(:,j))/wh(j)
        enddo
     else
        pf = count(wh > refit_cut*maxval(wh))
     endif
+ endif
+ if (ltiming()) then
+    write(*,'(a,i6,a,f8.2,a,f8.2,a,f8.2,a)') ' LASSO timing:   refit p',p,': null space ',tq1-tq0, &
+&     ' s, N^T G N ',tr1-tr0,' s, svd ',tr2-tr1,' s'
+    flush(6)
  endif
  deallocate(Nb, Hm, Vh, wh, hv, s, tp)
  contains
@@ -316,10 +411,14 @@
  real(dp) t(n), z(nx), gap
  logical sel(nx), selold(nx), conv
  integer k
- real(dp) pk
+ real(dp) pk, t0, t1, t2
+ logical tim
+ tim = ltiming()
  nconv = 0 ; selold = .false. ; pk = 0
  do k = 1, nlam
+    t0 = wsec() ; pg_k = k
     call ipm_classo(n, nx, G, c, Q, z0, lam(k), tol, maxit, t, z, gap, nits(k), conv)
+    t1 = wsec()
     if (.not. conv) then
        nconv = nconv + 1
        write(*,'(a,i4,a,es10.3,a,es10.3,a,es10.3)') ' WARNING: constrained LASSO: no convergence at lam', k, &
@@ -340,8 +439,44 @@
     endif
     if (present(npf)) npf(k) = pk
     selold = sel
+    t2 = wsec()
+    call progress_line(k, nlam, lam(k), nits(k), gap, conv, nsel(k), t1-t0, t2-t1)
+    if (tim) then
+       write(*,'(a,i4,a,i5,a,f9.2,a,i6,a,f9.2,a)') ' LASSO timing: lam',k,'  IPM it',nits(k),' ',t1-t0, &
+&         ' s; selected',nsel(k),'  refit ',t2-t1,' s'
+       flush(6)
+    endif
  enddo
  end subroutine classo_path
+!-------------------------------------------------------------------------------
+ subroutine progress_line(k, nlam, lamk, nit, gap, conv, nsel, tipm, tref)
+!! one line per (fold, lam) solve on unit 6 (flushed), with the running estimate of the time left in
+!! this grid (mean time per solve so far x solves left); after the first solve that needed the interior
+!! point, one line with that estimate for the whole grid
+ integer, intent(in) :: k, nlam, nit, nsel
+ real(dp), intent(in) :: lamk, gap, tipm, tref
+ logical, intent(in) :: conv
+ character(len=12) fl
+ real(dp) left
+ pg_done = pg_done + 1 ; pg_tsolve = pg_tsolve + tipm + tref
+ left = pg_tsolve/pg_done*max(pg_total - pg_done, 0)
+ if (pg_fold > 0) then
+    write(fl,'(a,i2,a,i2)') 'fold', pg_fold, '/', pg_nfold
+ else
+    fl = 'all rows'
+ endif
+ write(*,'(a,a,a,i4,a,i4,a,es9.2,a,i4,a,es9.2,a,l1,a,i6,a,f10.2,a,f9.2,a,f10.1,a,f9.2,a)') ' LASSO ', fl, &
+&    ' lam', k, '/', nlam, ' lam/lam_max', lamk/pg_lmax, '  IPM it', nit, ' gap', gap, ' conv ', conv, &
+&    '  support', nsel, '  IPM', tipm, ' s  refit', tref, ' s  elapsed', wsec()-pg_t0, ' s  left ~', left/3600, ' h'
+ flush(6)
+ if (.not. pg_eta .and. nit > 0) then
+    pg_eta = .true.
+    write(*,'(a,f10.2,a,i6,a,f10.2,a)') ' LASSO progress: estimate ', tipm + tref, ' s per solve x', &
+&      pg_total - pg_done, ' solves left = ', (tipm + tref)*(pg_total - pg_done)/3600, &
+&      ' h (smaller lam usually need more IPM iterations; a grid extension adds a new pass)'
+    flush(6)
+ endif
+ end subroutine progress_line
 !-------------------------------------------------------------------------------
  subroutine classo_cv_res(nrow, ncol, nker, A, b, Kb, x0, nfold, nlam, epsratio, tol, maxit, refit, &
 &                     x, lam_best, nsel_best, info, uio, rule, colrank, l2fac, sv, svdcut)
@@ -377,7 +512,7 @@
  integer, intent(out) :: nsel_best, info
  real(dp), allocatable :: z0(:), w(:), Q(:,:), Gf(:,:,:), cf(:,:), G(:,:), c(:), Tl(:,:), Tr(:,:), &
 &     lam(:), el(:,:), er(:,:), mr(:), sr(:), ml(:)
- real(dp) bf(nfold), bt, lmax, rssf, s2, dp_, rssk(nlam), tfull(nker), xls(ncol), tau(8), dpen(ncol), pfull, npf(nlam)
+ real(dp) bf(nfold), bt, lmax, rssf, s2, dp_, rssk(nlam), tfull(nker), xls(ncol), tau(8), dpen(ncol), pfull, npf(nlam), tw0
  real(dp), allocatable :: Gp(:,:), cp(:), P(:,:), cpz(:), Bm(:,:), Vb(:,:), sb(:), Mi(:,:)
  integer fold(nrow), nf(nfold), nsel(nlam), nits(nlam), nconv, i, k, f, ibest, inf0, knoise
  logical selall(ncol)
@@ -387,7 +522,9 @@
  do i = 1, nrow
     fold(i) = mod(i-1, nfold) + 1
  enddo
+ tw0 = wsec()
  call classo_setup(nrow, ncol, nker, A, b - matmul(A, x0), Kb, nfold, fold, w, Q, Gf, cf, bf, nf, inf0)
+ write(*,'(a,f9.2,a)') ' LASSO timing: setup ',wsec()-tw0,' s' ; flush(6)
  info = inf0
  allocate(z0(ncol)) ; z0 = w*x0
  G = sum(Gf, 3) ; c = sum(cf, 2) ; bt = sum(bf)
@@ -399,7 +536,9 @@
  do k = 1, nker
     Bm(:,k) = matmul(w*Kb(:,k), Q)
  enddo
+ tw0 = wsec()
  call svdcmp(Bm, nker, nker, sb, Vb)                ! Bm = U S V^T on return: U
+ write(*,'(a,f9.2,a)') ' LASSO timing: svd of B ',wsec()-tw0,' s' ; flush(6)
  do k = 1, nker
     Mi(:,k) = Vb(:,k)/sb(k)
  enddo
@@ -414,7 +553,9 @@
 ! full fit on all directions (= svd_set's filtered least squares): noise s^2 with its effective
 ! number of free parameters (noise test, L2 term)
  selall = .true.
+ tw0 = wsec()
  call refit_support(nker, ncol, G + P, c, Q, z0, selall, tfull, pfull, G)
+ write(*,'(a,f9.2,a)') ' LASSO timing: full refit ',wsec()-tw0,' s' ; flush(6)
  rssf = rssof(tfull)
 ! measured relative noise (as svd_set): raise the filter cut if line 2's guess was too small
  eps2 = rssf/max(nrow*bt, tiny(1d0))
@@ -467,13 +608,23 @@
  enddo
  if (uio > 0) write(uio,'(a,i7,a,i6,a,i6,a,es12.4)') '# constrained LASSO: rows', nrow, &
 &    '  FCs', ncol, '  kernel', nker, '  lam_max', lmax
+ pg_lmax = lmax ; pg_nfold = nfold ; pg_done = 0 ; pg_tsolve = 0 ; pg_eta = .false.
+ pg_total = nfold*nlam + nlam                ! CV paths + the all-rows path (at most nlam lam)
+ write(*,'(a,i7,a,i6,a,i6,a,i3,a,i4,a,es9.2,a,i6,a,f10.1,a)') ' LASSO progress: rows', nrow, ' FCs', ncol, &
+&    ' kernel', nker, '; folds', nfold, ' x lam', nlam, ' down to', epsratio, ' lam_max; up to', pg_total, &
+&    ' solves; setup done at', wsec()-pg_t0, ' s'
+ flush(6)
  do f = 1, nfold
 ! training Gram = total - fold; lam scaled to the training rows' 1/(2 N_train) form
+    pg_fold = f
     call classo_path(nker, ncol, (G - Gf(:,:,f))*nrow/(nrow-nf(f)) + P, (c - cf(:,f))*nrow/(nrow-nf(f)) - cpz, &
 &        Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv)
     if (nconv > 0) info = max(info, 2)
     if (uio > 0) write(uio,'(a,i3,a,i4,a,i8)') '# fold', f, '  lam not converged', nconv, &
 &       '  IPM iterations', sum(nits)
+    if (uio > 0) flush(uio)
+    write(*,'(a,i3,a,f10.1,a,i8)') ' LASSO timing: fold',f,' done at ',wsec()-tw0,' s; IPM iterations', sum(nits)
+    flush(6)
     do k = 1, nlam
        el(k,f) = vgerr(Tl(:,k)) ; er(k,f) = vgerr(Tr(:,k))
     enddo
@@ -494,6 +645,7 @@
  if (rule == 1) then
 ! noise test on the all-rows path (whole grid): full constrained LS fit, its noise s^2, then the
 ! largest lam whose refit passes
+    pg_fold = 0
     call classo_path(nker, ncol, Gp, cp, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, G)
     if (nconv > 0) info = max(info, 2)
     do k = 1, nlam
@@ -512,8 +664,12 @@
     info = max(info, 3)
  endif
  lam_best = lam(ibest)
+ write(*,'(a,i4,a,es10.3,a,f10.1,a)') ' LASSO progress: CV done, k', ibest, ' lam/lam_max', lam(ibest)/lmax, &
+&    '; all-rows path at', wsec()-pg_t0, ' s'
+ flush(6)
  if (rule /= 1) then
 ! all rows, down to lam_best
+    pg_fold = 0 ; pg_total = pg_done + ibest
     call classo_path(nker, ncol, Gp, cp, Q, z0, ibest, lam(1:ibest), tol, maxit, Tl(:,1:ibest), &
 &        Tr(:,1:ibest), nsel(1:ibest), nits(1:ibest), nconv)
     if (nconv > 0) info = max(info, 2)
@@ -582,14 +738,28 @@
  real(dp) eps, sc
  integer nres, nl
  allocate(Kr(ncol,nker), sv(nker))
+ pg_t0 = wsec()
+ open(newunit=pg_unit, file='lasso_progress.dat', status='replace')
+ write(pg_unit,'(a)') '# constrained LASSO, one line per interior-point iteration (it 0: lam >= lam_max, t = 0); fold 0 = all rows'
+ write(pg_unit,'(a)') '# fold  lam   it          mu         gap   dual res.  al+be res.  step taken  lam/lam_max' &
+&                     //'     s (iter)   s (solve)   s (LASSO)'
+ flush(pg_unit)
+ write(*,'(a,i7,a,i6,a,i6,a)') ' LASSO progress: rows', nrow, ', FCs', ncol, ', kernel', nker, &
+&    '; per-iteration log in lasso_progress.dat'
+ flush(6)
  call resolved_kernel(nrow, ncol, nker, A, Kb, 1d-15, nres, Kr, sv)
+ write(*,'(a,f10.1,a)') ' LASSO timing: resolved kernel (Givens QR of A K, SVD) ', wsec()-pg_t0, ' s'
+ flush(6)
  sc = svdcut*maxval(sv(1:max(nres,1)))
  if (uio > 0) write(uio,'(a,i6,a,i6,a,i6,a,es10.2,a)') '# kernel', nker, '  non-zero directions', nres, &
 &    '  of them below the filter scale', count(sv(1:nres) < sc), '  (svdcut', svdcut, ', SVD filter of svbksb)'
  write(*,'(a,i6,a,i6,a,i6)') ' LASSO: invariance kernel', nker, ', directions', nres, ', below the SVD filter scale', &
 &    count(sv(1:nres) < sc)
+ flush(6)
  if (nres == 0) then
-    x = x0 ; lam_best = 0 ; nsel_best = 0 ; info = 0 ; return
+    x = x0 ; lam_best = 0 ; nsel_best = 0 ; info = 0
+    close(pg_unit) ; pg_unit = 0
+    return
  endif
 ! the CV minimum at the smallest lam of the grid (info 3; exact data: always): the grid is
 ! extended by two decades at the same density and the CV redone, down to eps_min lam_max
@@ -602,9 +772,13 @@
     eps = max(eps*1d-2, eps_min)
     write(*,'(a,es9.2,a,i4,a)') ' LASSO: CV minimum at the smallest lam; grid extended to', eps, &
 &       ' lam_max (', nl, ' points)'
+    flush(6)
     if (uio > 0) write(uio,'(a,es9.2,a,i4,a)') '# CV minimum at the smallest lam; grid extended to', &
 &       eps, ' lam_max (', nl, ' points)'
  enddo
+ write(*,'(a,f10.1,a)') ' LASSO progress: done at ', wsec()-pg_t0, ' s'
+ flush(6)
+ close(pg_unit) ; pg_unit = 0
  deallocate(Kr, sv)
  end subroutine classo_cv
 !-------------------------------------------------------------------------------
@@ -662,7 +836,9 @@
  cmax0 = maxval(cn)
  if (m > 0 .and. cmax0 > 0) then
     do k = 1, min(n, m)
+!$omp parallel do schedule(static) if(m-k > 64)
        do j = k, m ; cn(j) = sqrt(sum(Bt(k:n,j)**2)) ; enddo
+!$omp end parallel do
        jp = k - 1 + maxloc(cn(k:m), 1)
        if (cn(jp) <= tol*cmax0) exit
        if (jp /= k) then
@@ -675,13 +851,16 @@
        V(k,k) = V(k,k) - al
        vn = sqrt(sum(V(k:n,k)**2))
        V(k:n,k) = V(k:n,k)/vn
+!$omp parallel do schedule(static) if(m-k > 64)
        do j = k, m
           Bt(k:n,j) = Bt(k:n,j) - 2*V(k:n,k)*dot_product(V(k:n,k), Bt(k:n,j))
        enddo
+!$omp end parallel do
        r = k
     enddo
  endif
  p = n - r
+!$omp parallel do schedule(static) private(e,i) if(p > 16)
  do j = 1, p
     e = 0 ; e(r+j) = 1
     do i = r, 1, -1                      ! H_1 ... H_r e_(r+j)
@@ -689,31 +868,104 @@
     enddo
     Nb(:,j) = e
  enddo
+!$omp end parallel do
  end subroutine null_space_qr
 !-------------------------------------------------------------------------------
+ subroutine pmatmul(m, k, n, A, B, C)
+!! C = A B (m x k times k x n), OpenMP over blocks of columns of B
+ integer, intent(in) :: m, k, n
+ real(dp), intent(in) :: A(m,k), B(k,n)
+ real(dp), intent(out) :: C(m,n)
+ integer, parameter :: nb = 64
+ integer jb, je
+!$omp parallel do schedule(dynamic) private(jb,je)
+ do jb = 1, n, nb
+    je = min(jb+nb-1, n)
+    C(:,jb:je) = matmul(A, B(:,jb:je))
+ enddo
+!$omp end parallel do
+ end subroutine pmatmul
+!-------------------------------------------------------------------------------
+ subroutine sandwich(n, p, G, Nm, H)
+!! H = Nm^T G Nm (Nm: n x p), by blocked products in parallel
+ integer, intent(in) :: n, p
+ real(dp), intent(in) :: G(n,n), Nm(n,p)
+ real(dp), intent(out) :: H(p,p)
+ real(dp), allocatable :: GN(:,:), Nt(:,:)
+ allocate(GN(n,p), Nt(p,n))
+ call pmatmul(n, n, p, G, Nm, GN)
+ Nt = transpose(Nm)
+ call pmatmul(p, n, p, Nt, GN, H)
+ deallocate(GN, Nt)
+ end subroutine sandwich
+!-------------------------------------------------------------------------------
+ subroutine form_gqdq(n, nx, G, Q, Qt, d, M)
+!! M = G + Q^T diag(d) Q (n x n), by blocks of columns: M(:,blk) = G(:,blk) + Qt (d*Q(:,blk)), with
+!! Qt = Q^T; OpenMP over the blocks (2026-11-12: the column-by-column vector-matrix products made the
+!! IPM of a 2600-parameter fit take days)
+ integer, intent(in) :: n, nx
+ real(dp), intent(in) :: G(n,n), Q(nx,n), Qt(n,nx), d(nx)
+ real(dp), intent(out) :: M(n,n)
+ integer, parameter :: nb = 64
+ real(dp), allocatable :: W(:,:)
+ integer jb, je, j
+!$omp parallel do schedule(dynamic) private(jb,je,j,W)
+ do jb = 1, n, nb
+    je = min(jb+nb-1, n)
+    allocate(W(nx, je-jb+1))
+    do j = jb, je ; W(:,j-jb+1) = d*Q(:,j) ; enddo
+    M(:,jb:je) = G(:,jb:je) + matmul(Qt, W)
+    deallocate(W)
+ enddo
+!$omp end parallel do
+ end subroutine form_gqdq
+!-------------------------------------------------------------------------------
  subroutine chol_fac(n, G, shift, L)
+!! Cholesky G + shift I = L L^T (lower; L = 0 above the diagonal); pivots <= 0 are set to tiny
+!! (as before). Blocked right-looking, column-oriented; OpenMP on the update of the trailing
+!! matrix (2026-11-12, replaces the row-oriented loops: same factor up to round-off)
  integer, intent(in) :: n
  real(dp), intent(in) :: G(n,n), shift
  real(dp), intent(out) :: L(n,n)
- integer i, j
- real(dp) s
- L = 0
- do j = 1, n
-    s = G(j,j) + shift - dot_product(L(j,1:j-1), L(j,1:j-1))
-    L(j,j) = sqrt(max(s, tiny(1d0)))
-    do i = j+1, n
-       L(i,j) = (G(i,j) - dot_product(L(i,1:j-1), L(j,1:j-1)))/L(j,j)
+ integer, parameter :: nb = 96
+ integer jb, je, j, k, kb, ke, i
+ L = G
+ do j = 1, n ; L(j,j) = L(j,j) + shift ; enddo
+ do jb = 1, n, nb
+    je = min(jb+nb-1, n)
+! panel jb..je (rows jb..n)
+    do j = jb, je
+       L(j,j) = sqrt(max(L(j,j), tiny(1d0)))
+       L(j+1:n,j) = L(j+1:n,j)/L(j,j)
+       do k = j+1, je
+          L(k:n,k) = L(k:n,k) - L(k,j)*L(k:n,j)
+       enddo
     enddo
+! trailing matrix: A22 = A22 - L21 L21^T (lower part, by column blocks)
+    if (je < n) then
+!$omp parallel do schedule(dynamic) private(kb,ke)
+       do kb = je+1, n, nb
+          ke = min(kb+nb-1, n)
+          L(kb:n,kb:ke) = L(kb:n,kb:ke) - matmul(L(kb:n,jb:je), transpose(L(kb:ke,jb:je)))
+       enddo
+!$omp end parallel do
+    endif
+ enddo
+ do j = 2, n
+    do i = 1, j-1 ; L(i,j) = 0 ; enddo
  enddo
  end subroutine chol_fac
 !-------------------------------------------------------------------------------
  subroutine chol_sol(n, L, r, x)
+!! solves L L^T x = r (column-oriented forward substitution)
  integer, intent(in) :: n
  real(dp), intent(in) :: L(n,n), r(n)
  real(dp), intent(out) :: x(n)
- integer i
- do i = 1, n
-    x(i) = (r(i) - dot_product(L(i,1:i-1), x(1:i-1)))/L(i,i)
+ integer i, j
+ x = r
+ do j = 1, n
+    x(j) = x(j)/L(j,j)
+    x(j+1:n) = x(j+1:n) - x(j)*L(j+1:n,j)
  enddo
  do i = n, 1, -1
     x(i) = (x(i) - dot_product(L(i+1:n,i), x(i+1:n)))/L(i,i)

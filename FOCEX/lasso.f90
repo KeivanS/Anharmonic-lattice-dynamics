@@ -1,7 +1,7 @@
 !===============================================================================
 ! LASSO / compressive-sensing extraction of the force constants.
 !
-! Selected with enforce_inv=2 in structure.params. It fits the force-displacement
+! Selected with enforce_inv=2,3 and FOCEX_LASSO=old (the default is lasso_constrained.f90). It fits the force-displacement
 ! equations alone,
 !
 !      min_x  1/2 || A x - b ||^2  +  mu * sum_j n_j |x_j|
@@ -38,8 +38,8 @@
 !     also constant, instead of a full SVD per iteration.
 !   - shrinkage(0,g) returned x/abs(x)*... = NaN, and a sparse solution is
 !     mostly zeros.
-! It is kept below as split_bregman, but the default solver is coordinate
-! descent: see the comment on lasso_cd for why.
+! (Its split-Bregman solver and the coordinate descent that replaced it were removed
+! 2026-12-02; both are in git history before that date.)
 !
 ! 2026-10-24: the solver is now the exact LARS-lasso path (lasso_lars.f90, Efron et al.
 ! 2004). Coordinate descent (lasso_cd) hit its 5000-sweep cap without converging at most
@@ -48,7 +48,8 @@
 ! descent fail the same way on correlated columns. LARS was validated standalone against
 ! MATLAB lasso and scikit-learn (LARS and CD) on five generated problems (scratchpad
 ! lassodev/cvtest): optimal at every mu, same CV curves and selected mu. lasso_cd and
-! split_bregman are kept but no longer called.
+! split_bregman (with their shrink, chol_factor, chol_solve) were no longer called and were
+! removed 2026-12-02. Apart from fit_residual (focex.f90), this file is reached only through FOCEX_LASSO=old.
 !
 ! K. Esfarjani / after compressive-sensing.f90, 2026
 !===============================================================================
@@ -72,7 +73,7 @@
  integer nfrc
 
  real(r15), allocatable :: g(:,:),gh(:,:),gf(:,:,:),ctot(:),cf(:,:),bb(:)
- real(r15), allocatable :: colnorm(:),xs(:),gtr(:,:),ctr(:),lam(:),chol(:,:)
+ real(r15), allocatable :: colnorm(:),xs(:),gtr(:,:),ctr(:),lam(:)
  real(r15), allocatable :: cverr(:,:),cvmean(:),cvsd(:),gx(:),wgrid(:,:)
  integer, allocatable :: fold(:)
  integer i,j,k,ifold,nact,nvalid,ier,ibest,ibest1se,nit,nbp,linfo,msteps
@@ -144,7 +145,7 @@
 
 ! ---- 5. cross-validation ----------------------------------------------------
  allocate(cverr(nlam,nfold),cvmean(nlam),cvsd(nlam))
- allocate(gtr(ncol,ncol),ctr(ncol),xs(ncol),chol(ncol,ncol),gx(ncol),wgrid(ncol,nlam))
+ allocate(gtr(ncol,ncol),ctr(ncol),xs(ncol),gx(ncol),wgrid(ncol,nlam))
  msteps=20*ncol
  cverr=0
  foldloop: do ifold=1,nfold
@@ -238,7 +239,7 @@
  write(*   ,*)'LASSO: non-zero force constants=',nnz,' out of ',ncol
  write(ulog,3)'LASSO: selected mu=',mu_opt
 
- deallocate(g,gh,gf,ctot,cf,bb,colnorm,xs,gtr,ctr,lam,cverr,cvmean,cvsd,fold,chol,gx,wgrid)
+ deallocate(g,gh,gf,ctot,cf,bb,colnorm,xs,gtr,ctr,lam,cverr,cvmean,cvsd,fold,gx,wgrid)
 
 3 format(a,99(1x,g13.6))
 4 format(i5,3(2x,g14.7))
@@ -283,183 +284,6 @@
  endif
 
  end subroutine fit_residual
-!===============================================================================
- subroutine lasso_cd(n,g,c,mu,x,nit)
-!! Cyclic coordinate descent for  min 1/2 x^T G x - c^T x + mu ||x||_1 ,
-!! the LASSO written through G = A^T A and c = A^T b.
-!!
-!! This is the default solver. split_bregman below implements the same
-!! minimisation and is kept because it is the method of
-!! ~/PROJECTS/TOOLS/compressive-sensing.f90, but its convergence rate is set by
-!! the Bregman penalty lan: with a single lan for the whole mu path it stalls at
-!! small mu (it was hitting its iteration cap and returning unconverged
-!! solutions), and making lan track mu would mean refactorising the Cholesky at
-!! every mu. Coordinate descent has no such parameter, decreases the objective
-!! monotonically, and costs O(n^2) per sweep with the Gram matrix in hand.
-!!
-!! x enters with the previous solution (warm start) and leaves with the new one.
- use constants, only : r15
- implicit none
- integer, intent(in) :: n
- real(r15), intent(in) :: g(n,n),c(n),mu
- real(r15), intent(inout) :: x(n)
- integer, intent(out) :: nit
- integer j,it,maxit
- real(r15) gx(n),zj,xnew,dx,maxdx,tol,scal
-
- maxit=5000
-! the columns are unit-normalised upstream, so the diagonal of G is O(1) and an
-! absolute tolerance is meaningful; scale it by the size of the data anyway
- scal=maxval(abs(c))
- if(scal.le.0) scal=1d0
- tol=1d-12*scal
-
- gx=matmul(g,x)
-
- do it=1,maxit
-    maxdx=0
-    do j=1,n
-       if(g(j,j).le.0d0) then          ! column carries no information
-          if(x(j).ne.0d0) then
-             gx=gx-g(:,j)*x(j) ; x(j)=0d0
-          endif
-          cycle
-       endif
-! partial residual for coordinate j, with j's own contribution taken out
-       zj   = c(j) - gx(j) + g(j,j)*x(j)
-       xnew = sign(max(abs(zj)-mu,0d0),zj)/g(j,j)
-       dx   = xnew-x(j)
-       if(dx.ne.0d0) then
-          gx   = gx + g(:,j)*dx
-          x(j) = xnew
-          maxdx= max(maxdx,abs(dx))
-       endif
-    enddo
-    if(maxdx.lt.tol) exit
- enddo
- nit=it
-
- end subroutine lasso_cd
-!===============================================================================
- subroutine split_bregman(n,g,c,chol,mu,lan,x,nit)
-!! Split-Bregman minimisation of  1/2 x^T G x - c^T x + mu ||x||_1 ,
-!! which is the LASSO written through G = A^T A and c = A^T b.
-!! chol is the Cholesky factor of (G + lan I), supplied by the caller: it does
-!! not depend on mu or on the iterate, so it is formed once per training set.
-!! x enters with the previous solution (warm start) and leaves with the new one.
- use constants, only : r15
- implicit none
- integer, intent(in) :: n
- real(r15), intent(in) :: g(n,n),c(n),chol(n,n),mu,lan
- real(r15), intent(inout) :: x(n)
- integer, intent(out) :: nit
- integer i,it,maxit
- real(r15) d(n),b(n),rhs(n),xold(n),tol,chg
-
- maxit=500
- tol=1d-10
- d=x ; b=0
-
- do it=1,maxit
-    xold=x
-! x-step: minimise 1/2||Ax-b||^2 + lan/2 ||d-x-b||^2
-!         -> (G + lan I) x = c + lan (d - b)
-    do i=1,n
-       rhs(i)=c(i)+lan*(d(i)-b(i))
-    enddo
-    call chol_solve(n,chol,rhs,x)
-! d-step: soft threshold
-    do i=1,n
-       call shrink(x(i)+b(i),mu/lan,d(i))
-    enddo
-! Bregman update
-    b=b+(x-d)
-    chg=maxval(abs(x-xold))
-    if(chg.lt.tol) exit
- enddo
- nit=it
-
-! the sparse iterate is d; x itself is only exactly sparse in the limit, so
-! return the thresholded vector to get true zeros
- x=d
-
- end subroutine split_bregman
-!===============================================================================
- subroutine shrink(y,thr,res)
-!! soft thresholding: sign(y)*max(|y|-thr,0), and 0 at y=0.
-!! The original wrote y/abs(y)*max(...), which is NaN at y=0 - and a sparse
-!! solution is mostly zeros.
- use constants, only : r15
- implicit none
- real(r15), intent(in) :: y,thr
- real(r15), intent(out):: res
-
- res = sign(max(abs(y)-thr,0d0),y)
-
- end subroutine shrink
-!===============================================================================
- subroutine chol_factor(n,g,shift,l,ier)
-!! Cholesky factorisation of (G + shift*I) = L L^T, lower triangle in l.
-!! ier=0 on success, otherwise the column at which positive-definiteness failed.
- use constants, only : r15
- implicit none
- integer, intent(in) :: n
- real(r15), intent(in) :: g(n,n),shift
- real(r15), intent(out):: l(n,n)
- integer, intent(out) :: ier
- integer i,j,k
- real(r15) s
-
- ier=0
- l=0
- do j=1,n
-    s=g(j,j)+shift
-    do k=1,j-1
-       s=s-l(j,k)*l(j,k)
-    enddo
-    if(s.le.0d0) then
-       ier=j ; return
-    endif
-    l(j,j)=sqrt(s)
-    do i=j+1,n
-       s=g(i,j)
-       do k=1,j-1
-          s=s-l(i,k)*l(j,k)
-       enddo
-       l(i,j)=s/l(j,j)
-    enddo
- enddo
-
- end subroutine chol_factor
-!===============================================================================
- subroutine chol_solve(n,l,b,x)
-!! solves L L^T x = b for the factor produced by chol_factor
- use constants, only : r15
- implicit none
- integer, intent(in) :: n
- real(r15), intent(in) :: l(n,n),b(n)
- real(r15), intent(out):: x(n)
- integer i,k
- real(r15) s,y(n)
-
-! forward substitution L y = b
- do i=1,n
-    s=b(i)
-    do k=1,i-1
-       s=s-l(i,k)*y(k)
-    enddo
-    y(i)=s/l(i,i)
- enddo
-! back substitution L^T x = y
- do i=n,1,-1
-    s=y(i)
-    do k=i+1,n
-       s=s-l(k,i)*x(k)
-    enddo
-    x(i)=s/l(i,i)
- enddo
-
- end subroutine chol_solve
 !===============================================================================
  subroutine gram_scaled(nhom,nrow,ncol,a,colnorm,g)
 !! G = A^T A over rows 1..nhom of the column-scaled matrix A(:,j)/colnorm(j)
