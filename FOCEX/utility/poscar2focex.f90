@@ -1085,7 +1085,7 @@
  write(u,'(a)') '1.0 0              # scale for line 1; 0 = coordinates in units of the conventional vectors'
  write(u,'(a)') '1 1 1 0 0 0 0 0    # default, check: include rank r=1..8 in the fit (0/1)'
  write(u,'(a)') '1 1 0 0            # default, check: invariances: translational, rotational, Huang, enforcement'
- write(u,'(a)') '0 300              # default, check: itemp (0 = no Boltzmann weighting), tempk (K)'
+ write(u,'(a)') '0 300              # reserved (read and ignored)'
  write(u,'(a)') '1 .false.          # default, check: number of POSCARi/FORCEDISPi pairs, verbosity'
  write(u,'(i0,a)') ntyp,'                  # number of atom types'
  s=''

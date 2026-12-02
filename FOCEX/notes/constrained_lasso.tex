@@ -332,7 +332,6 @@ off the support (same $S$ test, \code{null\_space\_qr}), and $s^2$ from the resi
 For 3 this is the standard error of the returned refit. For 2 it is the error the refit would have; the returned FCs are the
 LASSO values (the refit is computed but not applied; the log gives $\max|$refit $-$ LASSO$|$). FCs outside $S$ have
 $\sigma_j=0$ (their rows of $\bK\bN$ vanish).
-\item \code{itemp}\,=\,1 (Boltzmann-weighted fit): none, $\sigma_j=0$.
 \end{itemize}
 The log lists every irreducible FC with its $\sigma_j$, and $\mathrm{sd}(\rho)$ = the plain mean of $\sigma_j$ over the irreducible FCs
 of rank $\rho$ (\code{ios.f90:write\_independent\_fcs}); for 2 and 3 the zeros of the dropped FCs are included in that mean.

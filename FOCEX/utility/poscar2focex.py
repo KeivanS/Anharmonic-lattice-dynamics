@@ -281,7 +281,7 @@ def main():
         '1.0 0              # scale for line 1; 0 = coordinates in units of the conventional vectors',
         '1 1 1 0 0 0 0 0    # default, check: include rank r=1..8 in the fit (0/1)',
         '1 1 0 0            # default, check: invariances: translational, rotational, Huang, enforcement',
-        '0 300              # default, check: itemp (0 = no Boltzmann weighting), tempk (K)',
+        '0 300              # reserved (read and ignored)',
         '1 .false.          # default, check: number of POSCARi/FORCEDISPi pairs, verbosity',
         '%d                  # number of atom types' % nt,
         '%s  # mass of each atom type (amu)' % ' '.join('%.4f' % m for m in masses),

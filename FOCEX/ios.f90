@@ -88,7 +88,8 @@
  read(uparams,*) itrans,irot,ihuang,enforce_inv   ! translational and rotational invce flags (include if=1)
 ! read(uparams,*) tolerance, margin  ! tolerance for equating coords, margin for eliminating FCs
 ! read(uparams,*) svdcut    ! cutoff for smallest "eigenvalue" w to be included
- read(uparams,*) itemp,tempk
+ read(uparams,*)   ! line 6: reserved, read and ignored (was itemp tempk, the Boltzmann weighting of the snapshots,
+                   ! removed 2026-12-02; the line stays so that the format is unchanged)
  read(uparams,*) fdfiles , verbose ! number of force-displacement data files
 
  read(uparams,*) natom_type   ! # of different elements present in prim cell
@@ -137,18 +138,10 @@
  bornflg(1:1)='B'
  write(bornflg(2:3),'(i2.2)')born_flag
 
- if (itemp.eq.0) then
-    if(fc2range.eq.0) then
-       it='df'  ! for default
-    else
-       it='rd'  ! for read
-    endif
- elseif(itemp.eq.1) then ! it='T'
-    if(fc2range.eq.0) then
-       it='Td'   ! temperature+default
-    else
-       it='Tr'  ! temperature + read 
-    endif
+ if(fc2range.eq.0) then
+    it='df'  ! for default
+ else
+    it='rd'  ! for read
  endif
  write(fdf,'(i1)')fdfiles
  if(include_fc(2).eq.1 .and. fc2range.eq.1) then
@@ -202,7 +195,6 @@
  write(ulog,*)' ---------------------------------------------------------'
  write(ulog,*) fc2range,'  if 0 default range consistent with the largest supercell is chosen for FC2 '
  write(ulog,*) fcflag(3:8),'  fc3flag..fc8flag: 0 (default) = FC2-range rule for 2-body and aligned clusters, 1 = nshells'
- write(ulog,*) 'itemp,tempk  =',itemp,tempk
  write(ulog,*) 'Whether and How many (not default) shells to include for ranks 2,3,4,5,6,7,8  '
  write(ulog,*) 'rank,incl    = 1',include_fc(1)
        do i=2, maxrank
@@ -1369,7 +1361,7 @@
 !! write independent or irreducible force constants in file fci_irr.dat (i=rank)
 !! sd(rank) = mean standard error of the irreducible FCs of that rank (sig = standard error of each,
 !! from the least-squares fit: enforce_inv=0 svd_set, 1 fit_kernel_basis, 2 and 3 lasso_support_errors
-!! (least squares on the FCs LASSO kept); 0 = not estimated: itemp=1)
+!! (least squares on the FCs LASSO kept); 0 = not estimated
  use svd_stuff
  use atoms_force_constants
  use params
@@ -1427,7 +1419,7 @@
       res=res+map(rnk)%nkeptind
    enddo
    write(ulog,5)' !==== sd(rank) = mean standard error of the FCs of each rank=1,8 ',(sd(rnk),rnk=1,maxrank)
-   if(all(sig.eq.0)) write(ulog,*)' sd(rank): no standard errors for this fit (itemp=1, or no FC fitted)'
+   if(all(sig.eq.0)) write(ulog,*)' sd(rank): no standard errors for this fit (no FC fitted)'
 
 
 3 format(a,i6,3(2x,g14.7))

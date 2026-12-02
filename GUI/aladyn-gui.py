@@ -240,7 +240,7 @@ def generated_params(proj):
 
 def merge_structure(user, gen):
     """structure.params: the lattice/atom lines of gen (POSCAR0 now), the control lines of user (ranks,
-    invariances, itemp, pairs, fc2range, shells) when the number of atoms is the same; else gen."""
+    invariances, reserved line 6, pairs, fc2range, shells) when the number of atoms is the same; else gen."""
     U, G = user.rstrip('\n').splitlines(), gen.rstrip('\n').splitlines()
     try:
         if len(U) != len(G) or U[10].split()[0] != G[10].split()[0]:

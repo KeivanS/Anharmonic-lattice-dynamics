@@ -368,11 +368,9 @@ new work: its units are unambiguous.
 
 .. note::
 
-   Energies are only used when the Boltzmann weighting of snapshots is switched
-   on (``itemp = 1`` in ``structure.params``). FOCEX subtracts the lowest energy
-   of the first file and normalises by the number of atoms, so the absolute
-   reference is irrelevant. Even when the weighting is off, the energy column
-   must be present and parsable.
+   The energies do not enter the fit: FOCEX converts them to eV per primitive
+   cell, subtracts the lowest value of the first file and writes them to the
+   log. The energy column must still be present and parsable.
 
 Checklist before running FOCEX
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -420,7 +418,7 @@ the options of the fit.
    5.7022565                      #  3  scale factor multiplying a,b,c (Ang)
    1 1 1 0 0 0 0 0                #  4  include ranks 1...8 in the fit (0=no, 1=yes, 2=read)
    1 1 0 0                        #  5  itrans, irot, ihuang, enforce_inv
-   0 300                          #  6  itemp(0=no temperature weighting), tempk
+   0 300                          #  6  reserved: read and ignored
    1 .false.                      #  7  number of FORCEDISP/POSCAR file pairs, verbosity
    1                              #  8  number of atom types
    72.64                          #  9  mass of each type (uma)
@@ -627,11 +625,10 @@ The interior-point solves, the Gram matrices of the folds and the refits run on
    If nearly all force constants are selected, the data already determines
    your model, and ``enforce_inv = 0`` or ``1`` does the same job more cheaply.
 
-**6. Temperature weighting** — ``itemp tempk``. With ``itemp = 0`` every
-snapshot has the same weight (``tempk`` is then unused but must be present).
-With ``itemp = 1`` snapshots are weighted by the Boltzmann factor
-:math:`e^{-E/k_B T}` at ``tempk`` (K), using the energies read from
-``FORCEDISPi``. Use ``0`` unless you know you want the weighting.
+**6. Reserved** — the line must be present, but FOCEX skips it whatever it holds
+(``0 300`` in the files the tools write). It used to switch on a Boltzmann weighting
+of the snapshots, which was removed: snapshots sampled at a temperature already carry
+their thermal weight. All snapshots have the same weight.
 
 **7. Data files and verbosity** — ``fdfiles verbose``. ``fdfiles`` is the number
 of supercell shapes, i.e. of ``POSCARi``/``FORCEDISPi`` *pairs*
@@ -928,7 +925,6 @@ different ranges or options do not overwrite each other:
        |  |   |     +------------ shells used for ranks 2, 3 and 4 (00 = default/not fitted)
        |  |   +------------------ B + born_flag
        |  +---------------------- df = default FC2 range, rd = range read from structure.params
-       |                          Td / Tr = same, with Boltzmann weighting (itemp=1)
        +------------------------- number of FORCEDISP files
 
 Output files

@@ -195,7 +195,7 @@ step (yellow). If every included rank is read, steps 5--7 are skipped (relax-onl
 \begin{tikzpicture}[node distance=2.4mm]
 \node[box=10cm] (b1) {\code{read\_structure} (\code{ios.f90}). \code{default.params}: tolerance, force error ($c=\epsilon_F^2$),
   \code{icutoff}, margin, \code{relax\_ref}, \code{lasso\_rule}, \code{lasso\_l2}. \code{structure.params}: cell, atoms,
-  \code{include\_fc}, shells per rank, \code{itrans irot ihuang enforce\_inv}, \code{itemp}, \code{fc2range} + \code{fcflag}s.
+  \code{include\_fc}, shells per rank, \code{itrans irot ihuang enforce\_inv}, line 6 skipped (reserved), \code{fc2range} + \code{fcflag}s.
   \code{read\_dielectric}: \code{born\_flag}, $\epsilon$, $Z^*$.};
 \node[box=10cm, below=of b1] (b2) {\code{make\_unitcell} (\code{common/lattice.f90}): Cartesian positions;
   \code{symmetry\_init}: space-group operations accepted within \code{tol\_sym} $=10^{-3}$\,\AA.};
@@ -244,7 +244,7 @@ reading of \code{default.params} is part of \code{read\_structure}; there is no 
   \code{stress.params} and, \code{born\_flag}=2, $-(S_C-S_C^T)$; dropped when FC2 is read.};
 \node[box=6.6cm, below=of c5] (c6) {\code{homogeneous\_constraints\_overlap} (\code{others.f90}): the rows of the switched-on
   invariances (\code{itrans}, \code{irot}, \code{ihuang}) $\Rightarrow$ \code{ahom} $=\bC$, \code{bhom} $=\bd$.};
-\node[box=6.6cm, below=of c6] (c7) {\textbf{Only if} \code{enforce\_inv}$\ge1$ or \code{itemp}=1:
+\node[box=6.6cm, below=of c6] (c7) {\textbf{Only if} \code{enforce\_inv}$\ge1$:
   \code{kernel\_and\_particular} (\code{svd\_ridge.f90}), one SVD $\bC=\mathbf U\bW\mathbf V^T$.
   Kernel $\bK=\{\bv_k:\ w_k<c\,w_{\max}\}$ (hard cut, no filter); if $\bd\ne0$:
   $\bx_p=\sum_{w_k>c\,w_{\max}}\bv_k(\bu_k\cdot\bd)/w_k$, \code{presid} $=\max|\bC\bx_p-\bd|$ (WARNING if
@@ -264,7 +264,7 @@ reading of \code{default.params} is part of \code{read\_structure}; there is no 
 \begin{figure}[tbp]
 \centering
 \begin{tikzpicture}[node distance=2.4mm]
-\node[dec=14.8cm] (t) {\code{focex.f90}: \code{itemp}=1? \quad else \code{enforce\_inv} = 0 \,/\, 1 \,/\, 2, 3};
+\node[dec=14.8cm] (t) {\code{focex.f90}: \code{enforce\_inv} = 0 \,/\, 1 \,/\, 2, 3};
 \node[box=4.6cm, below=7mm of t.south west, anchor=north west] (z1) {\textbf{enforce\_inv = 0}\\
   $\begin{pmatrix}\bC\\ \bA\end{pmatrix}\bx\approx\begin{pmatrix}\bd\\ \bb\end{pmatrix}$ (\code{amat}, \code{bmat}).};
 \node[box=4.6cm, below=of z1] (z2) {\code{svd\_set}\\(\code{'svd-all.dat'}), noise check on (Fig.~\ref{fig:svdset}).
@@ -281,8 +281,7 @@ reading of \code{default.params} is part of \code{read\_structure}; there is no 
 \node[box=4.6cm, below=of l2] (l3) {Invariances exact.};
 \node[fit=(z3)(o3)(l3),inner sep=0pt] (bot) {};
 \node[box=14.8cm, anchor=north west, fill=gray!10] (f) at ([yshift=-6mm]bot.south -| z1.west) {\code{fit\_residual}: $\|\bA\bx-\bb\|/\|\bb\|$
-  (enforce\_inv $\ge1$), violations of the invariance rows in the log; then step 8 of Fig.~\ref{fig:main}.
-  \textbf{itemp = 1} (not shown): \code{implement\_temperature}, \code{solve\_svd}, then $\bx=\bx_p+\bK\bK^T(\bx_{\rm out}-\bx_p)$ (\code{project\_on}); $\sigma=0$.};
+  (enforce\_inv $\ge1$), violations of the invariance rows in the log; then step 8 of Fig.~\ref{fig:main}.};
 \draw[arr] (t.south -| z1) -- (z1); \draw[arr] (t.south -| o1) -- (o1); \draw[arr] (t.south -| l1) -- (l1);
 \draw[arr] (z1)--(z2); \draw[arr] (z2)--(z3); \draw[arr] (o1)--(o2); \draw[arr] (o2)--(o3);
 \draw[arr] (l1)--(l2); \draw[arr] (l2)--(l3);
@@ -1815,8 +1814,8 @@ model matter more than the fitting method. Table~\ref{tab:summary} lists the cha
 \begin{itemize}
 \item The data consistency checks of Section~\ref{sec:mote2} (far-atom forces, held-out prediction) are not part of FOCEX.
 \item From the audit (Section~\ref{sec:audit}): duplicate-row removal ignores the right-hand sides; \code{born\_flag} 3--9
-have no Coulomb right-hand sides; read FCs are not checked against the reference of the run that wrote them;
-the \code{itemp}=1 fix is not tested.
+have no Coulomb right-hand sides; read FCs are not checked against the reference of the run that wrote them.
+The \code{itemp}=1 weighting was removed after 9.9 (line 6 of \code{structure.params} is read and ignored).
 \item MoTe$_2$: the explanation of the rank-3 rotational rows is an interpretation, not proven.
 \item Noise test and ridge prior: tested only on one exact model with $10^{-3}$ noise; noisier data or fewer
 snapshots not tested.

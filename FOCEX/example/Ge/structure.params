@@ -3,7 +3,7 @@
 5.7022565          # scaling factor for the lattice parameters (Ang)
 1 1 1 0 0 0 0 0    # 0 to exclude and 1 to include this rank (r=1,...,8) in the fitting
 1 1 0 0            # impose invariances: translational, rotational, Huang, exact enforcement
-0 300              # itemp (0=no Boltzmann weighting of snapshots), tempk (K)
+0 300              # reserved (read and ignored)
 1 .false.          # number of POSCARi/FORCEDISPi file pairs, verbosity
 1                  # number of atom types
 72.64              # mass of each atom type (uma)

@@ -3,7 +3,7 @@
 3.498953654    scaling factor for translation vectors
 1 1 0 0 0 0 0 0  include 1st 2nd 3rd 4th, ... 8th order force constants
 1 1 1 0 flags for including translational and rotational invce constraints.
-0  300  whether or not weight snaps by Boltzmann factor
+0  300  reserved (read and ignored)
 1 .false.  number of OUTCAR files, verbosity
 2       number of different atom types
 95.94  127.6  mass of atoms of different type

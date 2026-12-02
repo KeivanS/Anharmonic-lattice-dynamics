@@ -66,9 +66,9 @@ integer i,j,g,ti,rank,iunit,uio,nkernel,imax,n_hom,nt(maxrank),ntind(maxrank),ta
 integer nnzero,ulasso
 character xt*1,fn*7,now*10,today*8,zone*5,fni*11,bfl,bnp
 logical ex,isperiodic
-real(r15), allocatable :: xout(:),foldedk(:,:),rand(:),rand2(:),phi_naq0(:,:,:,:),phi_na(:,:,:,:,:)
+real(r15), allocatable :: foldedk(:,:),rand(:),rand2(:),phi_naq0(:,:,:,:),phi_na(:,:,:,:,:)
 complex(r15), allocatable :: auxr(:),auxg(:),aravg(:),axavg(:),ax1(:),ax2(:),dynmat(:,:),ddyn(:,:,:)
-real(r15), allocatable :: mat(:,:),qmat(:),vsdum(:,:)
+real(r15), allocatable :: vsdum(:,:)
 integer, allocatable :: frc_constr(:),mp(:) 
 ! sd(8): write_independent_fcs fills sd(1:8) (was sd(4), 2026-11-06)
 real(r15) error,ermax,sd(8),sig, volmax,sf,dsf(3) ,q2(3),qr(3),largestcutoff,matr(3,3)
@@ -384,13 +384,13 @@ real(r15) presid, dev0pos, dpos
 
    uio = 349
    ulasso = 350
-   if(enforce_inv.ge.1 .or. itemp.eq.1) then ! elimination will be used on ahom
+   if(enforce_inv.ge.1) then ! elimination will be used on ahom
 
       open(uio,file='elimination.dat',status='unknown')
 ! separate homogeneous part of amat from inhomogeneous part by finding the first non-zero elt of bmat
 !      call find_first_nonzero(dim_al,bmat,n_hom)
       n_hom=inv_constraints
-      write(ulog,*)'MAIN: Using kernel projection: enforce_inv and itemp are=',enforce_inv,itemp
+      write(ulog,*)'MAIN: Using kernel projection: enforce_inv=',enforce_inv
       write(ulog,*)'MAIN: position of the first non-zero elt of bmat=',n_hom
       write(   *,*)'MAIN: position of the first non-zero elt of bmat=',n_hom
       allocate(kernelbasis(dim_ac,dim_ac))
@@ -433,39 +433,12 @@ real(r15) presid, dev0pos, dpos
 
    endif
 
-   allocate(xout(dim_ac))  ! dummy for xout
-   if (itemp.eq.1) then
-
-      write(*,*) ' Temperature of ',tempk,' will be implemented with weighting by Boltzmann factor'
-      if(allocated(qmat)) deallocate(qmat)
-      if(allocated( mat)) deallocate( mat)
-      allocate(mat(dim_ac,dim_ac),qmat(dim_ac))
-      write(*,*) "Energy values from the OUTCAR1 are: ",energies
-      write(*,*) "Dimension of energies are: ",shape(energies)
-      write(*,*) "The value of nlines are: ",nlines
-      write(*,*) "The value of nconfigs is: ",nconfigs
-!     call implement_temperature(dim_al-n_hom,dim_ac,amat(n_hom+1:dim_al,1:dim_ac), &
-      call implement_temperature(force_constraints,dim_ac,aforce, &
-&            bforce,nconfigs,energies,nlines,tempk,mat,qmat)
-      call solve_svd(dim_ac,dim_ac,mat,qmat,svdcut,xout,sigma,uio)
-! sigma of solve_svd on the weighted normal matrix, before the projection, is not a standard error
-! of the projected FCs: none is reported (sd(rank) = 0)
-      sigma=0
-      call write_out(ulog,'TEMP: SVD solution before kernel projection',xout)
-! x = xpart + K K^T (xout - xpart): the invariance rows with a right-hand side hold (2026-11-06 audit: xpart was
-! not added, so C x = 0 instead of C x = d with stress.params, include_fc=2 or Coulomb right-hand sides)
-      call project_on(dim_ac,nkernel,xout-xpart,kernelbasis(1:dim_ac,1:nkernel),fcs)
-      fcs = fcs + xpart
-      deallocate(kernelbasis,mat,qmat)
-
-   else
-
       if(enforce_inv.ge.1) then
 ! Fit the force-displacement equations alone, then project on the kernel of
 ! a_hom so that the invariances hold exactly. enforce_inv=1 fits by SVD,
 ! enforce_inv=2 by LASSO, which additionally selects which force constants the
 ! data actually supports.
-         write(ulog,*)'MAIN: fitting the force matrix only; enforce_inv,itemp=',enforce_inv,itemp
+         write(ulog,*)'MAIN: fitting the force matrix only; enforce_inv=',enforce_inv
          write(ulog,*)'MAIN: size of the homogeneous part is ',n_hom
 
        if(enforce_inv.ge.2) then
@@ -518,7 +491,7 @@ real(r15) presid, dev0pos, dpos
 ! ~35% for the constrained fit now performed above.
 ! It also silently destroyed aforce, since svd_set returns U in its matrix
 ! argument (svd_ridge.f90 line 31).
-! project_on, svd_set and get_kernel themselves are unchanged and still used.
+! svd_set is still used; project_on and get_kernel are kept but have no caller now.
 !
 !        call svd_set(force_constraints,dim_ac,aforce,  &
 !&            bforce,xout,sigma,svdcut,error,ermax,sig,'svd-elim.dat')
@@ -566,7 +539,7 @@ real(r15) presid, dev0pos, dpos
       &          count(abs(fcs).gt.margin)
          endif
 
-         deallocate(kernelbasis,aforce,bforce,xout,xpart)
+         deallocate(kernelbasis,aforce,bforce,xpart)
 
       else
 
@@ -593,7 +566,6 @@ real(r15) presid, dev0pos, dpos
 
       endif
 
-   endif
    endif   ! fit (not done when every rank is read)
    close(uio)
    close(umatrx)

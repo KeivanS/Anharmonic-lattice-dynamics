@@ -3,7 +3,7 @@
 5.7022565
 1 1 1 0 0 0 0 0  include FC1234
 1 1 0 0 invariances to impose
-0 300  whether to weight snapshots by Boltzmann factor, tempk
+0 300  reserved (read and ignored)
 1 .false.  number  of OUTCAR files, verbosity
 1  natom_type
 72.64 #15.9994 24.3050  #   masses 28.0855

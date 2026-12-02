@@ -1601,7 +1601,7 @@ class Agent:
              '1.0 0   # scale; 0 = atomic coordinates in units of the conventional vectors',
              ' '.join(str(x) for x in fx['ranks']) + '   # ranks 1..8 included',
              line5 + '   # translational, rotational, Huang invariances; enforce_inv (1 = exact, 3 = LASSO + refit)',
-             '0 300   # itemp, tempk',
+             '0 300   # reserved (read and ignored)',
              f"{self.state.get('npairs', 1)} .false.   # number of POSCARi/FORCEDISPi pairs, verbosity",
              f"{len(p['species'])}   # number of atom types",
              ' '.join('%.4f' % m for m in masses) + '   # masses (amu)',
