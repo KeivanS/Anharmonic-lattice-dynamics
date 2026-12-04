@@ -1,0 +1,14 @@
+{
+    "aladyngui": 0.012,
+    "faq": 0.013,
+    "focexagent_guide": 0.008,
+    "index": 0.002,
+    "install": 0.021,
+    "intro": 0.004,
+    "runfocex": 0.269,
+    "runfocexagent": 0.084,
+    "runscop8": 0.051,
+    "runscsnaps": 0.019,
+    "runthermacond": 0.025,
+    "theory": 0.046
+}
