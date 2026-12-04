@@ -128,7 +128,7 @@
   write(ulog,8)'Hill  Bulk modulus(GPa) from        average=',hbulkmod
   if(.not.zon) write(uio,8)'Hill  Bulk modulus(GPa) from        average=',hbulkmod
 
-! B0' = dB/dP at T=0 from FC2 and FC3 (FOCEX/notes/generalized_huang.tex, Eq. Bp)
+! B0' = dB/dP at T=0 from FC2 and FC3 (method in pressure_derivative_b)
   if(include_fc(3).ne.0) call pressure_derivative_b(um)
 
   vshearmod =(elastic(1,1)+elastic(2,2)+elastic(3,3)  &
@@ -1915,7 +1915,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  end subroutine read_stress_params
 !============================================================
  subroutine check_huang_stress(uio,s)
-!! Huang conditions, generalized to a stressed reference (FOCEX/notes/generalized_huang.tex; the same
+!! Huang conditions, generalized to a stressed reference (the same
 !! relation as the Huang rows of set_huang_inv_constraints): [ab,gl]-[gl,ab] = d_ab s_gl - d_gl s_ab,
 !! [ab,gl] = -1/(2V) sum phi_ab x_g x_l = atld_raw(a,g,b,l) (GPa); s the reference stress (GPa).
 !! born_flag 2: the fitted FC2 is the total minus the Coulomb dipole FCs, whose brackets
@@ -3574,7 +3574,7 @@ end subroutine band_sort_bs
  end subroutine elastic_born_huang
 !============================================================
  subroutine pressure_derivative_b(uio)
-!! B and B' = dB/dP of the reference at T=0 from FC2 and FC3 (FOCEX/notes/generalized_huang.tex Part II;
+!! B and B' = dB/dP of the reference at T=0 from FC2 and FC3 (derivation in the developers' notes;
 !! method checked on the exact model, REFERENCE/exact_model/bprime/w3_check.py and mkrelaxed.py):
 !!   eta1 = -Ht^-1 v, u1 = xi.eta1: strain and internal relaxation per unit pressure (path p1)
 !!   the crystal deformed by +-lam p1 has FC2 Phi +- lam dPhi, dPhi_{tau j} = sum_k Psi_{tau j k}(S_k-S_tau),

@@ -162,8 +162,7 @@ solution (many force constants exactly zero) and, on the force constants it kept
 ordinary least-squares fit with all the others held at zero and the invariances still exact. It
 then chooses :math:`\lambda` (by cross-validation, or by the noise test of ``default.params`` line
 6) and returns the LASSO solution (``2``) or the refit (``3``) at that :math:`\lambda`. The LASSO
-values are shrunk towards zero; the refit removes that shrinkage. Flowcharts of both are in the
-technical notes ``FOCEX/notes/focex_9x_algorithms.pdf``.
+values are shrunk towards zero; the refit removes that shrinkage.
 
 **Should the fit error go down when I add an invariance?**
 

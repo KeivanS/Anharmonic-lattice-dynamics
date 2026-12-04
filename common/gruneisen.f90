@@ -8,8 +8,8 @@
 !! (FOCEX x_j - x_t, THERMACOND the lattice vector R_j). Each code passes its cubic terms once
 !! (w_terms_set) and supplies its dynamical matrix (dynmat_routine, non-analytic term included).
 !! At Gamma the 3 rigid translations (omega^2 = 0 exactly, set by freq_vel) are 0/0: their gamma is the
-!! long-wave limit along the direction of approach (gruneisen_longwave; derivation and the exact-model
-!! test in FOCEX/notes/gruneisen_q0.tex, FOCEX/REFERENCE/exact_model/gruneisen_q0.py).
+!! long-wave limit along the direction of approach (gruneisen_longwave; second-order perturbation theory in q,
+!! tested on the exact model: FOCEX/REFERENCE/exact_model/gruneisen_q0.py).
  use constants, only : r15, ci
  implicit none
  private

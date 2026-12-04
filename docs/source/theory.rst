@@ -524,7 +524,9 @@ zero stress and under hydrostatic stress. The relaxed shape of the cell is :math
 :math:`T=0`: the bulk modulus :math:`B = V/(v^{\mathsf T} \tilde H^{-1} v)`, :math:`\tilde H = V C + P V_2`,
 is evaluated for the crystal compressed by :math:`\pm\lambda` along the relaxed path of unit pressure
 (its FC2 changed by the FC3 times that displacement), and :math:`B_0' = [B(+\lambda) - B(-\lambda)]/2\lambda`.
-FC4 does not enter :math:`B_0'`. Derivation: ``FOCEX/notes/generalized_huang.pdf``, Part II.
+FC4 does not enter :math:`B_0'`: to first order in :math:`\lambda` the FC2 of the compressed crystal changes
+only through FC3. The finite difference was checked against full relaxations under pressure of an exact model
+(``FOCEX/REFERENCE/exact_model/bprime``), to :math:`10^{-6}` in :math:`B_0'`.
 
 The log and ``mech.dat`` report the following checks of the force constants used. Each prints the
 size of the violation, and a warning if it exceeds the tolerance:
@@ -662,8 +664,11 @@ rigid translations :math:`T` and :math:`G` the pseudo-inverse of :math:`D_0` on 
 
 where :math:`a_s` are the eigenvalues of :math:`A` (:math:`\omega_s^2 = q^2 a_s`) and :math:`b_s` the
 corresponding values of :math:`B`. The codes use this along the band-path direction at :math:`\Gamma` (on a
-mesh, along a fixed direction), and for the acoustic modes at :math:`0 < |k|\,V^{1/3} < 0.05` along :math:`k`. The derivation and its test on an exact model are in
-``FOCEX/notes/generalized_huang.pdf``, Part III.
+mesh, along a fixed direction), and for the acoustic modes at :math:`0 < |k|\,V^{1/3} < 0.05` along :math:`k`. These follow from
+second-order perturbation theory in :math:`q`: the optical modes, coupled to the acoustic ones by :math:`D_1`
+(and :math:`W_1`), are eliminated through :math:`G`, which leaves the :math:`3\times 3` problems :math:`A` and
+:math:`B` on the rigid translations. The limit was checked against finite-:math:`q` values on an exact model
+(``FOCEX/REFERENCE/exact_model/gruneisen_q0.py``).
 
 The temperature-dependent Gruneisen parameter is defined as the thermal average of the above modes weighted by their heat capacity:
 

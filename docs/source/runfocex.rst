@@ -1480,7 +1480,6 @@ After 9.9 (not tagged)
     (``itemp = 1``) now keeps the invariance relations with a right-hand side; ``enforce_inv = 1`` without any
     invariance rows no longer returns zero force constants; a warning when invariance relations contradict
     each other; symmetry checks are relative (no more stops on round-off). A FAQ collects the advice.
-    Technical details: ``FOCEX/notes/focex_9x_algorithms.tex``.
 
 9.8 (2026-11-05)
     Relaxation with ``born_flag = 2`` and :math:`Z^* = z\,\mathbb{1}`: full Ewald energy of the charges at

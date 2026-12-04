@@ -72,7 +72,7 @@ extra supercells).
 - FOCEX 9.9 (2026-11-06): SVD cut in a gap (gap_cut) and automatic refit with the measured noise (svd_set,
   only for the force fits: params svd_noise_check; kept only if it passes the noise test), LASSO errors,
   noise test for lambda (line 6), SVD filter in LASSO, L2 prior (line 7), FC3/FC4 invariants in trace_fc.dat,
-  sd(8). Technical paper: FOCEX/notes/focex_9x_algorithms.tex.
+  sd(8). Technical paper: ~/MYNOTES/FOCEX/focex_9x_algorithms.tex.
 
 - Rule (user): OpenMP loops must give the same numbers as the serial code. Every parallel loop is over
   independent outputs (each element computed by one iteration, sums kept in their old order), checked
@@ -133,7 +133,7 @@ absolute), common/linalgb.f90 symmetrize2 warning (was 1e-4 absolute); make_herm
 
 ## Writing documentation and the technical notes (rule, 2026-11-07, user)
 
-Everything written in the paper (FOCEX/notes/*.tex), the manual and the FAQ about what the code does must be read
+Everything written in the paper (~/MYNOTES/FOCEX/*.tex), the manual and the FAQ about what the code does must be read
 from the code as it is at that moment (re-read the routine, cite file:routine), not recalled: the code changes
 many times in a session. Before committing documentation, re-check the parts that describe code changed since
 they were written.
@@ -546,7 +546,7 @@ all FCs = exact to the 7 written digits. Pre-existing failures found (original r
   `lasso_kernel_basis` in constrained_fit.f90): min 1/2N||Ax-b||^2 + lam sum w_j|x_j| (w = column
   rms), invariances exact, interior point; support |w x| > 1e-8 max; lam by 5-fold CV. **3** = 2 +
   least-squares refit on the support under the invariances. Old LASSO on the kernel coefficients:
-  FOCEX_LASSO=old. History: memory lasso-work-log, FOCEX/notes/constrained_lasso.tex. The MoTe2/GeSe
+  FOCEX_LASSO=old. History: memory lasso-work-log, ~/MYNOTES/FOCEX/constrained_lasso.tex. The MoTe2/GeSe
   numbers once given here (88 kept, 789 of 795) were the old LASSO.
 
 Recommendation in the manual (runfocex.rst "Which value to use", 2026-11-06, user asked): use 1. With 0 the
@@ -676,7 +676,7 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   along the direction gamma_limit uses (path segment; mesh: uinc): A = T+D2T - T+D1 G D1T, B = T+W2T -
   T+W1GD1T - T+D1GW1T + T+D1GW0GD1T. D0..D2 from the code's own D at +-h,+-2h,+-3h (h=1e-3|G|; even/odd
   parts fitted exactly), W0..W2 exact. Log: GRUNEISEN_LONGWAVE (checks |D0T|,|W0T|,|T+D1T|,|T+W1T|).
-  Derivation + tests: FOCEX/notes/generalized_huang.tex Part III. Also (user, 2026-11-01) the 3 acoustic
+  Derivation + tests: ~/MYNOTES/FOCEX/generalized_huang.tex Part III. Also (user, 2026-11-01) the 3 acoustic
   modes at 0 < |k| V^(1/3) < 0.05 (qrad; V^(1/3) = 2pi/gsize) take the limit along k/|k| (modes = largest
   translation_weight). Checked: THERMACOND, HfO2 path 400 pts/segment: inside = exact gamma(k) to <= 4e-4
   (print), just outside off by 5-6e-3 (the shift effect below). qdir normalized inside (IBZ Gamma came in

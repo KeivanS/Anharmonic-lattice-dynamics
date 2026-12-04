@@ -1,4 +1,4 @@
-"""bptest.py RUN: test the B0' formula of FOCEX/notes/generalized_huang.tex (Eq. Bp) on the exact model
+"""bptest.py RUN: test the B0' formula of pressure_derivative_b (FOCEX/dynamical.f90) on the exact model
 (pair + 3-body, 4-body coefficient C = 0), at the model's zero-pressure equilibrium.
 
 Truth:   relax cell (6 symmetric strains) and atoms at pressures p, V(p) -> B = -V dp/dV, B' = dB/dp.
