@@ -15,7 +15,7 @@ def freqs(k):
         e = R / np.linalg.norm(R)
         D += d2v * (1 - np.cos(k @ R)) * np.outer(e, e)
     w2 = np.linalg.eigvalsh(D / m)
-    return np.sort(np.sign(w2) * np.sqrt(np.abs(w2)) * 521.1098918)   # 1/cm, as FOCEX's cnst
+    return np.sort(np.sign(w2) * np.sqrt(np.abs(w2)) * 521.4709264)   # 1/cm, as FOCEX's cnst
 rows = {}
 for l in open(sys.argv[1]):
     if l.lstrip().startswith('#') or not l.strip(): continue

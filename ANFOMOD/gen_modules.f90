@@ -19,7 +19,8 @@ integer, parameter :: r15 = selected_real_kind(15) ! should work on any compiler
  real(r15) :: eps0 = 8.854187817d-12
  real(r15) :: me = 9.1093826d-31
  real(r15) :: uma = 1.66053878d-27 ! kg
- real(r15) :: cnst= 521.1098918 ! sqrt(ee*1d20/uma)/pi/200/c_light ! converts sqrt(eV/A/A/uma) to cm^-1
+ ! cnst = sqrt(ee*1d20/uma)/pi/200/c_light: sqrt(eV/A/A/uma) -> cm^-1 (was 521.1098918, 0.069 % low, until 2026-12-03)
+ real(r15) :: cnst= 521.4709264d0
  real(r15) :: ryd= 27.2116  !me*ee**3/hbar**2/16/pi/pi/eps0/eps0 (in eV)
  real(r15) :: ab = 0.529177  ! hbar*hbar/me/ee/ee*4*pi*eps0
  real(r15) :: kbe=8.617343e-05  ! = value of 1 Kelvin in eV

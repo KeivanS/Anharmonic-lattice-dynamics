@@ -101,7 +101,7 @@ except Exception as e:                                        # pragma: no cover
 ACCURACY = {'accurate': dict(ENCUT=600, EDIFF='1E-7', EDIFFG=-0.003, PREC='Accurate'),   # EDIFFG -0.001 until 2026-11-09 (user)
             'normal':   dict(ENCUT=450, EDIFF='1E-6', EDIFFG=-0.003, PREC='Normal')}
 SUPERCELL = {'small': (10.0, 100), 'large': (14.0, 300)}     # min face distance (A), max atoms
-OMEGA2_CM = 521.11 ** 2          # bands.dat: omega^2 in eV/(A^2 amu) -> (1/cm)^2
+OMEGA2_CM = 521.4709264 ** 2          # bands.dat: omega^2 in eV/(A^2 amu) -> (1/cm)^2
 METALS = set('''Li Be Na Mg Al K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Rb Sr Y Zr Nb Mo Tc Ru Rh
  Pd Ag Cd In Sn Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg
  Tl Pb Bi Po Fr Ra Ac Th Pa U Np Pu Am Cm'''.split())

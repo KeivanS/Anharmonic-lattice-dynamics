@@ -40,7 +40,7 @@ set yrange [0:MAX_GROUP_VELOCITY]
 # bands.dat: 5 columns (index, dk, k), then the nb omega^2, then the nb |v|; nb is read from the file
 nb = int(system("awk '!/^ *#/ && NF>5 {print (NF-5)/2; exit}' bands.dat"))
 plot 'ibz_bands.dat' u ($7):($11/1) w p pt 7 ps 0.5 title  'IBZ' ,\
-     for [b=1:nb] 'bands.dat' u (sgn(column(5+b))*sqrt(abs(column(5+b)))*521.11):(column(5+nb+b)) w p pt 7 ps 0.2 lc 2 title (b==1 ? 'BS' : '')
+     for [b=1:nb] 'bands.dat' u (sgn(column(5+b))*sqrt(abs(column(5+b)))*521.4709):(column(5+nb+b)) w p pt 7 ps 0.2 lc 2 title (b==1 ? 'BS' : '')
 
 
 # pt=1(plus),2(cross),3(cross-plus),4(empty square),5 (diamond),6(triangle),7(circle),10(square)

@@ -2359,6 +2359,9 @@ subroutine update_mpi(ndn,ibz_subset)!!Saf!!
 ! This subroutine uses symmetry operations to calculate F in FBZ through F in IBZ.
 ! Summation over k1 and k2 in IBZ, but in the case of k2, F(k2 in FBZ) = S*F(k in IBZ)
 ! Finally, F2 are calculated in IBZ
+! 2026-12-03: A also has the elastic in-scattering sum_{q2,l2} Pel(1;q2,l2) n1(n1+1)/(100c) F(q2,l2) (isotopes,
+! point defects, FC2 disorder) when Pel is allocated; their rate is in Q (add_iso_q).
+! In: ndn number of modes; ibz_subset(2) global IBZ range of this call. Out: F2mpi (module exactBTE2).
 
 
 use constants
@@ -2399,6 +2402,7 @@ logical ins
 integer ms1, ms2
 
 integer ibz_subset(2), k_shift, ksubsize3, ibz
+real(8) fel   ! elastic: n(n+1)/(100 c) of the first phonon (Pel in 1/s -> Q units)
 
 
 real cputim1,cputim2
@@ -2429,7 +2433,7 @@ loop1 : do ibz=1,ksubsize3 !ibz_subset(1),ibz_subset(2)
 ! thread in the same order as before, so the result is identical.
 !$omp parallel do collapse(2) schedule(dynamic) private(l1,xyz,n2,q2,n2i0,nk2,i2,j2,k2,inside,narms, &
 !$omp&   kvecstar,kvecop,s,q3_proc1,q3_proc2,ns,i3,j3,k3,nk3_proc1,nk3_proc2,nk3_proc1_i,nk3_proc2_i, &
-!$omp&   ns_star_i,q3_proc1_i,q3_proc2_i,sq2,sp1f,sp2f,l2,l3,Fsq2,Fsp1,Fsp2)
+!$omp&   ns_star_i,q3_proc1_i,q3_proc2_i,sq2,sp1f,sp2f,l2,l3,Fsq2,Fsp1,Fsp2,fel)
        do l1=1,ndn
     loopxyz : do xyz=1,3
 
@@ -2482,6 +2486,12 @@ loop1 : do ibz=1,ksubsize3 !ibz_subset(1),ibz_subset(2)
 !changetoIBZ       Avalue(mapinv(n1),l1,xyz)=Avalue(mapinv(n1),l1,xyz)+P1(mapinv(n1),ns,l1,l2,l3)*(Fsp1(xyz)-Fsq2(xyz))+0.5*P2(mapinv(n1),ns,l1,l2,l3)*(Fsq2(xyz)+Fsp2(xyz))
                    Avalue(ibz,l1,xyz)=Avalue(ibz,l1,xyz)+P1(ibz,ns,l1,l2,l3)*(Fsp1(xyz)-Fsq2(xyz))+0.5*P2(ibz,ns,l1,l2,l3)*(Fsq2(xyz)+Fsp2(xyz))
                   enddo
+! elastic (isotopes, point defects, FC2 disorder; 2026-12-03): + sum_{q2,l2} W(1;q2 l2) F(q2,l2), in Q units
+                  if (allocated(Pel)) then
+                     call syop_f(sq2,FFF(n2,l2,:),Fsq2)
+                     fel=dist(mapinv(n1),l1)*(dist(mapinv(n1),l1)+1)/(c_light*100)
+                     Avalue(ibz,l1,xyz)=Avalue(ibz,l1,xyz)+Pel(n1-pel_off,ns,l1,l2)*fel*Fsq2(xyz)
+                  endif
                  enddo
            enddo !loop s(narms)
         enddo loop2
@@ -3115,7 +3125,8 @@ subroutine CollisionMatrix_mpi(ksbst,ndn)
 !! Rows (IBZ points ksbst(1)..ksbst(2), all modes and Cartesian components) of the linear operator M of
 !! the IBZ-reduced linearized BTE, M F = RHS (cal_RHS_IBZ), with
 !!   (M F)(1) = sum_{q2 in FBZ, l2, l3} [ P1(1;q2,l2,l3) (F(q1+q2,l3) - F(q2,l2)) + 1/2 P2(1;q2,l2,l3) (F(q2,l2) + F(q1-q2,l3)) ]
-!!              - Q(1) F(1),
+!!              + sum_{q2 in FBZ, l2} Pel(1;q2,l2) n1(n1+1)/(100c) F(q2,l2)     (elastic: isotopes, point defects,
+!!              - Q(1) F(1),                                                        FC2 disorder; 2026-12-03)
 !! F at a star member = op_matrix(:,:,op) F at its IBZ point.  This is exactly the operator of update_mpi
 !! (job 3: F <- F_RTA + (M F + Q F)/Q), same loops, same index conventions
 !!   P1(ibz, q2, l1, l2 @ q2, l3 @ q1+q2),  P2(ibz, q2, l1, l2 @ q2, l3 @ q1-q2),
@@ -3141,7 +3152,7 @@ implicit none
 integer, intent(in) :: ksbst(2), ndn
 integer n1,n1g,l1,xyz,row,n2,s,narms,kvecstar_op(48),ns,nk3_proc1,nk3_proc2,nk3_proc1_i,nk3_proc2_i
 integer sq2,sp1f,sp2f,l2,l3,i3,j3,k3,inside,c2,c31,c32,j,ksubsize3,k_shift
-real(8) q1(3),q2(3),q3_proc1(3),q3_proc2(3),q3_proc1_i(3),q3_proc2_i(3),kvecstar(3,48),a2,a31,a32
+real(8) q1(3),q2(3),q3_proc1(3),q3_proc2(3),q3_proc1_i(3),q3_proc2_i(3),kvecstar(3,48),a2,a31,a32,ael
 
 Collision_Matrixmpi=0
 ksubsize3=ksbst(2)-ksbst(1)+1
@@ -3152,7 +3163,7 @@ do n1=1,ksubsize3
 ! (l1,xyz) on threads: each pair owns its row, summed in the order of update_mpi
 !$omp parallel do collapse(2) schedule(dynamic) private(l1,xyz,row,n2,q2,narms,kvecstar,kvecstar_op,s, &
 !$omp&   q3_proc1,q3_proc2,ns,nk3_proc1,nk3_proc2,nk3_proc1_i,nk3_proc2_i,q3_proc1_i,q3_proc2_i,sq2,sp1f,sp2f, &
-!$omp&   l2,l3,a2,a31,a32,c2,c31,c32,j,i3,j3,k3,inside)
+!$omp&   l2,l3,a2,a31,a32,ael,c2,c31,c32,j,i3,j3,k3,inside)
    do l1=1,ndn
    do xyz=1,3
       row=3*((n1-1)*ndn+l1-1)+xyz
@@ -3186,6 +3197,14 @@ do n1=1,ksubsize3
                   Collision_Matrixmpi(row,c32+j)=Collision_Matrixmpi(row,c32+j)+a32*op_matrix(xyz,j,sp2f)
                enddo
             enddo
+! elastic (2026-12-03): + W(1;q2 l2) F(q2,l2) in Q units (diagonal -Q includes the elastic rate)
+               if (allocated(Pel)) then
+                  ael=Pel(n1g-pel_off,ns,l1,l2)*dist(mapinv(n1g),l1)*(dist(mapinv(n1g),l1)+1)/(c_light*100)
+                  c2 =3*((n2-1)*ndn+l2-1)
+                  do j=1,3
+                     Collision_Matrixmpi(row,c2+j)=Collision_Matrixmpi(row,c2+j)+ael*op_matrix(xyz,j,sq2)
+                  enddo
+               endif
             enddo
          enddo
       enddo

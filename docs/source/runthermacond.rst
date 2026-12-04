@@ -88,7 +88,7 @@ Input files
        2             # 8  job (below)
        0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES
        0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory
-       0             # 11 isotope scattering: 0 no, 1 natural abundances
+       0 0 0         # 11 elastic scattering: isotopes (natural abundances), FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
        100000        # 13 sample length (microns)
 
@@ -171,8 +171,111 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 
 The FOCEX agent makes them after its THERMACOND task (gnuplot when installed, otherwise matplotlib).
 
-    Isotope scattering uses the natural isotopic abundances of the elements named in
-    ``structure.params`` (built-in table).
+    Line 11: isotope scattering uses the natural isotopic abundances of the elements named in
+    ``structure.params`` (built-in table); FC2 disorder reads ``fc2_disorder.dat`` (FOCEX), point defects
+    ``point_defects.dat``. Values 2 and 3 may be omitted. See :ref:`tc-disorder`.
+
+.. _tc-disorder:
+
+Isotope, point-defect or force-constant disorder
+------------------------------------------------
+
+Static disorder scatters phonons elastically. THERMACOND treats three kinds, each switched on by one value of
+``latdyn.params`` line 11 and each with its own scattering rate, all from the same first-order (Born,
+Fermi-golden-rule) formula:
+
+.. code-block:: text
+
+   1 1 0        # 11 isotopes (natural abundances), FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
+
+Values 2 and 3 may be omitted (a one-value line 11, as before, means isotopes only). They are used by jobs 2 and 3.
+
+The perturbation is written as a set of independent **disorder patterns**. Pattern p changes the force
+constants and/or the masses of a group of atoms by xi_p V_p, where xi_p is a random number with zero mean and
+variance w_p (the weight), independent between patterns and repeated independently in every unit cell.
+Everything inside one pattern changes together (coherently); different patterns are uncorrelated. With
+W_(tau,R)(q,l) = e_tau(q,l) exp(i q.R) / sqrt(m_tau), the rate of phonon (q,l) is
+
+.. code-block:: text
+
+   1/tau(q,l) = pi / (2 w^2)  (1/N) sum_{q',l'} delta(w - w')  sum_p  w_p |A_p(q'l', ql)|^2
+   A_p(q'l', ql) = sum_{s,s'} W_s(q'l')^*  [ dPhi_p - w^2 dM_p ]_{ss'}  W_s'(ql)
+
+with dPhi_p the force-constant change of the pattern (eV/A^2) and dM_p its mass change (a mass change acts at
+the phonon frequency as -w^2 dm). The delta function is integrated with the tetrahedra of the three-phonon
+rates.
+
+The three sources:
+
+* **isotopes** (value 1): one pattern per atom, a mass change with dm/m = 1 and weight
+  g = sum_i f_i (1 - m_i/m)^2 over the natural isotopic abundances of the element (built-in table). This is
+  Tamura's formula; rates in ``iso_rates.dat``.
+* **FC2 disorder** (value 2): ``fc2_disorder.dat``, written by FOCEX at every fit of FC2 (see
+  :ref:`focex-fc2-disorder`). Rates in ``fcd_rates.dat``.
+* **point defects** (value 3): ``point_defects.dat``, written by the user. Rates in ``pdef_rates.dat``.
+
+Beyond the RTA the elastic terms enter the collision matrix fully: the rate on the diagonal (Q) and the
+scattering into the other modes, sum_{q',l'} W(ql -> q'l') F(q'l'), off the diagonal, in the iteration
+(job 3), its GMRES form and the direct solution (job 2), so the three solvers give the same result.
+
+Format of a disorder-pattern file
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Lines starting with ``#`` and empty lines are skipped. Then:
+
+.. code-block:: text
+
+   2                          format (2 = disorder patterns)
+   NPAT                       number of patterns
+   then for each pattern:
+   p  w_p  nterms  label      index, weight <xi_p^2>, number of term lines, free text
+   nterms lines, each one of
+   F  tau1 alpha  tau2 beta  n1 n2 n3  dPhi    FC2 change (eV/A^2) between atom tau1, direction alpha (1-3) of
+                                               cell 0 and atom tau2, direction beta of cell n1 n2 n3
+                                               (in primitive vectors, as in fc2.dat)
+   M  tau  dm/m                                mass change of atom tau of cell 0 (relative)
+
+THERMACOND completes every F element as a symmetric force-constant change that leaves a rigid translation
+unscattered: it adds the transpose (between tau2,beta and tau1,alpha) and the on-site terms of the acoustic
+sum rule (-dPhi on tau1 and on tau2), so give each pair once. An F line with tau2 = tau1 and n = 0 0 0 is an
+explicit on-site element (added as given, no transpose, no sum-rule term). The atoms are numbered as in
+``lat_fc.dat``.
+
+Example: a substitutional defect on atom 1 of a two-atom cell, concentration c = 1 % (weight c(1-c)),
+20 % heavier, its bond to the nearest neighbour (atom 2 in cell 0 0 0, along (1,1,1)/sqrt3) softened by
+1.5 eV/A^2 as a central spring k n n^T (element -k n_a n_b):
+
+.. code-block:: text
+
+   # point defect on atom 1: mass +20 %, one bond softened by 1.5 eV/A^2 (central spring)
+   2
+   1
+   1  0.0099  10   defect on atom 1, c = 0.01
+   M  1  0.20
+   F  1 1  2 1   0 0 0   0.5
+   F  1 1  2 2   0 0 0   0.5
+   F  1 1  2 3   0 0 0   0.5
+   F  1 2  2 1   0 0 0   0.5
+   F  1 2  2 2   0 0 0   0.5
+   F  1 2  2 3   0 0 0   0.5
+   F  1 3  2 1   0 0 0   0.5
+   F  1 3  2 2   0 0 0   0.5
+   F  1 3  2 3   0 0 0   0.5
+
+(softening by k = 1.5 eV/A^2 of the spring k n n^T changes the off-diagonal force constant by +k n_a n_b =
++0.5). A real defect softens all its bonds: list each of them in the same pattern (they change together), and
+give one pattern per symmetry-equivalent defect site. Natural isotopes written this way (one pattern per atom,
+``M tau 1.0`` with weight g) give the same rates as line 11 value 1.
+
+FC2 disorder from FOCEX
+^^^^^^^^^^^^^^^^^^^^^^^
+
+FOCEX writes ``fc2_disorder.dat`` in this format: one pattern per FC2 bond, weight 1, elements
+-sqrt(s2) n_a n_b (an independent central-spring fluctuation of rms sqrt(s2)), with s2 per symmetry class
+of bonds estimated from the residual of the force fit. The header comments give the estimates and how much of
+the residual they account for. Everything in the residual that grows like u^2 is taken as disorder, so in
+general the resulting scattering is an upper bound; it is the physical value when the disorder is real, for
+example the spin-dependent force constants of a paramagnet sampled by disordered-local-moment snapshots.
 
 How it is computed
 ------------------
@@ -239,6 +342,9 @@ file                           contents
 ``kappa_direct.dat``           job 2: conductivity per band from the direct solution
 ``tau_RTAandeff.dat``          job 2: RTA and effective lifetimes
 ``kappa_iter.dat``             job 3: conductivity per band at each iteration (or GMRES product)
+``iso_rates.dat``              jobs 2, 3 with isotopes: IBZ point, mode, frequency, 1/tau_iso (1/s)
+``fcd_rates.dat``              jobs 2, 3 with FC2 disorder: the same for ``fc2_disorder.dat``
+``pdef_rates.dat``             jobs 2, 3 with point defects: the same for ``point_defects.dat``
 ``lw-selfenergy.dat``          job 1: linewidths along the path, one line per mode and k
 ``lw-selfenergy2.dat``         job 1: the same, one line per k
 ``V3DELTA/``                   V3*delta, one file per irreducible k-point (line 10 = 0)
@@ -362,7 +468,6 @@ Status
 
 As of November 2026:
 
-* isotope scattering (line 11 = 1) is not yet available with jobs 2 and 3;
 * the optical properties at the zone centre (self-energy at q = 0, dielectric function)
   of the previous job control are not yet part of job 0;
 * the per-band files (``kappa_RTA.dat``, ``kappa_iter.dat``, ``kappa_direct.dat``,

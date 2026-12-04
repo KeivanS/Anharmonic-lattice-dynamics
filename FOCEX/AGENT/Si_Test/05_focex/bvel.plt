@@ -39,12 +39,12 @@ set ylabel "Group Velovity (km/s)"
 # THIS HAS AS MANY LINES AS THERE ARE BANDS; ACCORDINGLY COLUMN NYMBERS MUST BE EDITED
 # First column goes from 6 to 6+3N-1 and second column goes from 6+3N to 6+6N-1 (N=#of atoms)
 plot 'ibz_bands.dat' u ($7):($11/1) w p pt 7 ps 0.5 notitle ,\
-     'bands.dat' u (sqrt($6)*521.11):12 w p pt 7 ps 0.3 notitle ,\
-     'bands.dat' u (sqrt($7)*521.11):13 w p pt 7 ps 0.3 notitle ,\
-     'bands.dat' u (sqrt($8)*521.11):14 w p pt 7 ps 0.3 notitle ,\
-     'bands.dat' u (sqrt($9)*521.11):15 w p pt 7 ps 0.3 notitle ,\
-     'bands.dat' u (sqrt($10)*521.11):16 w p pt 7 ps 0.3 notitle ,\
-     'bands.dat' u (sqrt($11)*521.11):17 w p pt 7 ps 0.3 notitle
+     'bands.dat' u (sqrt($6)*521.4709):12 w p pt 7 ps 0.3 notitle ,\
+     'bands.dat' u (sqrt($7)*521.4709):13 w p pt 7 ps 0.3 notitle ,\
+     'bands.dat' u (sqrt($8)*521.4709):14 w p pt 7 ps 0.3 notitle ,\
+     'bands.dat' u (sqrt($9)*521.4709):15 w p pt 7 ps 0.3 notitle ,\
+     'bands.dat' u (sqrt($10)*521.4709):16 w p pt 7 ps 0.3 notitle ,\
+     'bands.dat' u (sqrt($11)*521.4709):17 w p pt 7 ps 0.3 notitle
 
 
 # pt=1(plus),2(cross),3(cross-plus),4(empty square),5 (diamond),6(triangle),7(circle),10(square)

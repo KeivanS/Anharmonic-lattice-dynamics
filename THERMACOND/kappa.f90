@@ -88,6 +88,10 @@
 ! Symmetry-degenerate modes of Ge come out split by up to 1.5e-5 1/cm (4e-7 relative), while
 ! the closest non-degenerate ones are 1e-2 1/cm apart.
  real(8), parameter :: degtol=1d-3
+! isotope (mass-disorder) scattering rate, Tamura (2026-12-03): 1/tau_iso(ibz,mode) in 1/s, every rank
+ real(8), allocatable :: tauinv_iso(:,:)
+! FC2-disorder rate (2026-12-03, fc2_disorder.dat of FOCEX) and the sum of the elastic rates (isotopes + FC2 disorder)
+ real(8), allocatable :: tauinv_fcd(:,:),tauinv_pd(:,:),tauinv_el(:,:)
 
  call MPI_INIT(ierr)
  call MPI_COMM_SIZE(MPI_COMM_WORLD,nprocs,ierr)
@@ -135,11 +139,8 @@
   call read_fc234
   call timing('After readings')
   ndyn = 3*natoms0
-  if (iso.eq.1 .and. job.ge.2) then
-     if (root) write(*,*)'latdyn.params line 11: isotope scattering is not yet available in this version; set it to 0'
-     call MPI_FINALIZE(ierr)
-     stop
-  endif
+  if ((iso.eq.1 .or. fcdis.eq.1 .or. pdef.eq.1) .and. job.lt.2 .and. root) &
+ &   write(*,*)'latdyn.params line 11: isotope / point-defect / FC2-disorder scattering is used by jobs 2 and 3 only'
   if (root) write(*,'(a,i2,a,i4,a)')' THERMACOND: job ',job,' on ',nprocs,' process(es)'
 
 !---------------------------------------------------------------
@@ -268,9 +269,12 @@
 
 !---------------------------------------------------------------
  subroutine enter_rank_dir()
-!! ranks > 0 run in .mpi_rank_NNN, with links to the input files of the run folder
- character(len=*), parameter :: inputs(7) = [character(len=17) :: 'structure.params', &
-     'latdyn.params','dielectric.params','kpbs.params','lat_fc.dat','fc2.dat','fc3.dat']
+!! Ranks > 0 run in .mpi_rank_NNN, with links to the input files of the run folder (a missing input gives a
+!! dangling link, which inquire reports as absent). No arguments; uses rank, runpath; sets rankdir, changes the
+!! working directory. 2026-12-03: also the disorder-pattern files fc2_disorder.dat, point_defects.dat.
+ character(len=*), parameter :: inputs(9) = [character(len=17) :: 'structure.params', &
+     'latdyn.params','dielectric.params','kpbs.params','lat_fc.dat','fc2.dat','fc3.dat', &
+     'fc2_disorder.dat','point_defects.dat']
  integer n,st
  write(rankdir,'(a,i3.3)') '.mpi_rank_',rank
  st = c_mkdir(trim(rankdir)//c_null_char, int(o'755',c_int))
@@ -804,6 +808,7 @@
     allocate(Qvaluempi(nloc,ndyn),Qvalue_Nmpi(nloc,ndyn),Qvalue_Umpi(nloc,ndyn))
     if (nloc.gt.0) then
        call calculate_tauRTA_mpi2(kglob,ndyn,tempk)
+       if (allocated(tauinv_el)) call add_iso_q(kglob)
        if (job.eq.2) then
           allocate(Collision_Matrixmpi(nloc*ndyn*3,nibz*ndyn*3))
           call CollisionMatrix_mpi(kglob,ndyn)
@@ -823,6 +828,7 @@
        endif
        ksub=[kk,kk]
        call calculate_tauRTA_mpi2(ksub,ndyn,tempk)
+       if (allocated(tauinv_el)) call add_iso_q(ksub)
        Qloc(kl,:)=Qvaluempi(1,:) ; QNloc(kl,:)=Qvalue_Nmpi(1,:) ; QUloc(kl,:)=Qvalue_Umpi(1,:)
        if (job.eq.2) then
           call CollisionMatrix_mpi(ksub,ndyn)
@@ -837,6 +843,374 @@
  real(8), intent(out) :: kt(3,3)
  kt=sum(kappa,dim=1)
  end subroutine total_kappa
+
+!---------------------------------------------------------------
+ subroutine isotope_rates()
+!! 2026-12-03 (user): isotope (mass-disorder) scattering, Tamura, PRB 27, 858 (1983):
+!!   1/tau(q,l) = pi/2 w^2 sum_l' (1/N) sum_q' delta(w - w'(q',l')) sum_k g_k |e_k(q,l)^+ e_k(q',l')|^2
+!! g_k = sum_i f_i (1 - m_i/mbar)^2 over the natural abundances (cal_g, sub.f90). w in 1/cm; the delta function
+!! by the tetrahedra of calc_tet, as in calculate_FGR_mpi2 (weights c/6 per corner); the rate, in 1/cm, is
+!! turned into 1/s with 2 pi c (Tamura's formula is in angular frequency). The rate goes on the diagonal of the
+!! collision matrix (Q, via add_iso_q); the scattering into the other modes (off-diagonal) via Pel.
+!! Degenerate modes at q get their average rate, as the 3-phonon rates.
+!! No arguments. Uses eigenvec, frequency (all mesh points), tet, mapinv, kglob (this rank's IBZ points), atname.
+!! Out (program variables): tauinv_iso(nibz,ndyn) rate (1/s), every rank; adds the corner contributions to
+!!      Pel(ib-pel_off, q2, l1, l2) (allocated by the caller); file iso_rates.dat (root).
+ integer ib,n1,l1,l2,jt,kt,w,a,ng,m,grp(ndyn),ntet,u
+ real(8) om1,r,g_at(natoms0)
+ real(8), allocatable :: loc(:,:),gsw(:,:)
+ do a=1,natoms0
+    call cal_g(atname(atom_type(a)),g_at(a))
+ enddo
+ if (root) then
+    write(ulog,*)'ISOTOPES: Tamura rate, g per atom (natural abundances):'
+    do a=1,natoms0
+       write(ulog,'(a,i4,1x,a2,es14.6)')'   atom ',a,atname(atom_type(a)),g_at(a)
+    enddo
+ endif
+ ntet=nkc*6
+ allocate(loc(max(nloc,1),ndyn),gsw(nkc,ndyn),tauinv_iso(nibz,ndyn))   ! Pel allocated by the caller
+ loc=0
+ do ib=kglob(1),kglob(2)
+    n1=mapinv(ib)
+    do l1=1,ndyn
+       om1=frequency(n1,l1)
+       if (.not.(om1.gt.1d-8)) cycle            ! Gamma translations (and any unstable mode): no rate
+       do w=1,nkc                               ! sum_k g_k |e_k(q1,l1)^+ e_k(q2,l2)|^2 for every q2, l2
+          do l2=1,ndyn
+             r=0
+             do a=1,natoms0
+                r=r+g_at(a)*abs(dot_product(eigenvec(3*a-2:3*a,l1,n1),eigenvec(3*a-2:3*a,l2,w)))**2
+             enddo
+             gsw(w,l2)=r
+          enddo
+       enddo
+       r=0
+       do l2=1,ndyn
+          do jt=1,ntet ; do kt=1,4
+             tet(jt)%p(kt)%w=frequency(tet(jt)%p(kt)%i,l2)
+          enddo ; enddo
+          call weight_tet(nc(1),nc(2),nc(3),om1)
+          do jt=1,ntet ; do kt=1,4
+             r=r+gsw(tet(jt)%p(kt)%i,l2)*tet(jt)%p(kt)%c/6d0
+             Pel(ib-pel_off,tet(jt)%p(kt)%i,l1,l2)=Pel(ib-pel_off,tet(jt)%p(kt)%i,l1,l2) &
+ &              +pi/2*om1**2*gsw(tet(jt)%p(kt)%i,l2)*tet(jt)%p(kt)%c/6d0/nkc*(2*pi*c_light*100)
+          enddo ; enddo
+       enddo
+       loc(ib-kglob(1)+1,l1)=pi/2*om1**2*r/nkc*(2*pi*c_light*100) ! 1/s; sum_tet c/6 = nkc*DOS, so 1/N = 1/nkc
+    enddo
+    call degenerate_sets(n1,grp,ng)
+    do m=1,ng
+       if (count(grp.eq.m).gt.1) loc(ib-kglob(1)+1,:)=merge(sum(loc(ib-kglob(1)+1,:),mask=grp.eq.m)/count(grp.eq.m), &
+ &                                                         loc(ib-kglob(1)+1,:),grp.eq.m)
+    enddo
+ enddo
+ call gather_2d(loc(1:nloc,:),tauinv_iso)
+ deallocate(loc,gsw)
+ if (root) then
+    open(newunit=u,file='iso_rates.dat',status='replace')
+    write(u,'(a)')'# Tamura isotope scattering rate (natural abundances); ibz, mode, omega (1/cm), 1/tau_iso (1/s)'
+    do ib=1,nibz
+       do l1=1,ndyn
+          write(u,'(2i6,f12.4,es14.6)')ib,l1,frequency(mapinv(ib),l1),tauinv_iso(ib,l1)
+       enddo
+    enddo
+    close(u)
+ endif
+ call timing('isotope rates')
+ end subroutine isotope_rates
+
+!---------------------------------------------------------------
+ subroutine disorder_rates(fname,outname,tauinv)
+!! 2026-12-03 (user): elastic phonon scattering by static disorder given as DISORDER PATTERNS (file format 2):
+!! fc2_disorder.dat (FC2 disorder, written by FOCEX) or point_defects.dat (user). Each pattern p is a random
+!! perturbation xi_p V_p, <xi_p> = 0, <xi_p xi_p'> = w_p delta_pp', repeated independently in every cell;
+!! V_p = FC2 changes (lines F tau1 a tau2 b n1 n2 n3 dPhi, eV/A^2, between (cell 0,tau1,a) and (cell n,tau2,b))
+!! and mass changes (lines M tau dm/m). THERMACOND adds to each F element its transpose and the on-site terms of
+!! the acoustic sum rule (-dPhi on both atoms), so translations do not scatter; an F line with tau2 = tau1 and
+!! n = 0 is an explicit on-site element (no transpose, no sum-rule term). First-order Born (Fermi golden rule):
+!!   1/tau(q,l) = pi/(2 w^2) (1/N) sum_{q'l'} delta(w - w') sum_p w_p |A_p(q'l', ql)|^2,
+!!   A_p = sum_{s,s'} W_s(q'l')^* [ C_p - w^2 Cm_p ]_{ss'} W_s'(ql),  W_(tau,n)(ql) = e_tau(ql) exp(i q.R_n)/sqrt(m_tau)
+!! (gauge of set_dynamical_matrix), Cm_p = diag(dm/m m_tau) (a mass change acts on shell as -w^2 dm). Terms of one
+!! pattern add coherently, patterns incoherently. A single M term with w_p = g per atom is Tamura's isotope rate.
+!! Delta functions and units as isotope_rates (tetrahedra, 1/nkc; (eV/A^2/uma)^2 -> (1/cm)^4 by cnst^4; 1/cm -> 1/s
+!! by 2 pi c). Degenerate modes at q get their average rate.
+!! In:  fname  pattern file (fc2_disorder.dat or point_defects.dat); outname  rate file to write.
+!! Out: tauinv(nibz,ndyn)  rate (1/s), every rank; adds the corner contributions (rate of l1 at the IBZ point
+!!      into l2 at q2) to Pel(ib-pel_off, q2, l1, l2) for the off-diagonal elastic terms; file outname (root).
+!! Stops (MPI_ABORT) on a missing file, an unknown format, or atoms/directions outside the structure.
+ use lattice, only : r01,r02,r03
+ character(len=*), intent(in) :: fname,outname
+ real(8), allocatable, intent(out) :: tauinv(:,:)
+ integer u,fmt,npat,p,t,nt,i,j,k,ib,n1,l1,l2,jt,kt,ng,m,grp(ndyn),ntet,ta,tb,al,be,nc3(3),nsg,si,sj,ns,idx
+ integer, allocatable :: pnt(:),pst(:),tf(:,:),sit(:,:),psite(:)       ! per pattern: #terms, first term; term data
+ real(8), allocatable :: pw(:),tv(:),W(:,:,:),loc(:,:),G(:,:),Cp(:,:),Cm(:,:),om2(:)
+ complex(8), allocatable :: Wq(:,:),B1(:,:),V(:,:),A(:,:)
+ character, allocatable :: ttyp(:)
+ integer, allocatable :: sloc(:)
+ real(8) om1,r,rv(3),c2,mm(natoms0)
+ complex(8), allocatable :: Wall(:,:,:)
+ character(len=400) line
+ character ch
+ logical ex
+ inquire(file=fname,exist=ex)
+ if (.not.ex) then
+    if (root) write(*,*)'latdyn.params line 11: disorder scattering requested but '//trim(fname)//' is missing'
+    call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
+ endif
+ do i=1,natoms0 ; mm(i)=atom0(i)%mass ; enddo
+! ---- read: patterns, terms; sites (tau, cell) collected over the whole file
+ open(newunit=u,file=fname,status='old')
+ call fcd_nextl(u,line,fname) ; read(line,*) fmt
+ if (fmt.ne.2) then
+    if (root) write(*,*)trim(fname)//': format ',fmt,' not known (disorder patterns are format 2)'
+    call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
+ endif
+ call fcd_nextl(u,line,fname) ; read(line,*) npat
+ allocate(pnt(npat),pst(npat),pw(npat))
+ nt=0
+ ! first pass: count terms
+ do p=1,npat
+    call fcd_nextl(u,line,fname) ; read(line,*) k,pw(p),pnt(p)
+    do t=1,pnt(p) ; call fcd_nextl(u,line,fname) ; enddo
+    nt=nt+pnt(p)
+ enddo
+ rewind(u)
+ allocate(ttyp(nt),tf(9,nt),tv(nt),sit(4,2*nt+1),psite(2*nt))
+ call fcd_nextl(u,line,fname) ; call fcd_nextl(u,line,fname)
+ t=0 ; nsg=0
+ do p=1,npat
+    call fcd_nextl(u,line,fname) ; pst(p)=t+1
+    do k=1,pnt(p)
+       call fcd_nextl(u,line,fname) ; t=t+1
+       line=adjustl(line) ; ch=line(1:1) ; ttyp(t)=ch ; tf(:,t)=0
+       if (ch.eq.'F' .or. ch.eq.'f') then
+          ttyp(t)='F'
+          read(line(2:),*) ta,al,tb,be,nc3,tv(t)
+          tf(1:8,t)=[ta,al,tb,be,nc3(1),nc3(2),nc3(3),0]
+       elseif (ch.eq.'M' .or. ch.eq.'m') then
+          ttyp(t)='M'
+          read(line(2:),*) ta,tv(t)
+          tb=ta ; nc3=0 ; al=1 ; be=1
+          tf(1:8,t)=[ta,1,ta,1,0,0,0,0]
+       else
+          if (root) write(*,*)trim(fname)//': term lines start with F or M: ',trim(line)
+          call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
+       endif
+       if (ta.lt.1 .or. ta.gt.natoms0 .or. tb.lt.1 .or. tb.gt.natoms0 .or. al.lt.1 .or. al.gt.3 .or. be.lt.1 .or. be.gt.3) then
+          if (root) write(*,*)trim(fname)//': atom or direction outside this structure: ',trim(line)
+          call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
+       endif
+       tf(8,t)=dis_site(sit,nsg,ta,[0,0,0])        ! global site indices of the two atoms
+       tf(9,t)=dis_site(sit,nsg,tb,nc3)
+    enddo
+ enddo
+ close(u)
+ if (root) then
+    write(ulog,*)'DISORDER: '//trim(fname)//': patterns, terms, sites =',npat,nt,nsg
+    write(*,'(a,i7,a,i8,a)')' disorder '//trim(fname)//': ',npat,' patterns, ',nt,' terms'
+ endif
+! ---- W of every site on the whole mesh: Wall(3*(site-1)+a, w, l) (1/sqrt(uma))
+ allocate(Wall(3*nsg,nkc,ndyn))
+ do i=1,nsg
+    rv = sit(2,i)*[r01%x,r01%y,r01%z] + sit(3,i)*[r02%x,r02%y,r02%z] + sit(4,i)*[r03%x,r03%y,r03%z]
+    ta = sit(1,i)
+    do k=1,nkc
+       Wall(3*i-2:3*i,k,:) = eigenvec(3*ta-2:3*ta,:,k)*exp(ci*dot_product(kpc(:,k),rv))/sqrt(mm(ta))
+    enddo
+ enddo
+ c2 = 1d0/cnst**2                                   ! (1/cm)^2 -> eV/A^2/uma
+ ntet=nkc*6
+ allocate(loc(max(nloc,1),ndyn),tauinv(nibz,ndyn),G(nkc*ndyn,ndyn),om2(ndyn),sloc(nsg))
+ loc=0
+ do ib=kglob(1),kglob(2)
+    n1=mapinv(ib)
+    do l1=1,ndyn ; om2(l1)=max(frequency(n1,l1),0d0)**2*c2 ; enddo
+    G=0
+    do p=1,npat
+! local sites of the pattern and its matrices C (FC2 changes) and Cm (mass changes), 3 ns x 3 ns
+       ns=0 ; sloc=0
+       do t=pst(p),pst(p)+pnt(p)-1
+          do j=8,9
+             if (sloc(tf(j,t)).eq.0) then ; ns=ns+1 ; sloc(tf(j,t))=ns ; psite(ns)=tf(j,t) ; endif
+          enddo
+       enddo
+       allocate(Cp(3*ns,3*ns),Cm(3*ns,3*ns),Wq(nkc*ndyn,3*ns),B1(3*ns,ndyn),V(3*ns,ndyn),A(nkc*ndyn,ndyn))
+       Cp=0 ; Cm=0
+       do t=pst(p),pst(p)+pnt(p)-1
+          si=3*(sloc(tf(8,t))-1) ; sj=3*(sloc(tf(9,t))-1) ; al=tf(2,t) ; be=tf(4,t)
+          if (ttyp(t).eq.'M') then
+             do k=1,3 ; Cm(si+k,si+k)=Cm(si+k,si+k)+tv(t)*mm(tf(1,t)) ; enddo
+          elseif (si.eq.sj) then                    ! explicit on-site element
+             Cp(si+al,si+be)=Cp(si+al,si+be)+tv(t)
+          else
+             Cp(si+al,sj+be)=Cp(si+al,sj+be)+tv(t) ; Cp(sj+be,si+al)=Cp(sj+be,si+al)+tv(t)
+             Cp(si+al,si+be)=Cp(si+al,si+be)-tv(t) ; Cp(sj+be,sj+al)=Cp(sj+be,sj+al)-tv(t)
+          endif
+       enddo
+       do i=1,ns
+          idx=psite(i)
+          do l2=1,ndyn
+             Wq(nkc*(l2-1)+1:nkc*l2,3*i-2:3*i)=conjg(transpose(Wall(3*idx-2:3*idx,:,l2)))
+          enddo
+          B1(3*i-2:3*i,:)=Wall(3*idx-2:3*idx,n1,:)
+       enddo
+       V=matmul(Cp,B1)
+       do l1=1,ndyn ; V(:,l1)=V(:,l1)-om2(l1)*matmul(Cm,B1(:,l1)) ; enddo
+       A=matmul(Wq,V)                                ! A(q'l', l1), eV/A^2/uma
+       G=G+pw(p)*abs(A)**2
+       deallocate(Cp,Cm,Wq,B1,V,A)
+    enddo
+    G=G*cnst**4                                      ! (1/cm)^4
+    do l1=1,ndyn
+       om1=frequency(n1,l1)
+       if (.not.(om1.gt.1d-8)) cycle                 ! Gamma translations (and any unstable mode): no rate
+       r=0
+       do l2=1,ndyn
+          do jt=1,ntet ; do kt=1,4
+             tet(jt)%p(kt)%w=frequency(tet(jt)%p(kt)%i,l2)
+          enddo ; enddo
+          call weight_tet(nc(1),nc(2),nc(3),om1)
+          do jt=1,ntet ; do kt=1,4
+             r=r+G(tet(jt)%p(kt)%i+nkc*(l2-1),l1)*tet(jt)%p(kt)%c/6d0
+             Pel(ib-pel_off,tet(jt)%p(kt)%i,l1,l2)=Pel(ib-pel_off,tet(jt)%p(kt)%i,l1,l2) &
+ &              +pi/2/om1**2*G(tet(jt)%p(kt)%i+nkc*(l2-1),l1)*tet(jt)%p(kt)%c/6d0/nkc*(2*pi*c_light*100)
+          enddo ; enddo
+       enddo
+       loc(ib-kglob(1)+1,l1)=pi/2/om1**2*r/nkc*(2*pi*c_light*100)    ! 1/s; sum_tet c/6 = nkc*DOS
+    enddo
+    call degenerate_sets(n1,grp,ng)
+    do m=1,ng
+       if (count(grp.eq.m).gt.1) loc(ib-kglob(1)+1,:)=merge(sum(loc(ib-kglob(1)+1,:),mask=grp.eq.m)/count(grp.eq.m), &
+ &                                                         loc(ib-kglob(1)+1,:),grp.eq.m)
+    enddo
+ enddo
+ call gather_2d(loc(1:nloc,:),tauinv)
+ deallocate(loc,G,om2,sloc,Wall,pnt,pst,pw,ttyp,tf,tv,sit,psite)
+ if (root) then
+    open(newunit=u,file=outname,status='replace')
+    write(u,'(a)')'# elastic scattering rate from the disorder patterns of '//trim(fname)// &
+ &               ' (Fermi golden rule); ibz, mode, omega (1/cm), 1/tau (1/s)'
+    do ib=1,nibz
+       do l1=1,ndyn
+          write(u,'(2i6,f12.4,es14.6)')ib,l1,frequency(mapinv(ib),l1),tauinv(ib,l1)
+       enddo
+    enddo
+    close(u)
+ endif
+ call timing('disorder rates '//trim(fname))
+
+ end subroutine disorder_rates
+
+!---------------------------------------------------------------
+ integer function dis_site(sit,nsg,tau,n)
+!! Index of the site (atom tau, cell n) in the site list of disorder_rates, appended if new.
+!! In: tau atom of the primitive cell, n(3) cell (primitive vectors). In/out: sit(4,:) list (tau, n1, n2, n3),
+!! nsg number of sites. Result: site index.
+ integer, intent(inout) :: sit(:,:),nsg
+ integer, intent(in) :: tau,n(3)
+ integer q
+ do q=1,nsg
+    if (sit(1,q).eq.tau .and. all(sit(2:4,q).eq.n)) then ; dis_site=q ; return ; endif
+ enddo
+ nsg=nsg+1 ; sit(:,nsg)=[tau,n(1),n(2),n(3)] ; dis_site=nsg
+ end function dis_site
+
+!---------------------------------------------------------------
+ subroutine finish_pel()
+!! Averages Pel over degenerate modes, rows (l1 at the IBZ point) and columns (l2 at q2), as average_degenerate_p
+!! does for P1, P2, so the elastic kernel does not depend on the choice of degenerate eigenvectors. Row sums
+!! (the elastic 1/tau, already averaged per source) are unchanged by the column average.
+!! No arguments. In/out: Pel (this rank's IBZ points kglob). Writes its memory size to the log.
+ integer ib,n1,w,ng,m,grp(ndyn),l
+ do ib=kglob(1),kglob(2)
+    n1=mapinv(ib)
+    call degenerate_sets(n1,grp,ng)
+    do m=1,ng
+       if (count(grp.eq.m).gt.1) call avg_rows(ib-pel_off,grp,m)
+    enddo
+    do w=1,nkc
+       call degenerate_sets(w,grp,ng)
+       do m=1,ng
+          if (count(grp.eq.m).gt.1) call avg_cols(ib-pel_off,w,grp,m)
+       enddo
+    enddo
+ enddo
+ if (root) write(ulog,'(a,f10.1,a)')'ELASTIC: Pel (off-diagonal elastic terms) in memory per rank, MB =', &
+ &   8d0*size(Pel)/1d6
+ end subroutine finish_pel
+
+ subroutine avg_rows(i,grp,m)
+!! Replaces the rows Pel(i,:,l,:) of the modes l in degenerate set m by their average.
+!! In: i local IBZ row of Pel, grp(ndyn) set of each mode (degenerate_sets), m the set. In/out: Pel.
+ integer, intent(in) :: i,grp(:),m
+ integer l,cnt
+ real(8), allocatable :: av(:,:)
+ allocate(av(nkc,ndyn)) ; av=0 ; cnt=0
+ do l=1,ndyn
+    if (grp(l).eq.m) then ; av=av+Pel(i,:,l,:) ; cnt=cnt+1 ; endif
+ enddo
+ av=av/cnt
+ do l=1,ndyn
+    if (grp(l).eq.m) Pel(i,:,l,:)=av
+ enddo
+ deallocate(av)
+ end subroutine avg_rows
+
+ subroutine avg_cols(i,w,grp,m)
+!! Replaces the columns Pel(i,w,:,l) of the modes l (at mesh point w) in degenerate set m by their average.
+!! In: i local IBZ row, w mesh point (FBZ index), grp(ndyn) sets at w, m the set. In/out: Pel.
+ integer, intent(in) :: i,w,grp(:),m
+ integer l,cnt
+ real(8) av(ndyn)
+ av=0 ; cnt=0
+ do l=1,ndyn
+    if (grp(l).eq.m) then ; av=av+Pel(i,w,:,l) ; cnt=cnt+1 ; endif
+ enddo
+ av=av/cnt
+ do l=1,ndyn
+    if (grp(l).eq.m) Pel(i,w,:,l)=av
+ enddo
+ end subroutine avg_cols
+
+
+!---------------------------------------------------------------
+ subroutine fcd_nextl(u,line,fname)
+!! Reads the next line of a disorder-pattern file that is neither empty nor a comment ('#').
+!! In: u open unit, fname file name (for the message). Out: line. Stops (MPI_ABORT) at the end of the file.
+ integer, intent(in) :: u
+ character(len=*), intent(out) :: line
+ character(len=*), intent(in) :: fname
+ integer ios_
+ do
+    read(u,'(a)',iostat=ios_) line
+    if (ios_.ne.0) then
+       if (root) write(*,*)trim(fname)//': unexpected end of file'
+       call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
+    endif
+    if (len_trim(line).gt.0 .and. index(adjustl(line),'#').ne.1) exit
+ enddo
+ end subroutine fcd_nextl
+
+!---------------------------------------------------------------
+ subroutine add_iso_q(kr)
+!! Adds the elastic rate (isotopes + point defects + FC2 disorder, tauinv_el) to Qvaluempi of the IBZ points
+!! kr(1):kr(2) (rows 1.. of Qvaluempi) at the present T,
+!! as Q = (1/tau) n(n+1) / (100 c), the form of the 3-phonon Q (Qandtau: 1/tau = Q 100 c / (n(n+1))). So it also
+!! enters the collision-matrix diagonal (CollisionMatrix_mpi: -Qvaluempi) and, through Qvalue, F_RTA and the
+!! iteration (update_mpi, GMRES).
+!! In: kr(2) first and last global IBZ index of the rows held in Qvaluempi. Uses dist (present T), tauinv_el.
+!! In/out: Qvaluempi.
+ integer, intent(in) :: kr(2)
+ integer ib,l1
+ real(8) nb
+ do ib=kr(1),kr(2)
+    do l1=1,ndyn
+       nb=dist(mapinv(ib),l1)
+       Qvaluempi(ib-kr(1)+1,l1)=Qvaluempi(ib-kr(1)+1,l1)+tauinv_el(ib,l1)*nb*(nb+1)/(c_light*100)
+    enddo
+ enddo
+ end subroutine add_iso_q
 
 !---------------------------------------------------------------
  subroutine kappa_all_temperatures()
@@ -888,6 +1262,20 @@
     endif
  endif
  if (job.eq.2) allocate(RHS(n),DirectSolution(n))
+ if (iso.eq.1 .or. fcdis.eq.1 .or. pdef.eq.1) then   ! elastic scattering (2026-12-03)
+    allocate(Pel(max(nloc,1),nkc,ndyn,ndyn)) ; Pel=0 ; pel_off=kglob(1)-1
+    allocate(tauinv_el(nibz,ndyn)) ; tauinv_el=0
+    if (iso.eq.1) then
+       call isotope_rates() ; tauinv_el=tauinv_el+tauinv_iso
+    endif
+    if (fcdis.eq.1) then
+       call disorder_rates('fc2_disorder.dat','fcd_rates.dat',tauinv_fcd) ; tauinv_el=tauinv_el+tauinv_fcd
+    endif
+    if (pdef.eq.1) then
+       call disorder_rates('point_defects.dat','pdef_rates.dat',tauinv_pd) ; tauinv_el=tauinv_el+tauinv_pd
+    endif
+    call finish_pel()                                 ! off-diagonal elastic terms (update_mpi, CollisionMatrix_mpi)
+ endif
 
  do itmp=1,ntemp
     tempk=temperature(itmp)
@@ -898,6 +1286,7 @@
     call gather_2d(QNloc,Qvalue_N)
     call gather_2d(QUloc,Qvalue_U)
     call Qandtau(ndyn,tempk)                 ! tau_N, tau_U, tau_total
+    if (allocated(tauinv_el)) tauinv_tot=tauinv_tot+tauinv_el   ! elastic part (Q already has it: add_iso_q)
     call calculate_RTA_distributionfunction(nibz,nkc,kibz,ndyn,tempk,veloc,eigenval)  ! FFF = F_RTA
     if (.not.allocated(F_RTA)) allocate(F_RTA(nibz,ndyn,3))
     F_RTA=FFF                                ! for tau_eff in mode_kappa (2.2)

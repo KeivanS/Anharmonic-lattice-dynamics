@@ -1005,6 +1005,34 @@ and its fields are, from left to right:
     The pairs connected by FC2, and the shell radii and their multiplicities,
     for inspection and plotting.
 
+.. _focex-fc2-disorder:
+
+FC2 disorder
+^^^^^^^^^^^^
+
+``fc2_disorder.dat``
+    Written at every fit of FC2: an estimate of the static disorder of the FC2 from the residual of the fit,
+    in THERMACOND's disorder-pattern format (:ref:`tc-disorder`), for the phonon scattering it causes. Model:
+    every FC2 bond carries an independent central-spring fluctuation dk n n^T (n the bond direction), with a
+    variance s2 common to the bonds of one symmetry class (an orbit of bonds). The squared residuals of the
+    force rows are fitted by non-negative least squares to
+
+    .. code-block:: text
+
+       <R_ia^2> = sum_c s2(c) X_c(ia) + s0 + c4 Y(ia)
+       X_c(ia) = sum over the bonds b of atom i in class c of (n_b.(u_j - u_i))^2 n_b,a^2
+       Y(ia)   = sum over all bonds b of atom i of (n_b.(u_j - u_i))^4 n_b,a^2
+
+    s0 takes up the noise that does not depend on the displacements, c4 part of the missing
+    anharmonicity. The header comments list s2, its standard error and the rms of dk per class, and the
+    shares of the residual given to disorder, noise and anharmonicity. Then one pattern per bond, weight 1,
+    elements -sqrt(s2) n_a n_b. Everything in the residual that grows like u^2 is taken as disorder: in
+    general the scattering computed from it is an upper bound; it is the physical value when the disorder
+    is real (for example spin-dependent force constants sampled by disordered-local-moment snapshots). To
+    check that the residual is not missing anharmonicity, refit with a higher rank (FC4) and compare.
+    Test (Ge example, random nearest-neighbour springs of rms 1 eV/A^2 added to the forces): rms 0.94
+    recovered (36 snapshots, about 144 random draws), the other classes near zero; clean Ge gives 0.002.
+
 Phonons and thermodynamics
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1025,7 +1053,7 @@ Phonons and thermodynamics
     The same data with all bands of a k-point on one line — convenient for
     plotting: ``index, dk, kx, ky, kz``, then the :math:`3 N_{prim}`
     **eigenvalues** :math:`\omega^2` (in eV/Å²/uma — multiply the square root by
-    521.11 to get cm\ :sup:`-1`, which is what ``bandgen.plt`` does), then the
+    521.47 to get cm\ :sup:`-1`, which is what ``bandgen.plt`` does), then the
     :math:`3 N_{prim}` group-velocity magnitudes in km/s.
     ``KTICS.BS`` contains a ready-made gnuplot ``set xtics`` command with the
     labels and positions of the special points, and ``KPOINT.BS`` the

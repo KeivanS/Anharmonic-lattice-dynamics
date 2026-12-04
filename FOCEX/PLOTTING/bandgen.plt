@@ -40,7 +40,7 @@ do for [c = col_start:col_end] {
     ls_idx = 1 + (lc-1) % 8
 
     entry  = sprintf("'%s' using 2:%d with l ls %d notitle",          fin, c, ls_idx)
-    entry2 = sprintf("'%s' using 2:(521.1*sgn($%d)*sqrt(abs($%d))) with l ls %d notitle", fin, c, c, ls_idx)
+    entry2 = sprintf("'%s' using 2:(521.4709*sgn($%d)*sqrt(abs($%d))) with l ls %d notitle", fin, c, c, ls_idx)
 
     if (c == col_start) {
         plotcmd = plotcmd . entry
@@ -51,9 +51,9 @@ do for [c = col_start:col_end] {
     }
 }
 
-# optional bounds: kmax (last value of KTICS.BS), fmax (1/cm; the omega^2 axis gets (fmax/521.1)^2)
+# optional bounds: kmax (last value of KTICS.BS), fmax (1/cm; the omega^2 axis gets (fmax/521.4709)^2)
 if (exists("kmax")) set xrange [0:kmax]
-if (exists("fmax")) set yrange [*:(fmax/521.1)**2]
+if (exists("fmax")) set yrange [*:(fmax/521.4709)**2]
 eval("plot " . plotcmd)
 pause -1
 

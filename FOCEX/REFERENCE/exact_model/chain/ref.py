@@ -2,7 +2,7 @@
 L = K0 (1 - s0/rL^2)^2 (model3.py), tetragonal a x a x 2.5, one Ar atom. Independent of FOCEX:
 M/A = (2 pi/V) (1/N) sum_k delta(nu - nu_k) |dnu/dk_z|/2 per band (3 degenerate bands), histogram on a fine mesh."""
 import sys, numpy as np
-a, rL = float(sys.argv[1]), float(sys.argv[2]); c = 2.5; m = 39.948; K0 = 0.05; cnst = 521.1098918
+a, rL = float(sys.argv[1]), float(sys.argv[2]); c = 2.5; m = 39.948; K0 = 0.05; cnst = 521.4709264
 R = np.array([(i*a, j*a, k*c) for i in range(-4, 5) for j in range(-4, 5) for k in range(-6, 7)])
 d = np.linalg.norm(R, axis=1); sel = (d > 1e-9) & (d < rL); R = R[sel]; L = K0*(1 - d[sel]**2/rL**2)**2
 print('neighbours (|R|, L):', sorted(set((round(x, 3), round(y, 6)) for x, y in zip(d[sel], L))))

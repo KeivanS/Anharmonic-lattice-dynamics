@@ -114,6 +114,13 @@ match the table. structure.params line 12 there is `0 1 1 1 1 1 1` (outputs iden
 User's rule for the manual: show the working path only, no history or failure lists; fix the
 code/scripts instead (collection scripts in FOCEX/utility now start FORCEDISP1 afresh).
 
+## Documenting new code (rule, 2026-12-03, user)
+
+Every subroutine and function added to FOCEX, THERMACOND or SCOP8 is documented in a `!!` header (FORD style)
+right under its first line: what it does, then each argument (in/out/inout, meaning, units, shape), then side
+effects (module arrays it changes, files it writes). Helpers and contained routines too. Explanatory comments in
+the body where the physics or an index convention is not obvious.
+
 ## Symmetry tests of matrices (rule, 2026-11-07, user)
 
 Relative tolerance 1e-6 or larger: a matrix is "not symmetric" only if max|A - A^T| / max|A| > 1e-6 (never an
@@ -911,7 +918,7 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   with a confusing message. `default.params` has 4 lines plus optional lines 5-8 (the 32 maxterms/maxtermzero/maxtermsindep/maxgroups lines were
   removed 2026-10-27: setup_maps sizes its arrays itself; an old 36-line file still works); line 2 of
   `latdyn.params` must carry **six** numbers (shift *and* normal).
-- `bands.dat` columns 6+ are ω², not ω (`bandgen.plt` applies `521.1*sqrt()`). Plot scripts and `bandplot` are in
+- `bands.dat` columns 6+ are ω², not ω (`bandgen.plt` applies `521.4709*sqrt()`; FOCEX cnst = 521.4709264 since 2026-12-03, was 521.1099 = 0.069 % low). Plot scripts and `bandplot` are in
   `FOCEX/PLOTTING/` since 2026-11-02 (user); the agent reads its templates from there, `make` links bandplot.
 - `FOCEX/PLOTTING/allplots` (2026-11-02, user): fills bandgen/bandgrun/bvel/all/qha/thermo/fcs/chi.plt for a
   FOCEX folder and makes the PDFs; KTICS.BS for the xtics line; caps frequency 2000 1/cm, group velocity

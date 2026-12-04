@@ -553,7 +553,7 @@ integer i,j,al,be,del,it_num,rot_num,it_max,n1,n2,n3,m1,m2,m3
 !! the strength of the FCs are fixed so that the average frequency squared is wavgcm^2 in 1/cm
 
  it_max=100
- cnst=521.11  ! to convert sqrt(eV/Ang^2) to 1/cm
+ cnst=521.4709264d0  ! to convert sqrt(eV/Ang^2/amu) to 1/cm (was 521.11 until 2026-12-03)
  rcut=req*2.0 !2.7 !0.9 * vol0**0.333
  write(ulog,*)'RCUT=',rcut
 

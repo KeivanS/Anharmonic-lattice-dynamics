@@ -43,6 +43,7 @@ SUBF90 = \
   fc_read_clusters.f90 \
   ios.f90 \
   fit_diagnostics.f90 \
+  fc2_disorder.f90 \
   svd_ridge.f90 \
   lasso_lars.f90 \
   lasso_constrained.f90 \

@@ -630,6 +630,12 @@ real(8), allocatable:: diff_kap(:,:,:,:),kappa(:,:,:), kappa_k(:,:,:,:), kappa_R
 real(8), allocatable:: P1(:,:,:,:,:), P2(:,:,:,:,:),Piso(:,:),Pisos(:,:),giso(:)
 ! P1,P2: (kp1,kp2,la1,la2,la3)   don't need kp3 since it is determined by momentum conservation.
 real(8), allocatable:: frequency(:,:),dist(:,:)   ! BE distribution function
+! elastic scattering (isotopes, point defects, FC2 disorder; 2026-12-03): Pel(ibz-pel_off, q2 (FBZ), l1, l2) = rate
+! (1/s) of l1 at IBZ point ibz -> l2 at q2 (tetrahedron weights, T-independent); its row sums are the elastic
+! 1/tau. In Q units (x n(n+1)/(100 c) of the first phonon) it gives the off-diagonal elastic terms of update_mpi
+! and CollisionMatrix_mpi; the diagonal is in Qvaluempi (add_iso_q).
+real(8), allocatable:: Pel(:,:,:,:)
+integer :: pel_off = 0
 !real(8), allocatable:: v33sq(:,:,:,:,:)
 
 real(8),allocatable::DirectSolution(:),sig(:),col_matrix(:,:),RHS(:),sy_matrix(:,:),coll(:,:),F_MRHS(:),Collision_Matrix(:,:),Collision_Matrixmpi(:,:),FFF(:,:,:),kappa_new(:,:,:),kappa_old(:,:,:),e(:,:,:)!,giso(:)
@@ -776,6 +782,7 @@ end module exactBTE2
  real(8), allocatable ::nmpi(:),kmpi(:),reflectivitympink(:),reflectivity_emmpink(:),n_emmpi(:),k_emmpi(:)
  integer, allocatable:: nq1(:),nq2(:),nq3(:),la1(:),la2(:),la3(:)
  integer nv3,readv3,writev3, iter, split, calc_kappa, max_iter, job, iso ! sy added iter,split, calk, max_iter
+ integer :: fcdis = 0, pdef = 0   ! latdyn line 11, values 2, 3 (2026-12-03): FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
  ! 2.1 (2026-11-09): calculate_FGR_mpi2 with |V3|^2 = 1 gives the tetrahedron weights alone;
  ! v3_need marks the |V3|^2 elements those weights need (calculate_w3_ibz_split_sq skips the others)
  logical :: v3_weights_only = .false.

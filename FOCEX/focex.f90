@@ -60,6 +60,7 @@ use invariance_ranks, only : set_translational_inv_constraints, set_rotational_i
 &   merge_given_fcs
 use fc_read_clusters, only : rdc_init, rdc_report
 use fit_diag, only : diag_on, diag_label, fit_diag_reset, fit_report, set_basic
+use fc2_disorder, only : fcd_fit   ! FC2 disorder from the fit residual -> fc2_disorder.dat (2026-12-03)
 
 implicit none
 integer i,j,g,ti,rank,iunit,uio,nkernel,imax,n_hom,nt(maxrank),ntind(maxrank),tau,taup,nat,ncs(3),al,be,ia,jb
@@ -539,6 +540,8 @@ real(r15) presid, dev0pos, dpos
       &          count(abs(fcs).gt.margin)
          endif
 
+! FC2 disorder (user, 2026-12-03): variances of FC2 springs from the squared residuals -> fc2_disorder.dat
+         call fcd_fit(force_constraints,dim_ac,aforce,bforce,fcs,real(nkernel,r15),'fc2_disorder.dat')
          deallocate(kernelbasis,aforce,bforce,xpart)
 
       else
@@ -549,13 +552,16 @@ real(r15) presid, dev0pos, dpos
          allocate(amat(dim_al,dim_ac),bmat(dim_al))
          amat(1:inv_constraints,:) = ahom ; bmat(1:inv_constraints) = bhom
          amat(1+inv_constraints:dim_al,:) = aforce ; bmat(1+inv_constraints:dim_al) = bforce
-         deallocate (aforce,bforce)
+! aforce, bforce kept until after the SVD (svd_set overwrites amat): the FC2-disorder fit needs the force rows
 
          allocate(vsdum(dim_ac,dim_ac))
          svd_noise_check = .true.
          call svd_set(dim_al,dim_ac,amat,bmat,fcs,sigma,vsdum,svdcut,error,ermax,sig,'svd-all.dat')
          svd_noise_check = .false.
          deallocate(vsdum)
+! FC2 disorder (user, 2026-12-03): variances of FC2 springs from the squared residuals -> fc2_disorder.dat
+         call fcd_fit(force_constraints,dim_ac,aforce,bforce,fcs,real(max(dim_ac-inv_constraints,0),r15),'fc2_disorder.dat')
+         deallocate (aforce,bforce)
          write(ulog,'(a,f9.3,a)')'Percent error, || F_dft-F_fit || / || F_dft || =',sig,' %'
          call write_invariance_violations(ulog,dim_ac,fcs)
 ! invariance rows are in this SVD: only the sizes (free parameters = the kernel dimension)
@@ -735,6 +741,7 @@ real(r15) presid, dev0pos, dpos
  use atoms_force_constants, only : natom_super_cell,displ,force,energy,atom_sc
  use linalgb
  use fit_diag, only : add_snapshot_rows
+ use fc2_disorder, only : fcd_add_file
  implicit none
  integer, intent(out) :: frc_cnstr(fdfiles),nconfigs
 ! real(r15), intent(out) :: energies(nconfigs),disp(3,natom_super_cell,nconfigs),force(3,natom_super_cell,nconfigs)
@@ -789,6 +796,7 @@ real(r15) presid, dev0pos, dpos
         call allocate_edf(natom_super_cell,ncfg)
         write(*,*)' Allocation of energy, dsp and frc arrays DONE!'
         call read_force_position_data(outcar,ncfg,energy,displ,force,nlin2)  ! displ does not include equilibrium positions
+        call fcd_add_file(ncfg)   ! FC2 disorder: keep the displacements and the FC2 pair partners of this supercell
 
         if(frc_cnstr(i) .ne. ncfg*natom_super_cell*3) then
            write(ulog,*)'READ_SNAPS: inconsistency in frc_cnstr,3n_sc*ncfg=',frc_cnstr(i),ncfg*natom_super_cell*3
