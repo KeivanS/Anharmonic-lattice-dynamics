@@ -68,6 +68,14 @@
    endif
    pm_given = (pm_max.ne.0)
    if(.not.pm_given) pm_max = 0.3d0
+! line 9 (optional; absent or 0 = 3; 2026-12-02, user): number of reweighted-L1 rounds of
+! enforce_inv=4, see params lasso_rw (ignored for enforce_inv<4). Read only if line 8 was there; only 1..10 switch it on (older long
+! default.params files have other numbers on line 9, as on lines 5, 6).
+   lasso_rw = 0
+   if(ios_l7.eq.0 .and. ios_cc.eq.0) then
+      read(uparams,*,iostat=ios_cc) lasso_rw
+      if(ios_cc.ne.0 .or. lasso_rw.lt.1 .or. lasso_rw.gt.10) lasso_rw = 0
+   endif
  close(uparams)
 
  open(uparams,file='structure.params',status='old')
@@ -167,9 +175,11 @@
  if (enforce_inv.eq.1) invr(4:4)='E'
  if (enforce_inv.eq.2) invr(4:4)='L'   ! L1 / LASSO
  if (enforce_inv.eq.3) invr(4:4)='R'   ! LASSO + least-squares refit
- if (enforce_inv.lt.0 .or. enforce_inv.gt.3) then
+ if (enforce_inv.eq.4) invr(4:4)='W'   ! reweighted LASSO + refit (2026-12-02)
+ if (enforce_inv.lt.0 .or. enforce_inv.gt.4) then
     write(*,*)'READ_STRUCTURE: enforce_inv must be 0 (SVD on the stacked system),'
-    write(*,*)' 1 (constrained fit in the kernel), 2 (LASSO) or 3 (LASSO + refit); read ',enforce_inv
+    write(*,*)' 1 (constrained fit in the kernel), 2 (LASSO), 3 (LASSO + refit)'
+    write(*,*)' or 4 (reweighted LASSO + refit); read ',enforce_inv
     stop
  endif
  open(ulog  ,file=fn1//fdf//it//bornflg//'_'//r4//'_'//invr//'.dat'   ,status='unknown')

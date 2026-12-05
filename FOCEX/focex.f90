@@ -448,11 +448,11 @@ real(r15) presid, dev0pos, dpos
 ! afterwards by the projection, so the L1 term acts on the data alone and the
 ! sparsity criterion is not swamped by the constraint block.
          open(ulasso,file='lasso.dat',status='unknown')
-         write(ulog,*)'MAIN: enforce_inv=',enforce_inv,', compressing the force fit by LASSO (3: + refit)'
-         write(*   ,*)'MAIN: enforce_inv=',enforce_inv,', compressing the force fit by LASSO (3: + refit)'
+         write(ulog,*)'MAIN: enforce_inv=',enforce_inv,', compressing the force fit by LASSO (3: + refit, 4: reweighted + refit)'
+         write(*   ,*)'MAIN: enforce_inv=',enforce_inv,', compressing the force fit by LASSO (3: + refit, 4: reweighted + refit)'
          call lasso_kernel_basis(force_constraints,dim_ac,nkernel,aforce,bforce, &
       &       kernelbasis(1:dim_ac,1:nkernel),xpart,lasso_nfold,lasso_nlambda,   &
-      &       lasso_epsratio,enforce_inv.eq.3,fcs,lasso_mu,nnzero,ulasso)
+      &       lasso_epsratio,enforce_inv.ge.3,fcs,lasso_mu,nnzero,ulasso)
          close(ulasso)
 ! standard errors: least squares on the FCs LASSO kept, invariances exact (was sigma=0, sd(rank)=0)
          call fit_diag_reset ; diag_on = .true.

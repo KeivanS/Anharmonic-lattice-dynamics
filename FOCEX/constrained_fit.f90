@@ -185,10 +185,10 @@
 !! non-zero FC2/FC3/FC4 for 11/20/43 true ones, and FC4 wrong.
  use constants, only : r15
  use ios, only : ulog
- use lasso_constrained, only : classo_cv
+ use lasso_constrained, only : classo_cv, rw_v
  use svd_stuff, only : svdcut
- use params, only : lasso_rule, lasso_l2, include_fc
- use svd_stuff, only : map
+ use params, only : lasso_rule, lasso_l2, include_fc, lasso_rw
+ use svd_stuff, only : map, enforce_inv
  implicit none
  integer, intent(in) :: nrow,ncol,nker,nfold,nlam,uio
  real(r15), intent(in) :: a(nrow,ncol),b(nrow),kernel(ncol,nker),x0(ncol),epsratio
@@ -197,6 +197,10 @@
  integer, intent(out)  :: nnz
  character(len=16) envv
  integer info, r, colrank(ncol)
+ real(r15), allocatable :: xls(:), sls(:), w0(:), den(:), xprev(:)
+ real(r15) err_ls, ermax_ls, sig_ls, sfloor
+ integer nnz_prev, nadd, ndrop, j, nrw
+ logical, allocatable :: sel_prev(:), sel_new(:)
 
  call get_environment_variable('FOCEX_LASSO',envv)
  if(trim(envv).eq.'old') then
@@ -226,6 +230,60 @@
  endif
  call classo_cv(nrow,ncol,nker,a,b,kernel,x0,svdcut,nfold,nlam,epsratio,1d-10,300,refit, &
  &    x,mu_opt,nnz,info,uio,lasso_rule,colrank,lasso_l2)
+! ---- reweighted L1 (enforce_inv=4; default.params line 9 = number of rounds, 0/absent = 3; 2026-12-02, user)
+! Round r: extra column weights v_j = 1/sqrt(w0_j |x_j| + max(w0_j s_j, sf)), x from round r-1, s the standard errors of
+! the constrained least-squares fit on the same data, w0 the column rms (the LASSO's own scaling, so that the
+! L_1/2-type penalty sqrt(|z| + w0 s) acts on the standardised FCs z = w0 x); v normalised to mean 1. Every
+! round is the same convex constrained LASSO with its own cross-validation; terms still vanish exactly.
+ nrw = 0
+ if(enforce_inv.eq.4) nrw = merge(lasso_rw, 3, lasso_rw.gt.0)
+ if(nrw.gt.0) then
+    allocate(xls(ncol),sls(ncol),w0(ncol),den(ncol),xprev(ncol),sel_prev(ncol),sel_new(ncol),rw_v(ncol))
+    call fit_kernel_basis(nrow,ncol,nker,a,b-matmul(a,x0),kernel,svdcut,xls,sls,err_ls,ermax_ls,sig_ls,'svd-rwls.dat')
+    xls = xls + x0
+    do j=1,ncol
+       w0(j) = sqrt(dot_product(a(:,j),a(:,j))/nrow)
+    enddo
+    if(maxval(w0).le.0) then
+       w0 = 1
+    else
+       w0 = max(w0, 1d-8*maxval(w0))        ! the floor of classo_setup
+    endif
+    sfloor = max(sig_ls/100, sqrt(svdcut)) * sqrt(dot_product(b,b)/nrow) / sqrt(dble(nrow))
+    if(sfloor.le.0) sfloor = 1d-12
+    write(ulog,'(a,es11.3,a,i6,a)')'LASSO reweighting: floor of w0_j s_j =',sfloor,' (noise/sqrt(N), N=',nrow,')'
+    write(ulog,'(a,i3,a,f9.3,a)')'LASSO reweighting:',nrw,' rounds; least-squares fit for s_j: residual',sig_ls,' %'
+    write(*   ,'(a,i3,a,f9.3,a)')'LASSO reweighting:',nrw,' rounds; least-squares fit for s_j: residual',sig_ls,' %'
+    if(uio.gt.0) write(uio,'(a,i3,a)')'# reweighted L1:',nrw,' rounds after the standard LASSO above'
+    do r=1,nrw
+       xprev = x ; nnz_prev = nnz
+       sel_prev = abs(w0*xprev).gt.1d-8*maxval(abs(w0*xprev))
+! floor of the error term (2026-12-02, user): w0_j s_j is the standard error of the standardised FC z_j; it is
+! ~0 for FCs that live in directions below the SVD cut (p > m, or exact forces), which made their weight ~1e6
+! times the others and forbade them. No standardised FC is known better than sf = noise/sqrt(N): the error of
+! one parameter fitted alone to N rows of rms-1 column with force noise sigma_F (relative: the measured
+! residual of the least-squares fit, at least line 2's force error).
+       den = w0*abs(xprev) + max(w0*sls, sfloor)
+       rw_v = 1/sqrt(den)
+       rw_v = rw_v*ncol/sum(rw_v)            ! mean 1: lam/lam_max keeps its meaning
+       write(ulog,'(a,i3,a,2es11.3)')'LASSO reweighting round',r,': weights min, max',minval(rw_v),maxval(rw_v)
+       if(uio.gt.0) write(uio,'(a,i3,a,2es11.3)')'# reweighted round',r,': weights min, max',minval(rw_v),maxval(rw_v)
+       call classo_cv(nrow,ncol,nker,a,b,kernel,x0,svdcut,nfold,nlam,epsratio,1d-10,300,refit, &
+ &          x,mu_opt,nnz,info,uio,lasso_rule,colrank,lasso_l2)
+       sel_new = abs(w0*x).gt.1d-8*maxval(abs(w0*x))
+       nadd = count(sel_new .and. .not.sel_prev) ; ndrop = count(sel_prev .and. .not.sel_new)
+       write(ulog,'(a,i3,a,i6,a,i6,a,i6,a,i6,a,es11.3)')'LASSO reweighting round',r,': selected',nnz,' (was',nnz_prev, &
+ &          '; added',nadd,', dropped',ndrop,')  lam=',mu_opt
+       write(*   ,'(a,i3,a,i6,a,i6,a,i6,a,i6,a)')'LASSO reweighting round',r,': selected',nnz,' (was',nnz_prev, &
+ &          '; added',nadd,', dropped',ndrop,')'
+       if(nadd.eq.0 .and. ndrop.eq.0 .and. r.gt.1) then
+          write(ulog,*)'LASSO reweighting: support unchanged, stopping'
+          write(*   ,*)'LASSO reweighting: support unchanged, stopping'
+          exit
+       endif
+    enddo
+    deallocate(rw_v,xls,sls,w0,den,xprev,sel_prev,sel_new)
+ endif
  if(lasso_l2.gt.0) write(ulog,*)'LASSO: L2 (ridge) term on, tau = ',lasso_l2,' x rms of each rank (default.params line 7)' 
  if(lasso_rule.eq.1) write(ulog,*)'LASSO: lam by the noise test (default.params line 6 = 1), see lasso.dat'
  if(lasso_rule.eq.1) write(*   ,*)'LASSO: lam by the noise test (default.params line 6 = 1), see lasso.dat' 

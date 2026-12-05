@@ -51,8 +51,19 @@
  module lasso_constrained
  implicit none
  private
- public classo_cv, classo_path, ipm_classo, refit_support, classo_setup, null_space_qr
+ public classo_cv, classo_path, ipm_classo, refit_support, classo_setup, null_space_qr, rw_v
  integer, parameter :: dp = kind(1d0)
+! rw_v (2026-12-02, reweighted L1): extra column weights, set by lasso_kernel_basis for the reweighted rounds;
+! classo_setup multiplies the column rms w by them, so the penalty becomes lam sum_j w_j rw_v_j |x_j|.
+! Not allocated = 1 (the standard LASSO).
+ real(dp), allocatable :: rw_v(:)
+! null_mode (2026-12-05, environment FOCEX_LASSO_NULL, default 1): 0 = the directions of A Kb with
+! s_k <= 1e-15 s_max are left out and every direction gets the SVD filter penalty g_k (the code before 2026-12-05);
+! 1 (default) = all kernel directions are kept, those with s_k <= 1e-15 s_max get g = 0 (only the L1 term bounds them);
+! 2 = all kept and no filter penalty at all (the L1 term is the only regulariser).
+! Reason: with fewer force rows than kernel directions the true FCs have a component in the null space of
+! A Kb (exact ZnO model, 2 snapshots: 57 % of |x_exact - x0|), which mode 0 fixes at 0.
+ integer :: null_mode = 1
  real(dp), parameter :: sel_tol = 1d-8, null_tol = 1d-9, refit_cut = 1d-13, w_floor = 1d-8, &
 &     eps_min = 1d-8
 ! progress report (2026-12-02; always on, output only, no effect on the numbers): one line per (fold, lam)
@@ -103,6 +114,9 @@
     w = 1
  else
     w = max(w, w_floor*maxval(w))
+ endif
+ if (allocated(rw_v)) then
+    if (size(rw_v) == ncol) w = w*rw_v
  endif
  allocate(V(nker,nker), sv(nker), row(nker))
  do j = 1, nker
@@ -354,26 +368,27 @@
     subroutine shift_part(tq)
 ! a least-squares tq of Q(i,:) tq = -z0(i), i off the support (any one: two differ by a
 ! vector of the null space N, which the refit optimises over). Basic solution of a
-! Householder QR with column pivoting of these rows, rank cut null_tol as in null_space_qr.
+! Householder QR with column pivoting of these rows, rank by qr_gap_rank as in null_space_qr.
 ! (An SVD of B B^T, B = Q(off,:)^T, did not converge in 18 of 242 calls on the exact wurtzite
 ! model: its eigenvalues cluster at 0 and 1.)
     real(dp), intent(out) :: tq(n)
-    real(dp), allocatable :: Cm(:,:), g(:), cn(:), v(:), y(:), col(:)
+    real(dp), allocatable :: Cm(:,:), g(:), cn(:), v(:), y(:), col(:), dg(:)
     integer, allocatable :: piv(:)
     real(dp) cmax0, al, vn
-    integer ii, k, j, jp, r, it
-    allocate(Cm(m,n), g(m), cn(n), v(m), y(n), col(m), piv(n))
+    integer ii, k, j, jp, r, it, nd
+    allocate(Cm(m,n), g(m), cn(n), v(m), y(n), col(m), piv(n), dg(min(m,n)))
     j = 0
     do ii = 1, nx
        if (sel(ii)) cycle
        j = j + 1 ; Cm(j,:) = Q(ii,:) ; g(j) = -z0(ii)
     enddo
     do k = 1, n ; piv(k) = k ; cn(k) = sqrt(sum(Cm(:,k)**2)) ; enddo
-    cmax0 = maxval(cn) ; r = 0
+    cmax0 = maxval(cn) ; r = 0 ; nd = 0
     do k = 1, min(m, n)
        do j = k, n ; cn(j) = sqrt(sum(Cm(k:m,j)**2)) ; enddo
        jp = k - 1 + maxloc(cn(k:n), 1)
-       if (cn(jp) <= null_tol*cmax0) exit
+       nd = k ; dg(k) = cn(jp)/cmax0
+       if (cn(jp) <= 1d-15*cmax0) exit
        if (jp /= k) then
           col = Cm(:,k) ; Cm(:,k) = Cm(:,jp) ; Cm(:,jp) = col
           it = piv(k) ; piv(k) = piv(jp) ; piv(jp) = it
@@ -386,15 +401,15 @@
           Cm(k:m,j) = Cm(k:m,j) - 2*v(k:m)*dot_product(v(k:m), Cm(k:m,j))
        enddo
        g(k:m) = g(k:m) - 2*v(k:m)*dot_product(v(k:m), g(k:m))
-       r = k
     enddo
+    r = qr_gap_rank(nd, dg, null_tol)        ! same rank rule as null_space_qr
     y = 0                                    ! R11 y(1:r) = (H^T g)(1:r), rest 0
     do k = r, 1, -1
        y(k) = (g(k) - dot_product(Cm(k,k+1:r), y(k+1:r)))/Cm(k,k)
     enddo
     tq = 0
     do k = 1, n ; tq(piv(k)) = y(k) ; enddo
-    deallocate(Cm, g, cn, v, y, col, piv)
+    deallocate(Cm, g, cn, v, y, col, piv, dg)
     end subroutine shift_part
  end subroutine refit_support
 !-------------------------------------------------------------------------------
@@ -543,7 +558,7 @@
     Mi(:,k) = Vb(:,k)/sb(k)
  enddo
  Mi = matmul(Mi, transpose(Bm))                     ! B^-1 = V S^-1 U^T
- call gap_cut(nker, sv, svdcut, cr, mv)
+ call gap_cut(count(sv > 1d-15*maxval(sv)), pack(sv, sv > 1d-15*maxval(sv)), svdcut, cr, mv)
  if (mv == 1) write(*,'(a,es9.2,a,es9.2)') ' LASSO: singular values next to the cut ', svdcut, &
 &    '; filter scale moved to the gap at ', cr
  if (mv == 1 .and. uio > 0) write(uio,'(a,es9.2,a,es9.2)') '# singular values next to the cut ', svdcut, &
@@ -560,7 +575,7 @@
 ! measured relative noise (as svd_set): raise the filter cut if line 2's guess was too small
  eps2 = rssf/max(nrow*bt, tiny(1d0))
  if (eps2 > 100*svdcut .and. eps2 > cr) then
-    call gap_cut(nker, sv, eps2, cr2, mv2)
+    call gap_cut(count(sv > 1d-15*maxval(sv)), pack(sv, sv > 1d-15*maxval(sv)), eps2, cr2, mv2)
     write(*,'(a,es9.2,a,es9.2,a,es9.2)') ' LASSO: measured relative noise ', sqrt(eps2), ' (line 2 gave ', &
 &       sqrt(svdcut), '): filter cut ', cr2
     if (uio > 0) write(uio,'(a,es9.2,a,es9.2)') '# measured relative noise ', sqrt(eps2), '; filter cut ', cr2
@@ -702,7 +717,12 @@
 ! P = B^-T diag(g) B^-1 / N with the filter penalty g_k = s_k^2 (sqrt(1+(s_c/s_k)^6) - 1), s_c = crel s_max
     real(dp), intent(in) :: crel
     sc = crel*maxval(sv)
-    gfil = sv**2*(sqrt(1 + (sc/sv)**6) - 1)
+    where (sv > 1d-15*maxval(sv))
+       gfil = sv**2*(sqrt(1 + (sc/sv)**6) - 1)
+    elsewhere
+       gfil = 0                     ! null directions (null_mode >= 1): only the L1 term bounds them
+    end where
+    if (null_mode == 2) gfil = 0
     do k = 1, nker
        Bm(:,k) = gfil*Mi(:,k)
     enddo
@@ -747,7 +767,22 @@
  write(*,'(a,i7,a,i6,a,i6,a)') ' LASSO progress: rows', nrow, ', FCs', ncol, ', kernel', nker, &
 &    '; per-iteration log in lasso_progress.dat'
  flush(6)
- call resolved_kernel(nrow, ncol, nker, A, Kb, 1d-15, nres, Kr, sv)
+ null_mode = 1
+ block
+ character(len=4) en
+ en = ' '
+ call get_environment_variable('FOCEX_LASSO_NULL', en)
+ if (en(1:1) == '0') null_mode = 0
+ if (en(1:1) == '2') null_mode = 2
+ end block
+ if (null_mode == 0) then
+    call resolved_kernel(nrow, ncol, nker, A, Kb, 1d-15, nres, Kr, sv)
+ else
+    call resolved_kernel(nrow, ncol, nker, A, Kb, -1d0, nres, Kr, sv)      ! keeps every direction
+    write(*,'(a,i2,a,i6,a)') ' LASSO: FOCEX_LASSO_NULL=', null_mode, ', all', nres, ' kernel directions kept'
+    if (uio > 0) write(uio,'(a,i2,a,i6,a,i6)') '# FOCEX_LASSO_NULL=', null_mode, ': all kernel directions kept', nres, &
+&      ', of them with s_k > 1e-15 s_max', count(sv(1:nres) > 1d-15*maxval(sv(1:nres)))
+ endif
  write(*,'(a,f10.1,a)') ' LASSO timing: resolved kernel (Givens QR of A K, SVD) ', wsec()-pg_t0, ' s'
  flush(6)
  sc = svdcut*maxval(sv(1:max(nres,1)))
@@ -822,16 +857,16 @@
  subroutine null_space_qr(n, m, Bt, tol, p, Nb)
 !! orthonormal basis Nb(:,1:p) of the null space of B (m x n), given Bt = B^T (n x m,
 !! overwritten): Householder QR of Bt with column pivoting; the rank r is where the
-!! largest remaining column norm drops below tol (relative to the largest initial
-!! one); the null space is spanned by columns r+1..n of the orthogonal factor.
+!! diagonal |R_kk| (relative to the largest initial column norm) drops by a gap (qr_gap_rank;
+!! tol only if there is no gap); the null space is spanned by columns r+1..n of the orthogonal factor.
  integer, intent(in) :: n, m
  real(dp), intent(inout) :: Bt(n,m)
  real(dp), intent(in) :: tol
  integer, intent(out) :: p
  real(dp), intent(out) :: Nb(n,n)
- real(dp) V(n,min(n,m)), cn(m), cmax0, al, vn, e(n), col(n)
- integer k, j, jp, r, i
- r = 0
+ real(dp) V(n,min(n,m)), cn(m), cmax0, al, vn, e(n), col(n), dg(min(n,m))
+ integer k, j, jp, r, i, nd
+ r = 0 ; nd = 0
  do j = 1, m ; cn(j) = sqrt(sum(Bt(:,j)**2)) ; enddo
  cmax0 = maxval(cn)
  if (m > 0 .and. cmax0 > 0) then
@@ -840,7 +875,8 @@
        do j = k, m ; cn(j) = sqrt(sum(Bt(k:n,j)**2)) ; enddo
 !$omp end parallel do
        jp = k - 1 + maxloc(cn(k:m), 1)
-       if (cn(jp) <= tol*cmax0) exit
+       nd = k ; dg(k) = cn(jp)/cmax0
+       if (cn(jp) <= 1d-15*cmax0) exit         ! round-off level: nothing left to reflect
        if (jp /= k) then
           col = Bt(:,k) ; Bt(:,k) = Bt(:,jp) ; Bt(:,jp) = col
        endif
@@ -856,8 +892,8 @@
           Bt(k:n,j) = Bt(k:n,j) - 2*V(k:n,k)*dot_product(V(k:n,k), Bt(k:n,j))
        enddo
 !$omp end parallel do
-       r = k
     enddo
+    r = qr_gap_rank(nd, dg, tol)
  endif
  p = n - r
 !$omp parallel do schedule(static) private(e,i) if(p > 16)
@@ -870,6 +906,32 @@
  enddo
 !$omp end parallel do
  end subroutine null_space_qr
+
+ integer function qr_gap_rank(nd, d, tol)
+!! numerical rank from the diagonal d(1:nd) = |R_kk|/|R_11| of a column-pivoted QR (non-increasing).
+!! (2026-12-05, user: refit on the exact ZnO model lost a free parameter.) The rows given to the QR are
+!! not exact: they come from the kernel of the invariance matrix, whose own zero singular values are
+!! ~1e-15 relative for CaF2 but ~5e-11 for ZnO, so the zero |R_kk| of the support rows sit at 3e-13
+!! (CaF2) and up to 2.6e-9 (ZnO), while the non-zero ones are >= 5e-3 (CaF2) and 3.7e-3 (ZnO). A fixed tol
+!! (1e-9) fell inside the ZnO cluster: 105 free parameters for 106, FC4 error 0.25 of 12.2 on exact forces.
+!! The rank is therefore taken at the gap: the first k with d(k)/d(k+1) >= gap_min and d(k+1) <= zero_hi
+!! (everything after a drop of 3 decades into the range below 1e-6 is zero). Without such a gap: the
+!! number of d > tol (the rule before). gap_min, zero_hi are choices; on the cases above the gap is 6
+!! (ZnO) and 10 (CaF2) decades wide.
+ integer, intent(in) :: nd
+ real(dp), intent(in) :: d(nd), tol
+ real(dp), parameter :: gap_min = 1d3, zero_hi = 1d-6
+ integer k
+ qr_gap_rank = count(d(1:nd) > tol)
+ do k = 1, nd - 1
+    if (d(k+1) <= zero_hi .and. d(k) >= gap_min*d(k+1)) then
+       qr_gap_rank = k ; return
+    endif
+ enddo
+ if (nd > 0) then
+    if (d(nd) <= 1d-15) qr_gap_rank = min(qr_gap_rank, nd - 1)  ! last step stopped at round-off
+ endif
+ end function qr_gap_rank
 !-------------------------------------------------------------------------------
  subroutine pmatmul(m, k, n, A, B, C)
 !! C = A B (m x k times k x n), OpenMP over blocks of columns of B
