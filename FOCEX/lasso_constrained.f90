@@ -505,6 +505,8 @@
 !! 2 sqrt(2 dp)) (mean + 2 standard deviations of chi^2_dp), s^2 = RSS_full/(N - p_full) from the
 !! constrained least-squares fit on all resolved parameters. With exact forces s = 0: only refits
 !! that reproduce the full fit pass. info 3 with rule 1: no lam of the grid passes.
+!! rule 2 (2026-12-05, enforce_inv=5, minimal model): the lam of smallest BIC = N log(RSS/N) + p log N among
+!! the all-rows refits with lam >= the CV choice (see below).
 !! l2fac > 0 (default.params line 7; 2026-11-06, user): adds the L2 (ridge) term of a Gaussian prior,
 !! (s^2/N) sum_j x_j^2 / (2 tau_r(j)^2), tau_r = l2fac * rms of the rank-r FCs of the full least-squares
 !! fit, s^2 its residual variance (lam_2 = s^2/tau^2: Bayesian MAP with noise s and prior width tau).
@@ -529,7 +531,8 @@
 &     lam(:), el(:,:), er(:,:), mr(:), sr(:), ml(:)
  real(dp) bf(nfold), bt, lmax, rssf, s2, dp_, rssk(nlam), tfull(nker), xls(ncol), tau(8), dpen(ncol), pfull, npf(nlam), tw0
  real(dp), allocatable :: Gp(:,:), cp(:), P(:,:), cpz(:), Bm(:,:), Vb(:,:), sb(:), Mi(:,:)
- integer fold(nrow), nf(nfold), nsel(nlam), nits(nlam), nconv, i, k, f, ibest, inf0, knoise
+ integer fold(nrow), nf(nfold), nsel(nlam), nits(nlam), nconv, i, k, f, ibest, inf0, knoise, kcv
+ real(dp) bic(nlam)
  logical selall(ncol)
  allocate(w(ncol), Q(ncol,nker), Gf(nker,nker,nfold), cf(nker,nfold), G(nker,nker), c(nker), &
 &     Tl(nker,nlam), Tr(nker,nlam), lam(nlam), el(nlam,nfold), er(nlam,nfold), mr(nlam), &
@@ -656,6 +659,34 @@
  do k = 1, ibest
     if (mr(k) <= mr(ibest) + 1d-13*bt) then ; ibest = k ; exit ; endif
  enddo
+ if (rule == 2) then
+! minimal model (enforce_inv=5; 2026-12-05, user): Bayesian information criterion on the all-rows refits,
+!   BIC(k) = N log(RSS_k/N) + p_k log N,
+! p_k = effective free parameters of the refit on the support at lam_k (trace of its hat matrix, as for the
+! noise test), searched only on the sparse side of the CV choice (k <= kcv, lam >= lam_cv): the minimal model
+! is never larger than the lowest-CV-error one, and its RSS stays >= the CV model's (no interpolating fits,
+! where log RSS -> -inf). RSS gets the round-off floor 1e-13 N <b^2> of the tie rule above (exact data).
+! CV estimates the prediction error (asymptotically like AIC, penalty 2 per parameter, and keeps small
+! terms); BIC's penalty log N per parameter selects the true model when it is among the candidates and
+! N -> infinity (Schwarz, Ann. Stat. 6, 461 (1978); Shao, J. Am. Stat. Assoc. 88, 486 (1993); both cited from memory).
+    kcv = ibest
+    if (kcv == nlam) info = max(info, 3)
+    pg_fold = 0 ; pg_total = pg_done + kcv
+    call classo_path(nker, ncol, Gp, cp, Q, z0, kcv, lam(1:kcv), tol, maxit, Tl(:,1:kcv), Tr(:,1:kcv), &
+&        nsel(1:kcv), nits(1:kcv), nconv, npf(1:kcv), G)
+    if (nconv > 0) info = max(info, 2)
+    rssk = 0 ; npf(kcv+1:nlam) = 0
+    do k = 1, kcv
+       rssk(k) = rssof(Tr(:,k))
+       bic(k) = nrow*log((rssk(k) + 1d-13*nrow*bt)/nrow) + npf(k)*log(dble(nrow))
+    enddo
+    ibest = minloc(bic(1:kcv), 1)
+    write(*,'(a,i4,a,i4,a,i6,a,i6,a,f9.2,a,f9.2)') ' LASSO: minimal model (BIC): k', ibest, ' (CV choice k', kcv, &
+&      '); FCs', nsel(ibest), ' (CV:', nsel(kcv), '); free parameters', npf(ibest), ' (CV:', npf(kcv), ')'
+    if (uio > 0) write(uio,'(a,i4,a,i4,a,i6,a,i6,a,f9.2,a,f9.2)') '# minimal model (BIC): k', ibest, &
+&      '  (CV choice k', kcv, ')  FCs', nsel(ibest), ' (CV', nsel(kcv), ')  free parameters', npf(ibest), &
+&      ' (CV', npf(kcv), ')'
+ endif
  knoise = 0
  if (rule == 1) then
 ! noise test on the all-rows path (whole grid): full constrained LS fit, its noise s^2, then the
@@ -675,15 +706,15 @@
     else
        ibest = knoise
     endif
- elseif (ibest == nlam) then
+ elseif (ibest == nlam .and. rule == 0) then
     info = max(info, 3)
  endif
  lam_best = lam(ibest)
  write(*,'(a,i4,a,es10.3,a,f10.1,a)') ' LASSO progress: CV done, k', ibest, ' lam/lam_max', lam(ibest)/lmax, &
 &    '; all-rows path at', wsec()-pg_t0, ' s'
  flush(6)
- if (rule /= 1) then
-! all rows, down to lam_best
+ if (rule == 0) then
+! all rows, down to lam_best (rules 1, 2: already done above)
     pg_fold = 0 ; pg_total = pg_done + ibest
     call classo_path(nker, ncol, Gp, cp, Q, z0, ibest, lam(1:ibest), tol, maxit, Tl(:,1:ibest), &
 &        Tr(:,1:ibest), nsel(1:ibest), nits(1:ibest), nconv)
@@ -697,9 +728,12 @@
  endif
  if (uio > 0) then
     write(uio,'(a)') '#   k        lam/lam_max  CV err LASSO   CV err refit   std err   (all rows:) selected  IPM it' &
-&                    //'  [rule 1: RSS refit - RSS_full, free parameters]'
+&                    //'  [rule 1: RSS refit - RSS_full, free parameters; rule 2: RSS refit, free parameters, BIC]'
     do k = 1, nlam
-       if (rule == 1) then
+       if (rule == 2 .and. k <= kcv) then
+          write(uio,'(i5,es16.6,3es15.6,i10,i9,es15.6,f10.2,es15.6)') k, lam(k)/lmax, ml(k), mr(k), sr(k), nsel(k), &
+&               nits(k), rssk(k), npf(k), bic(k)
+       elseif (rule == 1) then
           write(uio,'(i5,es16.6,3es15.6,i10,i9,es15.6,f10.2)') k, lam(k)/lmax, ml(k), mr(k), sr(k), nsel(k), nits(k), &
 &               rssk(k) - rssf, npf(k)
        elseif (k <= ibest) then

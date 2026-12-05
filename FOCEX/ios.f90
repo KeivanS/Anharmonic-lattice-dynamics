@@ -176,10 +176,11 @@
  if (enforce_inv.eq.2) invr(4:4)='L'   ! L1 / LASSO
  if (enforce_inv.eq.3) invr(4:4)='R'   ! LASSO + least-squares refit
  if (enforce_inv.eq.4) invr(4:4)='W'   ! reweighted LASSO + refit (2026-12-02)
- if (enforce_inv.lt.0 .or. enforce_inv.gt.4) then
+ if (enforce_inv.eq.5) invr(4:4)='M'   ! minimal model: LASSO + refit, lam by the one-standard-error rule (2026-12-05)
+ if (enforce_inv.lt.0 .or. enforce_inv.gt.5) then
     write(*,*)'READ_STRUCTURE: enforce_inv must be 0 (SVD on the stacked system),'
-    write(*,*)' 1 (constrained fit in the kernel), 2 (LASSO), 3 (LASSO + refit)'
-    write(*,*)' or 4 (reweighted LASSO + refit); read ',enforce_inv
+    write(*,*)' 1 (constrained fit in the kernel), 2 (LASSO), 3 (LASSO + refit),'
+    write(*,*)' 4 (reweighted LASSO + refit) or 5 (minimal model); read ',enforce_inv
     stop
  endif
  open(ulog  ,file=fn1//fdf//it//bornflg//'_'//r4//'_'//invr//'.dat'   ,status='unknown')

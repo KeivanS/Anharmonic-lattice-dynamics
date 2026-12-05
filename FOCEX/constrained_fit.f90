@@ -199,7 +199,7 @@
  integer info, r, colrank(ncol)
  real(r15), allocatable :: xls(:), sls(:), w0(:), den(:), xprev(:)
  real(r15) err_ls, ermax_ls, sig_ls, sfloor
- integer nnz_prev, nadd, ndrop, j, nrw
+ integer nnz_prev, nadd, ndrop, j, nrw, rule
  logical, allocatable :: sel_prev(:), sel_new(:)
 
  call get_environment_variable('FOCEX_LASSO',envv)
@@ -228,8 +228,19 @@
     write(ulog,*)'LASSO: FC counts per rank',info,' differ from',ncol,'; one prior width tau for all FCs'
     colrank=1
  endif
+! enforce_inv=5 (minimal model, 2026-12-05, user): the same LASSO + refit, lam by the Bayesian information
+! criterion on the sparse side of the CV choice (rule 2 of classo_cv_res). enforce_inv=3 keeps the lam of
+! smallest CV error (more FCs, lower error). (A one-standard-error rule was tried first: on Ge and the ZnO
+! test it moved lam by at most one grid point.)
+ if(enforce_inv.eq.5) then
+    rule = 2
+    write(ulog,*)'LASSO: enforce_inv=5, minimal model: lam by BIC'
+    write(*   ,*)'LASSO: enforce_inv=5, minimal model: lam by BIC'
+ else
+    rule = lasso_rule
+ endif
  call classo_cv(nrow,ncol,nker,a,b,kernel,x0,svdcut,nfold,nlam,epsratio,1d-10,300,refit, &
- &    x,mu_opt,nnz,info,uio,lasso_rule,colrank,lasso_l2)
+ &    x,mu_opt,nnz,info,uio,rule,colrank,lasso_l2)
 ! ---- reweighted L1 (enforce_inv=4; default.params line 9 = number of rounds, 0/absent = 3; 2026-12-02, user)
 ! Round r: extra column weights v_j = 1/sqrt(w0_j |x_j| + max(w0_j s_j, sf)), x from round r-1, s the standard errors of
 ! the constrained least-squares fit on the same data, w0 the column rms (the LASSO's own scaling, so that the
