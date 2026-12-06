@@ -328,12 +328,25 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   from guards that let calculate_w3_ibz_split_sq / calculate_FGR_mpi2 be called once per
   IBZ point.
 - Delta function (2026-12-06, user: "leave the smearing option in thermacond, default being tetrahedron"): latdyn line
-  10 = `v3_store [delta_method [smear_a]]`; 0 tetrahedra (default; output byte-identical to before), 1 Gaussian,
+  10 = `v3_store [delta_method [smear_a]]`; 0 tetrahedra (default; since the symmetric rates below the old per-row form is 3), 1 Gaussian,
   2 Lorentzian, adaptive width a/sqrt12 sqrt(mean over the 3 pairs of sum_i |dv.g_i/N_i|^2), floor 0.1 1/cm
   (calculate_FGR_mpi2, contained `width`); with smearing average_degenerate_p also averages at q1. V3DELTA/input_delta
-  holds method and a (absent for tetrahedra). Checked: Ge 6^3 Gaussian/Lorentzian = the scratch runs byte for byte;
+  holds method and a (absent only for delta 3). Checked: Ge 6^3 Gaussian/Lorentzian = the scratch runs byte for byte;
   cache reused (0.3 s), recomputed on a change of method or a. Ge 300 K kappa table in runthermacond.rst: tetrahedra
   highest from 8^3 to 16^3, none converged; Lorentzian ~20 % low. Tetrahedra (shortest diagonal): Ge 4^3 job 3 isotropic.
+- Symmetric collision matrix (2026-12-06, user: "keep the variational property, no artificial tweaking"; chose
+  "symmetric tetrahedra"): delta 0, 1, 2 give one rate per process. Tetrahedra: calculate_FGR_mpi2 adds to the row's own
+  weight the weights with the 2nd and 3rd phonon as the fixed one (contained wpt, over the 24 tetrahedra around q1 from
+  tet_point_setup, tetrahedron.f90; tet_weights1 = weight_tet's body) and divides by 3. Bose factor in
+  calculate_tauRTA_mpi2: sqrt(n(n+1)) of all three (= n1 n2 (n3+1) on shell). average_degenerate_p averages at q1 too.
+  delta 3 = the old per-row tetrahedra, byte-identical to 8476854 (Ge 6^3 job 2, 4^3 job 3). input_delta written for
+  every method but 3 (old V3DELTA folders reused only with 3). Checked from TCOND_NOSYMM full-zone dumps (scratch
+  build2 + ~/PROJECTS/tcond-tests-2026-12/scripts/sym_check.py): A symmetric to 3.8e-10/2.0e-9/2.6e-9 (Ge 4,5,6^3), -A
+  PSD, rates = Python 3-node mean of the old per-row weights to 2.5e-7 (4^3), 1e-5 (5^3); full/RTA from the matrix =
+  the code's per-mode columns to 2e-4 (6^3 1.0672). Ge 6^3 300 K RTA 30.91, full 32.96; 4^3 12.613/12.677.
+  Gamma translations: the |V3|^2 = 0 rule tested grid label NC/2+1 (Gamma only on even meshes; odd meshes zeroed the
+  acoustic modes of another point, 5^3: (2/5,2/5,2/5)); now the mesh index of k = 0 (apply_v3_weights, FGR). The
+  unused legacy routines (Pmatrix4, calculate_v3sq_delta, calculate_FGR) keep the old test.
 - Job 3 solver default (2026-12-06, user: GMRES "should be the default"): latdyn line 9 = 0 -> matrix-free GMRES (as 2),
   1 -> the old iteration (was 0). Ge 6^3 100-300 K: GMRES 11 products/T, = job 2 in all digits, 19 s; iteration 22-27
   steps, 37 s, last digit off. Checked: new 0 = old 2 and new 1 = old 0 byte for byte (kappa_vs_T); job 2 unchanged.

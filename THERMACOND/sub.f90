@@ -7290,11 +7290,13 @@ real(8) cputim0, cputim1, cputim2, cputim3, cputim0_wall, cputim1_wall, wtime
 real(8) omega1, V3sq1!,v33sq_8((ksubset(2)-ksubset(1)+1)*nkc*ndn*ndn*ndn)
 real(8) F_arbi(nkc)
 ! Delta function of energy conservation (latdyn.params line 10, values 2 and 3; 2026-12-06): delta_method 0
-! tetrahedra (default), 1 Gaussian, 2 Lorentzian with the adaptive width sigma = a/sqrt(12) sqrt(<|dv.g_i/N_i|^2>),
+! tetrahedra with one rate per process (default; see the symmetric step after each tetrahedron loop), 3 the
+! tetrahedra of each row alone (before 2026-12-06; not symmetric), 1 Gaussian, 2 Lorentzian with the adaptive width sigma = a/sqrt(12) sqrt(<|dv.g_i/N_i|^2>),
 ! the mean over the three phonon pairs (ab, bc, ca) of the triplet, so every view of a process has the same width
 ! (function width below); a = smear_a, floor smin = 0.1 1/cm.
 integer idelta
 real(8) sa,smin,sg,arg,vv(3,3),gn(3,3),dwq
+integer ipr(nkc),imr(nkc),ngam,ig1,jg1,kg1   ! mesh indices of q1+q2, q1-q2 for q2 = kpc(w) (symmetric tetrahedra)
 real(8) delta_g,delta_l
 !*****real(8), allocatable :: P1sm(:,:,:,:,:), P2sm(:,:,:,:,:)  ! v33sq_5(:,:,:,:,:), 
 ! P1sm and P2sm are v33sq*delta(proc1) and v33sq*delta(proc2)
@@ -7379,9 +7381,20 @@ nv3_2=nv3oi
 !*****allocate(P2sm(ksub_size2,nkc,ndn,ndn,ndn))
 
 
+! mesh index of Gamma, for the rule |V3|^2 = 0 when the 2nd or 3rd phonon is one of its 3 translations (acoustic
+! sum rule). Until 2026-12-06 the rule tested the grid label NC/2+1, which is Gamma only for even meshes (odd meshes
+! start at Gamma, label 1): on odd meshes it zeroed the acoustic modes of a point k /= 0 instead (5^3: (2/5,2/5,2/5)).
+q1=0 ; call get_k_info(q1,NC,ngam,ig1,jg1,kg1,g1,g2,g3,inside)
+if (idelta.eq.0 .and. ntp.eq.0) call tet_point_setup()   ! tetrahedra around a point (symmetric rates)
 do n1=1,ksub_size2
 
     i=mapinv(n1+k_shift)   ! n1 is the ibz index, i is the FBZ index
+    if (idelta.eq.0) then
+       do w=1,nkc
+          call get_k_info(kpc(:,i)+kpc(:,w),NC,ipr(w),i3,j3,k3,g1,g2,g3,inside)
+          call get_k_info(kpc(:,i)-kpc(:,w),NC,imr(w),i3,j3,k3,g1,g2,g3,inside)
+       enddo
+    endif
 
     laF1_loop: do ii=1,ndn
 
@@ -7424,10 +7437,10 @@ do n1=1,ksub_size2
 
                 V3sq1=v33s8(n1,j,ii,jj,kk) * (2*pi)**2 / nkc
            !     write(*,*)'v3sq1',v3sq1
-                if (jj<=3 .and. i2.eq.NC(1)/2+1 .and. j2.eq.NC(2)/2+1 .and. k2.eq.NC(3)/2+1 ) then  ! Acoustic modes at Gamma point
+                if (jj<=3 .and. nk2.eq.ngam) then  ! Acoustic modes at Gamma point
                     V3sq1=0.0                                                                        ! to enforce matrix_elt = 0
                 endif
-                if (kk<=3 .and. i3.eq.NC(1)/2+1 .and. j3.eq.NC(2)/2+1 .and. k3.eq.NC(3)/2+1 ) then
+                if (kk<=3 .and. nk3_proc1.eq.ngam) then
                     V3sq1=0.0
                 endif
 
@@ -7436,7 +7449,7 @@ do n1=1,ksub_size2
             enddo
            endif
 
-            if (idelta.gt.0) then
+            if (idelta.eq.1 .or. idelta.eq.2) then
                do w=1,nkc
                   q3_proc1=kpc(:,i)+kpc(:,w)
                   call get_k_info(q3_proc1,NC,nk3_proc1,i3,j3,k3,g1,g2,g3,inside1)
@@ -7473,6 +7486,17 @@ do n1=1,ksub_size2
                    P1smpi(n1,w,ii,jj,kk) = P1smpi(n1,w,ii,jj,kk) + tet(j_tet)%p(k_tet)%c/6d0 * F_arbi(w) 
                enddo
            enddo
+           ! symmetric rate (delta 0): the process a+b->c (a = q1 ii, b = q2 jj, c = q1+q2 kk) gets the mean of the
+           ! three tetrahedron weights with a (above), b and c as the fixed phonon (wpt), so the rows of a, b and c
+           ! carry the same rate. b fixed: delta(w_b - [w_c(q3+d) - w_a(q1+d)]); c fixed: delta(w_c - [w_a(q1+d) + w_b(q2-d)]),
+           ! both summed over the tetrahedra around q1 (d = their corner offsets).
+           if (idelta.eq.0) then
+              do w=1,nkc
+                 P1smpi(n1,w,ii,jj,kk) = ( P1smpi(n1,w,ii,jj,kk) + F_arbi(w) * &
+                    ( wpt(ipr(w),kk,1d0, i,ii,-1d0, .false., frequency(w,jj)) &
+                    + wpt(i,ii,1d0, w,jj,1d0, .true., frequency(ipr(w),kk)) ) ) / 3
+              enddo
+           endif
             endif
 
 
@@ -7501,10 +7525,10 @@ do n1=1,ksub_size2
 
 
                 V3sq1=v33s8(n1,j,ii,jj,kk) * (2*pi)**2 / nkc
-                if (jj<=3 .and. i2n.eq.NC(1)/2+1 .and. j2n.eq.NC(2)/2+1 .and. k2n.eq.NC(3)/2+1 ) then  ! Acoustic modes at Gamma point
+                if (jj<=3 .and. nk2n.eq.ngam) then  ! Acoustic modes at Gamma point
                     V3sq1=0.0                                                                        ! to enforce matrix_elt = 0
                 endif
-                if (kk<=3 .and. i3.eq.NC(1)/2+1 .and. j3.eq.NC(2)/2+1 .and. k3.eq.NC(3)/2+1 ) then
+                if (kk<=3 .and. nk3_proc2.eq.ngam) then
                     V3sq1=0.0
                 endif
 
@@ -7513,7 +7537,7 @@ do n1=1,ksub_size2
             enddo
            endif
 
-            if (idelta.gt.0) then
+            if (idelta.eq.1 .or. idelta.eq.2) then
                do w=1,nkc
                   q3_proc2=kpc(:,i)-kpc(:,w)
                   call get_k_info(q3_proc2,NC,nk3_proc2,i3,j3,k3,g1,g2,g3,inside1)
@@ -7550,6 +7574,16 @@ do n1=1,ksub_size2
                    P2smpi(n1,w,ii,jj,kk) = P2smpi(n1,w,ii,jj,kk) + tet(j_tet)%p(k_tet)%c/6d0 * F_arbi(w)
                enddo
            enddo
+           ! symmetric rate (delta 0): the decay a -> b + c' (b = q2 jj, c' = p = q1-q2 kk) is the process b+c'->a,
+           ! fixed a above; b fixed: delta(w_b - [w_a(q1+d) - w_c'(p+d)]) around p; c' fixed:
+           ! delta(w_c' - [w_a(q1+d) - w_b(q2+d)]) around q2.
+           if (idelta.eq.0) then
+              do w=1,nkc
+                 P2smpi(n1,w,ii,jj,kk) = ( P2smpi(n1,w,ii,jj,kk) + F_arbi(w) * &
+                    ( wpt(i,ii,1d0, imr(w),kk,-1d0, .false., frequency(w,jj)) &
+                    + wpt(i,ii,1d0, w,jj,-1d0, .false., frequency(imr(w),kk)) ) ) / 3
+              enddo
+           endif
             endif
 
            enddo laF3_loop
@@ -7621,6 +7655,28 @@ contains
  s2=s2/3
  width=max(smin, sa*sqrt(s2)*dwq/sqrt(12d0))
  end function width
+
+ real(8) function wpt(b1,l1,s1,b2,l2,s2,neg2,et)
+!! Tetrahedron weight of one mesh point (2026-12-06, symmetric rates): sum over the ntp tetrahedra around it of the
+!! weight of the point itself (corner tp_ctr) for delta(et - E), E at the corner with offset d being
+!! s1 frequency(b1+d, l1) + s2 frequency(b2+d', l2), d' = d, or -d if neg2; divided by 6 as the loops above.
+!! In: b1, b2 mesh indices, l1, l2 bands, s1, s2 = +-1, et the energy (1/cm). Uses module tetrahedron tables
+!! (tet_point_setup) and frequency; no side effects.
+ integer, intent(in) :: b1,l1,b2,l2
+ real(8), intent(in) :: s1,s2,et
+ logical, intent(in) :: neg2
+ integer t,j,d,d2
+ real(8) en(4),c(4)
+ wpt=0
+ do t=1,ntp
+    do j=1,4
+       d=tp_cor(j,t) ; d2=d ; if (neg2) d2=tp_neg(d)
+       en(j)=s1*frequency(tp_nb(d,b1),l1)+s2*frequency(tp_nb(d2,b2),l2)
+    enddo
+    call tet_weights1(en,et,c)
+    wpt=wpt+c(tp_ctr(t))/6d0
+ enddo
+ end function wpt
 end subroutine calculate_FGR_mpi2
 
 
@@ -8256,11 +8312,18 @@ nkI1_loop: do ibz=1,ksubsize3
 
 
                 F_arbi(j)=dist(i,ii)*dist(j,jj)*(dist(nk3_proc1,kk)+1)   ! no 2pi at the front since delta is in linear frequency.
+                ! 2026-12-06: with one rate per process (delta_method 0, 1, 2) the Bose factor is the geometric mean
+                ! sqrt(n(n+1)) of the three phonons, symmetric in them, so the collision matrix is symmetric (variational).
+                ! It equals n1 n2 (n3+1) and n1 (n2+1)(n3+1) where energy is conserved exactly; legacy tetrahedra (3) keep those.
+                if (delta_method.ne.3) F_arbi(j)=sqrt(dist(i,ii)*(dist(i,ii)+1)*dist(j,jj)*(dist(j,jj)+1) &
+                                                     *dist(nk3_proc1,kk)*(dist(nk3_proc1,kk)+1))
            !***     P1(ibz,j,ii,jj,kk) = P1sm(ibz-k_shift,j,ii,jj,kk) * F_arbi(j)    
                     P1(ibz,j,ii,jj,kk) = P1smpi(ibz,j,ii,jj,kk) * F_arbi(j)
                    ! P1(ibz,j,ii,jj,kk) = P1smpi(ibz-k_shift,j,ii,jj,kk) * F_arbi(j)
                    
                 F_arbi(j)=dist(i,ii)*(dist(j,jj)+1)*(dist(nk3_proc2,kk)+1)   
+                if (delta_method.ne.3) F_arbi(j)=sqrt(dist(i,ii)*(dist(i,ii)+1)*dist(j,jj)*(dist(j,jj)+1) &
+                                                     *dist(nk3_proc2,kk)*(dist(nk3_proc2,kk)+1))
            !***     P2(ibz,j,ii,jj,kk) = P2sm(ibz-k_shift,j,ii,jj,kk) * F_arbi(j)     
                     P2(ibz,j,ii,jj,kk) = P2smpi(ibz,j,ii,jj,kk) * F_arbi(j)
                  !   P2(ibz,j,ii,jj,kk) = P2smpi(ibz-k_shift,j,ii,jj,kk) * F_arbi(j)

@@ -87,7 +87,7 @@ Input files
        0             # 7  0 quantum (Bose-Einstein), 1 classical occupations
        2             # 8  job (below)
        0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 matrix-free GMRES, 1 iteration
-       0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory [delta: 0 tetrahedra, 1 Gaussian, 2 Lorentzian [width factor a]]
+       0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory [delta: 0 tetrahedra, 1 Gaussian, 2 Lorentzian, 3 legacy tetrahedra [width factor a]]
        0 0 0         # 11 elastic scattering: isotopes (natural abundances), FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
        100000        # 13 sample length (microns)
@@ -120,11 +120,21 @@ Input files
     **Delta function (line 10, optional values 2 and 3).** 0 (default, also when absent): tetrahedra.
     1 Gaussian, 2 Lorentzian, with the adaptive width ``sigma = a/sqrt(12) [mean over the three phonon
     pairs of the process of sum_i |(v - v').g_i/N_i|^2]^(1/2)`` (velocity differences times the mesh steps,
-    floor 0.1 1/cm; a defaults to 1). The width is the same in every row that contains the process, so each
-    process has one rate (Ge 6x6x6: the full-zone matrix with symmetric Bose factors is symmetric to 2e-8;
-    with the code's factors, equal to them only on shell, to 1.4e-2). Example: ``1 1`` keeps V3*delta in memory and uses a
-    Gaussian. Use the tetrahedra unless you want to compare: for Ge they are closer to the converged
-    value from 8x8x8 to 14x14x14, and a Lorentzian is far too low (see "How it is computed").
+    floor 0.1 1/cm; a defaults to 1). 3: the tetrahedra as before 6 December 2026 (below).
+    With 0, 1 and 2 every three-phonon process has one rate, the same in each of the rows that contain it,
+    and the occupation factor is ``sqrt(n(n+1))`` of all three phonons (equal to the usual
+    ``n1 n2 (n3+1)`` where energy is conserved exactly). The full-zone collision matrix is then symmetric
+    and negative semidefinite, so the solution is variational (it maximises the functional
+    ``2 b.F - F.(-A) F``). With tetrahedra the rate of a process is the mean of the three tetrahedron
+    integrals that take each of its phonons in turn as the fixed one (for 1 and 2 the width is the same in
+    each row already). Checked on Ge from full-zone dumps: matrix symmetric to 4e-10 (4x4x4), 2e-9 (5x5x5),
+    3e-9 (6x6x6), no negative eigenvalue; the rates equal an independent calculation from the per-row
+    weights to 2.5e-7 (4x4x4) and 1e-5 (5x5x5). With 3 each row integrates the delta function over its own variables, so the
+    matrix is not symmetric (off-diagonal asymmetry about 0.35, not decreasing with the mesh: 0.36, 0.36,
+    0.32, 0.38, 0.36, 0.35 for 4x4x4 to 9x9x9) and there is no variational principle.
+    Example: ``1 1`` keeps V3*delta in memory and uses a Gaussian. Use the tetrahedra unless you want to
+    compare: for Ge they are closer to the converged value from 8x8x8 to 14x14x14, and a Lorentzian is
+    far too low (see "How it is computed").
 
     **Solving the BTE (line 9).** Both jobs solve the same linear system M F = RHS in the
     irreducible zone, where M F is the scattering operator applied to F (one pass over all
@@ -140,8 +150,8 @@ Input files
     * job 2, ``0`` GMRES or ``1`` SVD on the stored matrix (size (3 x modes x irreducible
       points)^2, on rank 0).
 
-    All give the same solution (Ge 6x6x6, 300 K: 32.49 W/mK). The matrix is not symmetric (the
-    tetrahedron weights), so conjugate gradients do not apply. GMRES settings:
+    All give the same solution. GMRES works whether or not the matrix is symmetric (with line 10 = 3
+    it is not); it is used for all delta functions. GMRES settings:
     ``TCOND_GMRES_TOL``, ``TCOND_GMRES_RESTART`` (40), ``TCOND_GMRES_MAXMV`` (400).
 
     .. note:: Before version 2.3 the job-2 collision matrix was wrong (Ge 6x6x6, 300 K: 29.54
@@ -325,9 +335,17 @@ How it is computed
   ======  ==============  ==============  ==============
 
   None is converged at 14-16; all still rise, and the tetrahedra are the highest from 8 on, hence the
-  closest if all three tend to the same limit. The Lorentzian's tails lower kappa by about 20 %. With smearing the scattering weights are
-  also averaged over the degenerate modes at the first phonon (their velocities, hence widths, depend on
-  the basis); with tetrahedra it changes no printed result (checked 6x6x6 to 14x14x14) and is not done.
+  closest if all three tend to the same limit. The Lorentzian's tails lower kappa by about 20 %. The
+  table was computed before the one-rate-per-process form (tetrahedra as line 10 = 3, smearing with the
+  occupation factors of each row); with it Ge 6x6x6, 300 K gives RTA 30.91, full 32.96 W/mK (tetrahedra).
+  With 0, 1 and 2 the scattering weights are also averaged over the degenerate modes at the first phonon:
+  the rate depends on quantities there that differ between degenerate partners (velocities in the
+  width; frequencies at the neighbouring mesh points in the tetrahedron weights). With 3 this changes
+  no printed result (checked 6x6x6 to 14x14x14) and is not done.
+* Translations at Gamma: ``|V3|^2`` is set to 0 when the second or third phonon is one of the three
+  rigid translations at Gamma (acoustic sum rule). Before 6 December 2026 the test used the grid label of
+  Gamma of even meshes, so on odd meshes it removed instead the acoustic modes of another point
+  (5x5x5: k = (2/5, 2/5, 2/5) in mesh units), with all values of line 10; even meshes were not affected.
 * Irreducible zone: the stars use the Laue group of the crystal (its point group and
   inversion); the representative of each star is the image in the first Brillouin zone
   furthest along a fixed generic direction, so the irreducible points fill one wedge
@@ -508,11 +526,11 @@ As of November 2026:
 * the per-band files (``kappa_RTA.dat``, ``kappa_iter.dat``, ``kappa_direct.dat``,
   ``distribution_F.dat``) are per mode and depend on the degenerate basis; the totals in
   ``kappa_vs_T.dat`` do not;
-* the full-zone collision matrix is not symmetric with tetrahedra: each of the rows that contain a
-  process integrates its delta function over different variables (Ge, off-diagonal asymmetry 0.32 on
-  6x6x6, 0.36 on 8x8x8). Since 6 December 2026 it has the crystal's point symmetry (the tetrahedra
-  before did not: Ge 4x4x4 job 3 was anisotropic by 0.24 %, now isotropic to all printed digits). The
-  solvers (GMRES, iteration) do not need a symmetric matrix;
+* with line 10 = 3 (the tetrahedra before 6 December 2026) the full-zone collision matrix is not
+  symmetric (each of the rows that contain a process integrates its delta function over different
+  variables); the default 0 and the smearing options give a symmetric matrix (see line 10). The
+  tetrahedra have the crystal's point symmetry since 6 December 2026 (before, Ge 4x4x4 job 3 was
+  anisotropic by 0.24 %);
 * before 22 October 2026 the k-point symmetry was wrong for hexagonal, trigonal, monoclinic
   and triclinic cells.
 
@@ -527,6 +545,11 @@ After 2.3 (not tagged)
    values 2 and 3); tetrahedra stay the default and give the same output as before.
    2026-12-06: job 3 uses matrix-free GMRES by default (line 9 = 0, as 2 before); the iteration is now
    line 9 = 1.
+   2026-12-06: one rate per three-phonon process (mean of the three tetrahedron integrals) and the
+   occupation factor sqrt(n(n+1)) of all three phonons, for tetrahedra and smearing: the collision matrix
+   is symmetric and the solution variational. The earlier tetrahedra are line 10 = 3 (output as before).
+   V3DELTA folders without ``input_delta`` (made before) are reused only with 3. Odd meshes: the
+   translations at Gamma were taken at the wrong point (all methods); fixed.
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it
