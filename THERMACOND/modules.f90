@@ -790,6 +790,8 @@ end module exactBTE2
  real(8) v3_threshold,const33, conv_error , conv_max_error, conv_max_diff, conv_diff, conv_diff_kap, conv_max_diff_kap,conv_iter,update_mix   ! sy added conv_norm, conv_max, update
  integer ksub_size
  integer solver_direct, v3_store   ! latdyn.params lines 9 and 10
+ integer :: delta_method = 0       ! latdyn line 10, value 2 (2026-12-06): 0 tetrahedra, 1 Gaussian, 2 Lorentzian
+ real(8) :: smear_a = 1d0          ! latdyn line 10, value 3: factor a of the adaptive smearing width
  character(99) v3path
 
  contains

@@ -7264,6 +7264,8 @@ use constants
 use phi3
 use lattice
 use tetrahedron
+use eigen, only : veloc
+use geometry, only : v2a
 use kpoints
 
 implicit none
@@ -7287,10 +7289,20 @@ integer uQ, nv3_2,unt,nv3oi,s
 real(8) cputim0, cputim1, cputim2, cputim3, cputim0_wall, cputim1_wall, wtime
 real(8) omega1, V3sq1!,v33sq_8((ksubset(2)-ksubset(1)+1)*nkc*ndn*ndn*ndn)
 real(8) F_arbi(nkc)
+! Delta function of energy conservation (latdyn.params line 10, values 2 and 3; 2026-12-06): delta_method 0
+! tetrahedra (default), 1 Gaussian, 2 Lorentzian with the adaptive width sigma = a/sqrt(12) sqrt(<|dv.g_i/N_i|^2>),
+! the mean over the three phonon pairs (ab, bc, ca) of the triplet, so every view of a process has the same width
+! (function width below); a = smear_a, floor smin = 0.1 1/cm.
+integer idelta
+real(8) sa,smin,sg,arg,vv(3,3),gn(3,3),dwq
+real(8) delta_g,delta_l
 !*****real(8), allocatable :: P1sm(:,:,:,:,:), P2sm(:,:,:,:,:)  ! v33sq_5(:,:,:,:,:), 
 ! P1sm and P2sm are v33sq*delta(proc1) and v33sq*delta(proc2)
 
 nx=NC(1); ny=NC(2); nz=NC(3)
+idelta=delta_method ; sa=smear_a ; smin=0.1d0
+gn(:,1)=v2a(g1)/nx ; gn(:,2)=v2a(g2)/ny ; gn(:,3)=v2a(g3)/nz
+dwq=1d8/(2*pi)     ! (v/c) . q (1/A, with 2 pi) -> 1/cm
 unt=9400
 
 if (.not.allocated(dist)) call allocate_iter(nibz,nkc,ndn)
@@ -7382,7 +7394,7 @@ do n1=1,ksub_size2
 ! tetrahedron): every thread fills and weights its own copy, taken from the master's (copyin).
 !$omp parallel do collapse(2) copyin(tet) schedule(dynamic) &
 !$omp&   private(jj,kk,j,j_tet,k_tet,w,q1,q2,q2n,q3,q3_proc1,q3_proc2,nk2,i2,j2,k2,nk2n,i2n,j2n,k2n, &
-!$omp&           nk3,i3,j3,k3,nk3_proc1,nk3_proc2,inside,inside1,inside2,V3sq1,F_arbi)
+!$omp&           nk3,i3,j3,k3,nk3_proc1,nk3_proc2,inside,inside1,inside2,V3sq1,F_arbi,arg,sg,vv)
            laF2_loop: do jj=1,ndn
            laF3_loop: do kk=1,ndn
 
@@ -7424,6 +7436,17 @@ do n1=1,ksub_size2
             enddo
            endif
 
+            if (idelta.gt.0) then
+               do w=1,nkc
+                  q3_proc1=kpc(:,i)+kpc(:,w)
+                  call get_k_info(q3_proc1,NC,nk3_proc1,i3,j3,k3,g1,g2,g3,inside1)
+                  arg=omega1+frequency(w,jj)-frequency(nk3_proc1,kk)
+                  vv(:,1)=veloc(:,ii,i) ; vv(:,2)=veloc(:,jj,w) ; vv(:,3)=veloc(:,kk,nk3_proc1)
+                  sg=width(vv)
+                  if (idelta.eq.1) then ; P1smpi(n1,w,ii,jj,kk)=P1smpi(n1,w,ii,jj,kk)+F_arbi(w)*delta_g(arg,sg)
+                  else ; P1smpi(n1,w,ii,jj,kk)=P1smpi(n1,w,ii,jj,kk)+F_arbi(w)*delta_l(arg,sg) ; endif
+               enddo
+            else
             ! eigen_tet: set omega2+omega3
             do j_tet=1,nkc*6                       !iterate over all tetrahedrons
                do k_tet=1,4                                         !iterate over four corners of tetrahedron
@@ -7450,6 +7473,7 @@ do n1=1,ksub_size2
                    P1smpi(n1,w,ii,jj,kk) = P1smpi(n1,w,ii,jj,kk) + tet(j_tet)%p(k_tet)%c/6d0 * F_arbi(w) 
                enddo
            enddo
+            endif
 
 
            ! process 2
@@ -7489,6 +7513,17 @@ do n1=1,ksub_size2
             enddo
            endif
 
+            if (idelta.gt.0) then
+               do w=1,nkc
+                  q3_proc2=kpc(:,i)-kpc(:,w)
+                  call get_k_info(q3_proc2,NC,nk3_proc2,i3,j3,k3,g1,g2,g3,inside1)
+                  arg=omega1-frequency(w,jj)-frequency(nk3_proc2,kk)
+                  vv(:,1)=veloc(:,ii,i) ; vv(:,2)=veloc(:,jj,w) ; vv(:,3)=veloc(:,kk,nk3_proc2)
+                  sg=width(vv)
+                  if (idelta.eq.1) then ; P2smpi(n1,w,ii,jj,kk)=P2smpi(n1,w,ii,jj,kk)+F_arbi(w)*delta_g(arg,sg)
+                  else ; P2smpi(n1,w,ii,jj,kk)=P2smpi(n1,w,ii,jj,kk)+F_arbi(w)*delta_l(arg,sg) ; endif
+               enddo
+            else
             ! eigen_tet: set omega2+omega3
             do j_tet=1,nkc*6                       !iterate over all tetrahedrons
                do k_tet=1,4                                         !iterate over four corners of tetrahedron
@@ -7515,6 +7550,7 @@ do n1=1,ksub_size2
                    P2smpi(n1,w,ii,jj,kk) = P2smpi(n1,w,ii,jj,kk) + tet(j_tet)%p(k_tet)%c/6d0 * F_arbi(w)
                enddo
            enddo
+            endif
 
            enddo laF3_loop
            enddo laF2_loop
@@ -7566,6 +7602,25 @@ enddo
 
 
 
+contains
+ real(8) function width(v)
+!! Adaptive smearing width (1/cm) of a triplet, the same in all four views of the process (so that the collision
+!! matrix stays symmetric): sigma = a/sqrt(12) sqrt(mean over the pairs (b,c),(c,a),(a,b) of sum_i |dv.g_i/N_i|^2),
+!! dv the difference of the two group velocities, g_i/N_i the mesh steps; floor smin.
+!! In: v(3,3) group velocities (units of c) of a (the row, q1), b (q2 of the sum), c (q1 +- q2).
+!! Uses sa, smin, gn, dwq of the host.
+ real(8), intent(in) :: v(3,3)
+ integer m,p,q
+ real(8) s2,d(3)
+ s2=0
+ do m=1,3
+    p=mod(m,3)+1 ; q=mod(m+1,3)+1          ! m=1: (2,3) = (b,c); m=2: (3,1); m=3: (1,2)
+    d=v(:,p)-v(:,q)
+    s2=s2+sum(matmul(d,gn)**2)
+ enddo
+ s2=s2/3
+ width=max(smin, sa*sqrt(s2)*dwq/sqrt(12d0))
+ end function width
 end subroutine calculate_FGR_mpi2
 
 

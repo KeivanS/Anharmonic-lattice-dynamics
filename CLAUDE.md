@@ -327,6 +327,13 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   in git history before that). The physics routines in sub.f90 are unchanged apart
   from guards that let calculate_w3_ibz_split_sq / calculate_FGR_mpi2 be called once per
   IBZ point.
+- Delta function (2026-12-06, user: "leave the smearing option in thermacond, default being tetrahedron"): latdyn line
+  10 = `v3_store [delta_method [smear_a]]`; 0 tetrahedra (default; output byte-identical to before), 1 Gaussian,
+  2 Lorentzian, adaptive width a/sqrt12 sqrt(mean over the 3 pairs of sum_i |dv.g_i/N_i|^2), floor 0.1 1/cm
+  (calculate_FGR_mpi2, contained `width`); with smearing average_degenerate_p also averages at q1. V3DELTA/input_delta
+  holds method and a (absent for tetrahedra). Checked: Ge 6^3 Gaussian/Lorentzian = the scratch runs byte for byte;
+  cache reused (0.3 s), recomputed on a change of method or a. Ge 300 K kappa table in runthermacond.rst: tetrahedra
+  highest from 8^3 to 16^3, none converged; Lorentzian ~20 % low. Tetrahedra (shortest diagonal): Ge 4^3 job 3 isotropic.
 - FIXED 2026-11-25 (THERMACOND 2.3; user: "it should at least be consistent with the iterative method"): the job-2
   collision matrix (CollisionMatrix_mpi) interchanged the second- and third-phonon mode indices in the F(q1 +- q2)
   terms (P1(n1,q2-q1,l1,l2,l3) for P1(n1,q2-q1,l1,l3,l2); P1(ibz,q2,l1,l2@q2,l3@q1+q2), P2 l3@q1-q2) and kept only -Q in

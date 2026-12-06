@@ -87,7 +87,7 @@ Input files
        0             # 7  0 quantum (Bose-Einstein), 1 classical occupations
        2             # 8  job (below)
        0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES
-       0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory
+       0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory [delta: 0 tetrahedra, 1 Gaussian, 2 Lorentzian [width factor a]]
        0 0 0         # 11 elastic scattering: isotopes (natural abundances), FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
        100000        # 13 sample length (microns)
@@ -108,13 +108,23 @@ Input files
               storing the collision matrix (line 9: 2 GMRES, recommended; 0 iteration)
     ========= ===============================================================================
 
-    V3*delta (the three-phonon matrix elements times the tetrahedron weights) does not
+    V3*delta (the three-phonon matrix elements times the delta-function weights) does not
     depend on temperature and is computed once. With line 10 = 0 it is written to
     ``V3DELTA/``, one file per irreducible k-point, and a later run on the same mesh
     reads it back instead of recomputing it: a new temperature range, or job 3 after
     job 2, then costs seconds instead of the V3 time. ``V3DELTA/`` keeps copies of the
     ``lat_fc.dat``, ``fc2.dat``, ``fc3.dat``, ``structure.params`` and ``dielectric.params``
-    it was made from; if any of them has changed, it is computed again.
+    it was made from (and, for a smeared delta, the method and a in ``input_delta``); if any of them
+    has changed, it is computed again.
+
+    **Delta function (line 10, optional values 2 and 3).** 0 (default, also when absent): tetrahedra.
+    1 Gaussian, 2 Lorentzian, with the adaptive width ``sigma = a/sqrt(12) [mean over the three phonon
+    pairs of the process of sum_i |(v - v').g_i/N_i|^2]^(1/2)`` (velocity differences times the mesh steps,
+    floor 0.1 1/cm; a defaults to 1). The width is the same in every row that contains the process, so each
+    process has one rate (Ge 6x6x6: the full-zone matrix with symmetric Bose factors is symmetric to 2e-8;
+    with the code's factors, equal to them only on shell, to 1.4e-2). Example: ``1 1`` keeps V3*delta in memory and uses a
+    Gaussian. Use the tetrahedra unless you want to compare: for Ge they are closer to the converged
+    value from 8x8x8 to 14x14x14, and a Lorentzian is far too low (see "How it is computed").
 
     **Solving the BTE (line 9).** Both jobs solve the same linear system M F = RHS in the
     irreducible zone, where M F is the scattering operator applied to F (one pass over all
@@ -299,6 +309,24 @@ How it is computed
   (on fcc 1.9 times the shortest one), so the conductivity of a cubic crystal came out slightly
   anisotropic (Ge 6x6x6: up to 0.14 %); now it is isotropic, and Ge 6x6x6 at 300 K gives RTA 30.74, full
   32.47 W/mK (was 30.99 and 32.56).
+* Delta function (line 10): Ge, 300 K, kappa (W/mK, RTA / full) against the mesh, tetrahedra and the
+  adaptive smearing of line 10 with a = 1:
+
+  ======  ==============  ==============  ==============
+  mesh    tetrahedra      Gaussian        Lorentzian
+  ======  ==============  ==============  ==============
+  6       30.74 / 32.47   33.53 / 35.60   27.51 / 29.11
+  8       50.01 / 52.12   44.07 / 46.55   35.17 / 37.24
+  10      51.59 / 54.08   48.45 / 51.03   38.85 / 41.16
+  12      52.70 / 55.49   51.26 / 54.05   41.13 / 43.64
+  14      56.40 / 59.33   53.41 / 56.40   42.90 / 45.53
+  16      58.37 / 61.32
+  ======  ==============  ==============  ==============
+
+  None is converged at 14-16; all still rise, and the tetrahedra are the highest from 8 on, hence the
+  closest if all three tend to the same limit. The Lorentzian's tails lower kappa by about 20 %. With smearing the scattering weights are
+  also averaged over the degenerate modes at the first phonon (their velocities, hence widths, depend on
+  the basis); with tetrahedra it changes no printed result (checked 6x6x6 to 14x14x14) and is not done.
 * Irreducible zone: the stars use the Laue group of the crystal (its point group and
   inversion); the representative of each star is the image in the first Brillouin zone
   furthest along a fixed generic direction, so the irreducible points fill one wedge
@@ -479,12 +507,11 @@ As of November 2026:
 * the per-band files (``kappa_RTA.dat``, ``kappa_iter.dat``, ``kappa_direct.dat``,
   ``distribution_F.dat``) are per mode and depend on the degenerate basis; the totals in
   ``kappa_vs_T.dat`` do not;
-* the iterative result for Ge 4x4x4 is anisotropic by 0.24 % (zz high), independently of the
-  basis, while the RTA is exactly isotropic: the collision kernel does not have the full
-  symmetry (tetrahedron orientation), see the next item;
-* the collision matrix is not symmetric (Ge: 6.5 % on 6x6x6, 5.2 % on 8x8x8): the tetrahedron
-  weights of a process are computed from one phonon's point of view, and the tetrahedra do not
-  have the crystal's point symmetry;
+* the full-zone collision matrix is not symmetric with tetrahedra: each of the rows that contain a
+  process integrates its delta function over different variables (Ge, off-diagonal asymmetry 0.32 on
+  6x6x6, 0.36 on 8x8x8). Since 6 December 2026 it has the crystal's point symmetry (the tetrahedra
+  before did not: Ge 4x4x4 job 3 was anisotropic by 0.24 %, now isotropic to all printed digits). The
+  solvers (GMRES, iteration) do not need a symmetric matrix;
 * before 22 October 2026 the k-point symmetry was wrong for hexagonal, trigonal, monoclinic
   and triclinic cells.
 
@@ -495,6 +522,8 @@ After 2.3 (not tagged)
    2026-12-06: tetrahedra about the shortest main diagonal of the mesh cell, corner weights in double
    precision, and no NaN when two corners of a tetrahedron have exactly the same energy (see "How it is
    computed").
+   2026-12-06: Gaussian or Lorentzian delta function with an adaptive width as an option (latdyn line 10,
+   values 2 and 3); tetrahedra stay the default and give the same output as before.
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it

@@ -548,6 +548,7 @@
  character(len=*), parameter :: inputs(5) = [character(len=17) :: 'lat_fc.dat','fc2.dat', &
      'fc3.dat','structure.params','dielectric.params']
  character(len=:), allocatable :: a,b
+ character(64) dkey
  logical ea,eb,same,old
  integer n,u,kk
  same=.true.
@@ -556,6 +557,16 @@
     call read_whole(trim(v3dir)//'input_'//trim(inputs(n)),b,eb)
     if ((ea.neqv.eb) .or. (a.ne.b) .or. (len(a).ne.len(b))) same=.false.
  enddo
+! the delta function (latdyn line 10, values 2, 3): file input_delta only for a smeared delta, so V3DELTA
+! folders made with tetrahedra (before 2026-12-06 or since) stay valid for tetrahedra
+ dkey=' '
+ if (delta_method.gt.0) write(dkey,'(a,i2,a,es23.15)')'delta',delta_method,' a',smear_a
+ call read_whole(trim(v3dir)//'input_delta',b,eb)
+ if (delta_method.eq.0) then
+    if (eb) same=.false.
+ else
+    if (.not.eb) then ; same=.false. ; else ; if (b.ne.trim(dkey)) same=.false. ; endif
+ endif
  if (same) then
     write(ulog,*)' V3DELTA: made from the same lat_fc/fc2/fc3/structure/dielectric files; its points are reused if on this mesh'
     return
@@ -570,8 +581,8 @@
     endif
  enddo
  if (old) then
-    write(ulog,*)' V3DELTA: made from other lat_fc/fc2/fc3/structure/dielectric files: removed, recomputed'
-    write(*,*)' V3DELTA was made from other lat_fc/fc2/fc3/structure/dielectric files: recomputed'
+    write(ulog,*)' V3DELTA: made from other lat_fc/fc2/fc3/structure/dielectric files or delta function: removed, recomputed'
+    write(*,*)' V3DELTA was made from other lat_fc/fc2/fc3/structure/dielectric files or delta function: recomputed'
  endif
  do n=1,size(inputs)
     call read_whole(trim(inputs(n)),a,ea)
@@ -588,6 +599,17 @@
        endif
     endif
  enddo
+ if (delta_method.gt.0) then
+    open(newunit=u,file=trim(v3dir)//'input_delta',form='unformatted',access='stream',status='replace')
+    write(u) trim(dkey)
+    close(u)
+ else
+    inquire(file=trim(v3dir)//'input_delta',exist=eb)
+    if (eb) then
+       open(newunit=u,file=trim(v3dir)//'input_delta',status='old')
+       close(u,status='delete')
+    endif
+ endif
  end subroutine check_v3_inputs
 
 !---------------------------------------------------------------
@@ -1483,6 +1505,11 @@
 !! averaging alone leaves P different among the partners of a set, and the collision term
 !! sum_l2 P F_l2 then depends on the basis of the set (Ge 4^3 iterative kappa: 0.3 % between
 !! random rotations). Sums over a set, hence every rate Q and the RTA, are unchanged.
+!! With a smeared delta (delta_method > 0) also over the set at q1: the width depends on the group
+!! velocities, which differ between degenerate partners (basis-dependent), so without this the matrix
+!! is not symmetric (2026-12-06: Ge 6^3 Gaussian 2e-8 with it). Tetrahedron weights depend on the
+!! frequencies only and |V3|^2 is already averaged at q1 (average_degenerate_v3), so for them it would
+!! change P only by the splitting of a set within degtol; skipped, the default output stays as before.
  use lattice, only : g1,g2,g3
  integer, intent(in) :: kr(2)
  integer s,n1,n2,i1,i3,ia,ib,ic,ins,ng
@@ -1492,6 +1519,11 @@
  do n1=kr(1),kr(2)
     s=s+1
     i1=mapinv(n1)
+    if (delta_method.gt.0) then                      ! l1 at q1, smeared delta only
+       call degenerate_sets(i1,g,ng)
+       call average_axis(P1smpi,s,0,1,g,ng)
+       call average_axis(P2smpi,s,0,1,g,ng)
+    endif
     do n2=1,nkc
        call degenerate_sets(n2,g,ng)                 ! l2 at q2
        call average_axis(P1smpi,s,n2,2,g,ng)
