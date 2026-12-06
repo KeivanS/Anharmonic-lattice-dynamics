@@ -16,6 +16,8 @@
     real(8) q(3),ep(3),sx,sy,sz,kpt(3,nx*ny*nz),wkt(nx*ny*nz),shft(3)
     real(8) q1(3),q2(3),q3(3),q4(3),q5(3),q6(3),q7(3),q8(3)
     integer inside, i1, j1, k1, nk1
+    integer cdiag(3),ptc(4),ic(3),jd
+    real(8) dl,dlmin
 
 !    type(tetra), allocatable :: tet(:)
     open(126,file='KPOINT_tet.MP',status='unknown')
@@ -43,6 +45,18 @@
     enddo
     enddo
  
+! Six tetrahedra per mesh cell, all sharing the SHORTEST of the cell's four main diagonals (2026-12-06):
+! the tetrahedra are the most compact (Bloechl's choice; phono3py: Togo et al., arXiv 2301.05784, Sec. VII.1).
+! The diagonal joins corner cdiag (offsets 0/1 along g1/nx, g2/ny, g3/nz) and the opposite corner. Before, the
+! split was fixed (diagonal pt3-pt6, g1-g2+g3), for fcc 1.9 times the shortest one: Ge 6^3 kappa slightly
+! anisotropic (xx..zz up to 0.14 %), now isotropic. Test: THERMACOND/REFERENCE/tetrahedron.
+    dlmin=huge(1d0) ; cdiag=0
+    do jd=0,3                         ! start corners (000),(100),(010),(001); diagonal to the opposite corner
+       ic=0 ; if (jd.gt.0) ic(jd)=1
+       dl=sqrt(sum(((1-2*ic(1))*v2a(g1)/nx+(1-2*ic(2))*v2a(g2)/ny+(1-2*ic(3))*v2a(g3)/nz)**2))
+       if (dl.lt.dlmin*(1-1d-9)) then ; dlmin=dl ; cdiag=ic ; endif
+    enddo
+    write(ulog,*)'MAKE_KP_REG_TET: tetrahedra about the shortest main diagonal, from corner ',cdiag,' length ',dlmin
 ! assigning kpt number to each corner of tetrahedra   
     np = 0
     nt = 0
@@ -93,37 +107,9 @@
 
           nt = nt+1
 	  
-          if (l.eq.1) then   			! 1,2,3,6   corner points of each tetrahedron
-             tet(nt)%p(1)%i = pt(1) 
-             tet(nt)%p(2)%i = pt(2)
-	     tet(nt)%p(3)%i = pt(3)
-	     tet(nt)%p(4)%i = pt(6)
-          elseif (l.eq.2) then			! 2,3,4,6
-             tet(nt)%p(1)%i = pt(2) 
-             tet(nt)%p(2)%i = pt(3)
-	     tet(nt)%p(3)%i = pt(4)
-	     tet(nt)%p(4)%i = pt(6)
-	  elseif (l.eq.3) then			! 1,3,5,6
-             tet(nt)%p(1)%i = pt(1)
-             tet(nt)%p(2)%i = pt(3)
-	     tet(nt)%p(3)%i = pt(5)
-	     tet(nt)%p(4)%i = pt(6)
-          elseif (l.eq.4) then			! 3,4,6,8
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(4)
-	     tet(nt)%p(3)%i = pt(6)
-	     tet(nt)%p(4)%i = pt(8)
-          elseif (l.eq.5) then			! 3,5,6,7
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(5)
-	     tet(nt)%p(3)%i = pt(6)
-	     tet(nt)%p(4)%i = pt(7)
-          else           			! 3,6,7,8
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(6)
-	     tet(nt)%p(3)%i = pt(7)
-	     tet(nt)%p(4)%i = pt(8)
-          endif
+          call tet_path(l,cdiag,ptc)
+          tet(nt)%p(1)%i = pt(ptc(1)) ; tet(nt)%p(2)%i = pt(ptc(2))
+          tet(nt)%p(3)%i = pt(ptc(3)) ; tet(nt)%p(4)%i = pt(ptc(4))
       enddo
    enddo
    enddo
@@ -145,6 +131,24 @@
  3  format(3(i3),2x,i6,2x,3(1x,f12.5),5x,f9.5)
     close(126)
 
+  contains
+   subroutine tet_path(l,c0,ptc)
+!! Corners of the l-th of the six tetrahedra that fill a mesh cell about the main diagonal from corner c0 to
+!! the opposite corner. A corner is given by offsets (i,j,k) in 0/1 along g1/nx, g2/ny, g3/nz; its index in pt
+!! is 1 + i + 2j + 4k (pt(1)..pt(8) = q1..q8 of make_kp_reg_tet). Tetrahedron l is the path c0,
+!! c0 + s_a e_a, c0 + s_a e_a + s_b e_b, opposite corner, with (a,b,c) the l-th permutation of (1,2,3) and
+!! s = 1 - 2 c0; the six together fill the cell exactly once.
+!! In:  l (1..6), c0(3) offsets (0/1) of the start corner.  Out: ptc(4) indices (1..8) into pt.  No side effects.
+   integer, intent(in) :: l, c0(3)
+   integer, intent(out) :: ptc(4)
+   integer perm(3,6),c(3),m
+   perm=reshape([1,2,3, 1,3,2, 2,1,3, 2,3,1, 3,1,2, 3,2,1],[3,6])
+   c=c0 ; ptc(1)=1+c(1)+2*c(2)+4*c(3)
+   do m=1,3
+      c(perm(m,l))=1-c(perm(m,l))
+      ptc(m+1)=1+c(1)+2*c(2)+4*c(3)
+   enddo
+   end subroutine tet_path
   end subroutine make_kp_reg_tet
 !============================================================================
 subroutine eigen_tet(nx,ny,nz,la,nkp)
@@ -196,8 +200,8 @@ use tetrahedron                                     !nx,ny,nz are meshing params
 use constants
 implicit none
 integer i,j,k,l,m,nb,nx,ny,nz,uns(4),zero
-real :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
-real :: c11,c12,c21,c22,c31,c32,c41,c42
+real(8) :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
+real(8) :: c11,c12,c21,c22,c31,c32,c41,c42
 real(8) :: e
 !type(tetra), intent(inout) :: tet((nx-1)*(ny-1)*(nz-1)*6)
 
@@ -308,35 +312,39 @@ do i=1,(nx)*(ny)*(nz)*6    ! allocate weights for imaginary terms
       e43 = e4-e3
 
 ! from here sy to avoid numerical error
-      if (abs(e21) < small1 .and. e21 > 0.0) then
+! (2026-12-06: '>= 0' instead of '> 0'. The differences are >= 0 after the sort; with two corners at EXACTLY the
+!  same energy and the energy equal to it, the first branch gave 0/0 = NaN. Now the weights are 0 there: for two
+!  equal corners the iso-surface is an edge (DOS 0, exact); for three it is a face, where the DOS jumps and 0 is
+!  the value from below.)
+      if (abs(e21) < small1 .and. e21 >= 0.0) then
            e21=small2
       endif
       if (abs(e21) < small1 .and. e21 < 0.0) then
            e21=-small2
       endif
 
-      if (abs(e31) < small1 .and. e31 > 0.0) then
+      if (abs(e31) < small1 .and. e31 >= 0.0) then
            e31=small2
       endif
       if (abs(e31) < small1 .and. e31 < 0.0) then
            e31=-small2
       endif
 
-      if (abs(e41) < small1 .and. e41 > 0.0) then
+      if (abs(e41) < small1 .and. e41 >= 0.0) then
            e41=small2
       endif
       if (abs(e41) < small1 .and. e41 < 0.0) then
            e41=-small2
       endif
 
-      if (abs(e42) < small1 .and. e42 > 0.0) then
+      if (abs(e42) < small1 .and. e42 >= 0.0) then
            e42=small2
       endif
       if (abs(e42) < small1 .and. e42 < 0.0) then
            e42=-small2
       endif
 
-      if (abs(e43) < small1 .and. e43 > 0.0) then
+      if (abs(e43) < small1 .and. e43 >= 0.0) then
            e43=small2
       endif
       if (abs(e43) < small1 .and. e43 < 0.0) then
@@ -489,8 +497,8 @@ use tetrahedron
 
  implicit none
  integer i,j,k,l,m,nb,uns(4),zero
- real :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
- real :: c11,c12,c21,c22,c31,c32,c41,c42
+ real(8) :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
+ real(8) :: c11,c12,c21,c22,c31,c32,c41,c42
  real(8), intent(IN) :: energy
 !type(tetra), intent(inout) :: tet((nx-1)*(ny-1)*(nz-1)*6)
  integer nk_tet,nkp       
@@ -601,35 +609,39 @@ use tetrahedron
       e43 = e4-e3
 
 ! from here sy to avoid numerical error
-      if (abs(e21) < small1 .and. e21 > 0.0) then
+! (2026-12-06: '>= 0' instead of '> 0'. The differences are >= 0 after the sort; with two corners at EXACTLY the
+!  same energy and the energy equal to it, the first branch gave 0/0 = NaN. Now the weights are 0 there: for two
+!  equal corners the iso-surface is an edge (DOS 0, exact); for three it is a face, where the DOS jumps and 0 is
+!  the value from below.)
+      if (abs(e21) < small1 .and. e21 >= 0.0) then
            e21=small2
       endif
       if (abs(e21) < small1 .and. e21 < 0.0) then
            e21=-small2
       endif
 
-      if (abs(e31) < small1 .and. e31 > 0.0) then
+      if (abs(e31) < small1 .and. e31 >= 0.0) then
            e31=small2
       endif
       if (abs(e31) < small1 .and. e31 < 0.0) then
            e31=-small2
       endif
 
-      if (abs(e41) < small1 .and. e41 > 0.0) then
+      if (abs(e41) < small1 .and. e41 >= 0.0) then
            e41=small2
       endif
       if (abs(e41) < small1 .and. e41 < 0.0) then
            e41=-small2
       endif
 
-      if (abs(e42) < small1 .and. e42 > 0.0) then
+      if (abs(e42) < small1 .and. e42 >= 0.0) then
            e42=small2
       endif
       if (abs(e42) < small1 .and. e42 < 0.0) then
            e42=-small2
       endif
 
-      if (abs(e43) < small1 .and. e43 > 0.0) then
+      if (abs(e43) < small1 .and. e43 >= 0.0) then
            e43=small2
       endif
       if (abs(e43) < small1 .and. e43 < 0.0) then
@@ -724,9 +736,9 @@ SUBROUTINE SSORT (X, IY, N)   !sorting algorithm, (insertion sort)
 IMPLICIT NONE
 
 INTEGER N
-REAL X(1:N)
+REAL(8) X(1:N)
 INTEGER IY(N)
-REAL TEMP
+REAL(8) TEMP
 INTEGER I, ISWAP(1), ITEMP, ISWAP1
 INTRINSIC MAXLOC
 DO 200 I=1,N-1

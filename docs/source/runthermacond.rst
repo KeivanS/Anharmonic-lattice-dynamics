@@ -293,6 +293,12 @@ How it is computed
   coordinates modulo G (``get_k_info``); this is checked at start-up for k, k+G, -k and the
   irreducible points (``CHECK_MESH_LABELS`` in ``phonlog.dat``). Odd meshes stopped in the
   tetrahedron set-up before 23 October 2026.
+* Tetrahedra: each mesh cell is cut into six tetrahedra about its shortest main diagonal
+  (``make_kp_reg_tet``), with linear interpolation and double-precision corner weights. Tested against
+  analytic integrals (``THERMACOND/REFERENCE/tetrahedron``). Before 6 December 2026 the diagonal was fixed
+  (on fcc 1.9 times the shortest one), so the conductivity of a cubic crystal came out slightly
+  anisotropic (Ge 6x6x6: up to 0.14 %); now it is isotropic, and Ge 6x6x6 at 300 K gives RTA 30.74, full
+  32.47 W/mK (was 30.99 and 32.56).
 * Irreducible zone: the stars use the Laue group of the crystal (its point group and
   inversion); the representative of each star is the image in the first Brillouin zone
   furthest along a fixed generic direction, so the irreducible points fill one wedge
@@ -484,6 +490,11 @@ As of November 2026:
 
 Version history
 ---------------
+
+After 2.3 (not tagged)
+   2026-12-06: tetrahedra about the shortest main diagonal of the mesh cell, corner weights in double
+   precision, and no NaN when two corners of a tetrahedron have exactly the same energy (see "How it is
+   computed").
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it
