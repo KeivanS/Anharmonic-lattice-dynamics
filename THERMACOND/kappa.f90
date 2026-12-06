@@ -1362,7 +1362,7 @@
           endif
           Ax=matmul(Collision_Matrix,DirectSolution)
           resid=sqrt(sum((Ax-RHS)**2)/max(sum(RHS**2),1d-300))
-          write(ulog,*)' direct solution: solver (0 CG, 1 SVD)=',solver_direct,'  |Ax-b|/|b|=',resid
+          write(ulog,*)' direct solution: solver (0 GMRES, 1 SVD)=',solver_direct,'  |Ax-b|/|b|=',resid
           FFF=reshape(DirectSolution,[nibz,ndyn,3],order=[3,2,1])
           call mode_kappa(ndyn,tempk,veloc,eigenval)
           call total_kappa(kdir)
@@ -1380,7 +1380,7 @@
        call timing('direct solution')
        call check_direct_solution()
     else
-       if (solver_direct.eq.2) then
+       if (solver_direct.ne.1) then         ! line 9: 0 (default since 2026-12-06) or 2 GMRES, 1 the old iteration
           call gmres_bte(nit)
        else
           call iterate_bte(nit)
@@ -2053,7 +2053,7 @@
 
 !---------------------------------------------------------------
  subroutine gmres_bte(nmv)
-!! job 3, latdyn line 9 = 2 (2026-11-25): the full solution of M F = RHS by matrix-free GMRES, started from
+!! job 3, latdyn line 9 = 0 or 2 (2026-11-25; 0 since 2026-12-06): the full solution of M F = RHS by matrix-free GMRES, started from
 !! F_RTA; RHS = -Q F_RTA (= cal_RHS_IBZ), so the solution is the fixed point of the iteration of iterate_bte.
 !! No collision matrix is stored; each product costs one iteration of iterate_bte.
  integer, intent(out) :: nmv

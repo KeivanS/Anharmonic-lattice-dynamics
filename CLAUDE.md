@@ -334,6 +334,9 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   holds method and a (absent for tetrahedra). Checked: Ge 6^3 Gaussian/Lorentzian = the scratch runs byte for byte;
   cache reused (0.3 s), recomputed on a change of method or a. Ge 300 K kappa table in runthermacond.rst: tetrahedra
   highest from 8^3 to 16^3, none converged; Lorentzian ~20 % low. Tetrahedra (shortest diagonal): Ge 4^3 job 3 isotropic.
+- Job 3 solver default (2026-12-06, user: GMRES "should be the default"): latdyn line 9 = 0 -> matrix-free GMRES (as 2),
+  1 -> the old iteration (was 0). Ge 6^3 100-300 K: GMRES 11 products/T, = job 2 in all digits, 19 s; iteration 22-27
+  steps, 37 s, last digit off. Checked: new 0 = old 2 and new 1 = old 0 byte for byte (kappa_vs_T); job 2 unchanged.
 - FIXED 2026-11-25 (THERMACOND 2.3; user: "it should at least be consistent with the iterative method"): the job-2
   collision matrix (CollisionMatrix_mpi) interchanged the second- and third-phonon mode indices in the F(q1 +- q2)
   terms (P1(n1,q2-q1,l1,l2,l3) for P1(n1,q2-q1,l1,l3,l2); P1(ibz,q2,l1,l2@q2,l3@q1+q2), P2 l3@q1-q2) and kept only -Q in

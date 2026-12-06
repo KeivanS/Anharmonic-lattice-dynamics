@@ -4,7 +4,7 @@
 !!  1 kmesh n1 n2 n3            2 shift(3), surface normal(3)   3 DOS points, omega_max (1/cm)
 !!  4 DOS width, eta (1/cm)     5 verbosity                     6 Tmin, Tmax (K), number of T
 !!  7 0 quantum, 1 classical    8 job (0 bands/DOS/Gruneisen, 1 +linewidths on the band path,
-!!  2 +kappa direct, 3 +kappa iterative)  9 solver: job 2 0 GMRES, 1 SVD; job 3 0 iteration, 2 GMRES
+!!  2 +kappa direct, 3 +kappa iterative)  9 solver: job 2 0 GMRES, 1 SVD; job 3 0 GMRES, 1 iteration (2 = 0)
 !! 10 V3*delta 0 on disk (reused if present), 1 in memory [, delta 0 tetrahedra / 1 Gaussian / 2 Lorentzian
 !!    [, width factor a]]   11 isotopes 0/1
 !! 12 calc_cross, q_cross(3)   13 sample length (microns)
@@ -32,7 +32,7 @@
   call next_line ; read(line,*,iostat=ios_l) tmin,tmax,ntemp    ; call check('Tmin, Tmax, number of temperatures')
   call next_line ; read(line,*,iostat=ios_l) classical          ; call check('0 quantum / 1 classical')
   call next_line ; read(line,*,iostat=ios_l) job                ; call check('job 0..3')
-  call next_line ; read(line,*,iostat=ios_l) solver_direct      ; call check('solver: job 2 0 GMRES / 1 SVD; job 3 0 iteration / 2 GMRES')
+  call next_line ; read(line,*,iostat=ios_l) solver_direct      ; call check('solver: job 2 0 GMRES / 1 SVD; job 3 0 GMRES / 1 iteration')
   call next_line ; read(line,*,iostat=ios_l) v3_store,delta_method,smear_a   ! values 2, 3 optional (2026-12-06)
   if (ios_l.ne.0) then ; smear_a=1d0 ; read(line,*,iostat=ios_l) v3_store,delta_method ; endif
   if (ios_l.ne.0) then ; delta_method=0 ; read(line,*,iostat=ios_l) v3_store ; endif
@@ -77,7 +77,7 @@
   write(ulog,*)'shift, normal=',shft,normald
   write(ulog,*)'wmesh, wmax=',wmesh,wmax,'  width, eta=',width,etaz
   write(ulog,*)'Tmin,Tmax(K), nT=',tmin,tmax,ntemp
-  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 GMRES), V3*delta (0 disk, 1 memory), iso, fcdis, pdef=',job,solver_direct,v3_store,iso,fcdis,pdef
+  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 or 2 GMRES, 1 iteration), V3*delta (0 disk, 1 memory), iso, fcdis, pdef=',job,solver_direct,v3_store,iso,fcdis,pdef
   write(ulog,*)'delta function (0 tetrahedra, 1 Gaussian, 2 Lorentzian), width factor a=',delta_method,smear_a
   write(ulog,*)'calc_cross, q_cross, sample length (microns)=',calc_cross,q_cross,lmicron
   if (classical .eq. 1) then

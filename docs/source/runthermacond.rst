@@ -86,7 +86,7 @@ Input files
        0 900 31      # 6  Tmin, Tmax (K), number of temperatures (equally spaced)
        0             # 7  0 quantum (Bose-Einstein), 1 classical occupations
        2             # 8  job (below)
-       0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES
+       0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 matrix-free GMRES, 1 iteration
        0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory [delta: 0 tetrahedra, 1 Gaussian, 2 Lorentzian [width factor a]]
        0 0 0         # 11 elastic scattering: isotopes (natural abundances), FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
@@ -105,7 +105,7 @@ Input files
     2         0 + V3*delta in the irreducible zone; at every temperature the RTA and the
               full solution with the collision matrix stored (line 9: 0 GMRES, 1 SVD)
     3         0 + V3*delta; at every temperature the RTA and the full solution without
-              storing the collision matrix (line 9: 2 GMRES, recommended; 0 iteration)
+              storing the collision matrix (line 9: 0 GMRES, 1 iteration)
     ========= ===============================================================================
 
     V3*delta (the three-phonon matrix elements times the delta-function weights) does not
@@ -130,12 +130,13 @@ Input files
     irreducible zone, where M F is the scattering operator applied to F (one pass over all
     three-phonon processes) and RHS = -Q F_RTA.
 
-    * job 3, ``2`` (recommended): matrix-free GMRES. Each step needs one product M F, which
-      costs one iteration step; the matrix is never stored. It stops when
-      ``|RHS - M F| / |RHS| < 1e-8`` (Ge 6x6x6: 12 products).
-    * job 3, ``0``: the iteration F <- F_RTA + (M F + Q F)/Q (mixing 0.4, at most 150 steps,
-      stops when kappa changes by < 1e-4 W/mK). It converges slowly, or not at all, when normal
-      processes dominate.
+    * job 3, ``0`` (default since 6 December 2026; ``2`` means the same): matrix-free GMRES. Each step
+      needs one product M F, which costs one iteration step; the matrix is never stored. It stops when
+      ``|RHS - M F| / |RHS| < 1e-8``. Ge 6x6x6, 100-300 K: 11 products per temperature, kappa equal to
+      job 2 in all printed digits, half the time of the iteration.
+    * job 3, ``1``: the iteration F <- F_RTA + (M F + Q F)/Q (mixing 0.4, at most 150 steps,
+      stops when kappa changes by < 1e-4 W/mK; Ge 6x6x6: 22-27 steps). It converges slowly, or not at
+      all, when normal processes dominate. Before 6 December 2026 this was the default (``0``).
     * job 2, ``0`` GMRES or ``1`` SVD on the stored matrix (size (3 x modes x irreducible
       points)^2, on rank 0).
 
@@ -524,6 +525,8 @@ After 2.3 (not tagged)
    computed").
    2026-12-06: Gaussian or Lorentzian delta function with an adaptive width as an option (latdyn line 10,
    values 2 and 3); tetrahedra stay the default and give the same output as before.
+   2026-12-06: job 3 uses matrix-free GMRES by default (line 9 = 0, as 2 before); the iteration is now
+   line 9 = 1.
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it

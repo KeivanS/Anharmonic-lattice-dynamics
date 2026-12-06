@@ -1814,7 +1814,7 @@ class Agent:
             L[5] = ' '.join(fx['tc_T']) + '        # 6 Tmin(K), Tmax(K), number of temperatures (THERMACOND_T)'
         L[7] = f'{job}            # 8 THERMACOND job ({TC_JOB[job]})'
         if fx['tc_solver'] is not None:
-            L[8] = f"{fx['tc_solver']}            # 9 THERMACOND solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES"
+            L[8] = f"{fx['tc_solver']}            # 9 THERMACOND solver: job 2: 0 GMRES, 1 SVD; job 3: 0 matrix-free GMRES, 1 iteration"
         return L
 
     def t_thermacond(self):
