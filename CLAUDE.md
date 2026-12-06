@@ -39,7 +39,7 @@ its Version history section); 1.2 (2026-10-27, snap_000 ISIF=2 -> stress.params;
 `make clean` when switching), `exe=focex-$(ver).x`, `DESTDIR ?= ~/ALADYN/bin`
 (a test build in a copied tree still moves its binary there: use `make DESTDIR=<scratch>`; 2026-11-03 a test
 build replaced the installed focex-9.5.x). It has
-CRLF line endings. The utility programs are separate
+LF line endings (checked with od, 2026-12-06; earlier notes said CRLF). The utility programs are separate
 (`cd FOCEX/utility && make`, installs to `make.inc`'s `DESTDIR=~/ALADYN/bin`) —
 that builds `read_outcar.x`, `read_qe.x`, `poscar2xyz.x` and `poscar2focex.x`.
 `poscar2focex.x` (since 2026-10-22, standalone Fortran, no spglib): POSCAR -> structure.params,
@@ -142,7 +142,8 @@ they were written.
 
 Every `default.params` put on GitHub or shown in the docs has a comment after the value on EVERY line saying
 what it is and its default (FOCEX reads only the first number of a line). Canonical form: `FOCEX/default.params`
-(7 lines: tolerance, force error, icutoff, margin, relax_ref, lasso_rule, lasso_l2). All tracked FOCEX default.params were
+(9 lines since 2026-12-06: tolerance, force error, icutoff, margin, relax_ref, lasso_rule, lasso_l2, pm_max,
+data_check_mode). All tracked FOCEX default.params were
 rewritten in that form with their values unchanged (the old 36-line files had "maxterms" comments on lines 5, 6,
 which FOCEX reads as relax_ref and lasso_rule = 0). SCOP8/input_sample/default.params is SCOP8's own format.
 
@@ -592,8 +593,8 @@ include_fc=2 (read-FC contributions, setup_amatrix.f90:223-226 for force rows, i
 invariance rows), stress (Huang, setup_amatrix.f90:125-126), born_flag 2 (rotational rank 2/3, Huang); solved as
 x = x_p + K y (exact; equals the homogeneous/inhomogeneous split). Fixed: itemp=1 now adds x_p; n_hom = 0 with
 enforce_inv >= 1 gives K = I (was: all FCs 0); WARNING when max|C x_p - d| > 1e-6 max|d| + 1e-8; violation
-tables print row, Cx-d, d. Open: compare2previous_lines ignores rhs; born_flag 3-9 no Coulomb rhs; read FCs not
-checked against their reference. (The audit also listed "Huang rows use an unsymmetrized stress.params"; wrong:
+tables print row, Cx-d, d. The three open items of this audit were closed 2026-12-06 (section "Data and input
+checks" below). (The audit also listed "Huang rows use an unsymmetrized stress.params"; wrong:
 setup_amatrix.f90:65 averages it over the point group, pointgroup_average2.)
 shell-optimizer (FOCEX/utility, linked by make python-tools): gap-based candidate radii; FC2 loop with a short
 FC3 (smallest radius) when FC3 is requested (FC2-only fits on pair snapshots absorbed FC3: C11 54..153 GPa across
@@ -697,7 +698,8 @@ primitive cell only) and its dynamical matrix (`get_dynmat`, `get_dynmat_tc`: NA
   digits everywhere (was 9e-3 next to Gamma).
 - NA term: formula verified in Python (gruneisen_q0_na.py, ZnO + rigid-ion Z, 1.5e-6 at q=1e-3); the codes'
   route for a polar crystal (D0..D2 fitted from get_dynmat with FOCEX's NA term) not yet run.
-- born_flag > 2: WARNING in read_dielectric (both codes; user: use 0 or 2, 1 only for testing); manual says so.
+- born_flag > 2: since 2026-12-06 an error stop in read_dielectric (common/dielectric.f90, both codes; user: "these
+  flags need more testing, for now remove them"); before, a WARNING. Use 0 or 2 (1 only for testing).
   born_flag=1: nothing subtracted (subtract_coulomb_force returns for <= 1), NA term added to D; the
   log message said otherwise until 2026-11-01 (fixed).
 
@@ -900,6 +902,34 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   vs the largest pair distance, nbody = distinct atoms; tail permutations listed once. Plotted by fcs.plt
   (index 0 = FC2 now explicit). MoTe2 check (python from fc3.dat): 506 triplets, norms to 3e-5 (rounding).
 
+## Data and input checks (2026-12-06, user; branch worktree-focex-datacheck)
+
+- Far-atom data check (FOCEX/data_check.f90 far_atom_check, called in focex.f90 after subtract_coulomb_force, before
+  the force rows are counted): delta_s = rms over far atoms (min-image distance > half the shortest supercell vector
+  from every displaced atom, |u| > max(1e-4, 1e-2 max|u|)) of F - F_ref; F_ref = the undisplaced snapshot, else the
+  per-atom median over snapshots where the atom is far; flagged if delta > max(1e-4 eV/A, 10 x lower quartile).
+  Snapshots where every atom moves are not tested. default.params line 9 (data_check_mode, params.f90): 0 stop
+  (error stop, banner on screen and log), 1 keep, 2 leave out (displ/force/energy compacted, ncfg lowered).
+  Checked: MoTe2 FORCEDISP1.with_snaps2-4: snapshots 2-4 1.7e-3 vs 8e-5, threshold 8.0e-4; mode 0 exit 1, mode 1 fit
+  11.05 %, mode 2 0.384 % and every output (76 files) byte-identical to a run on the file with blocks 2-4 deleted.
+  The current FORCEDISP1 (Nov 7) is NOT with_snaps2-4 minus 2-4: all its snapshots 2-7 differ from that file; it
+  passes (max 9.6e-5). Ge example: 35 of 36 snapshots tested, none flagged; one snapshot + Gaussian noise 0.01 eV/A
+  flagged (stop).
+- Held-out per snapshot (fit_diagnostics.f90 fit_stats/fit_report): t_b = r_b^T (I-H_bb)^-1 r_b / (s^2 n_b),
+  s^2 = RSS/(m - p_eff): ~1 for consistent data whatever the leverage (the raw held-out rms flagged clean MoTe2
+  snapshots at 100-560x the median: leverage). Warning only (user) when sqrt(t_b) > 10 x its lower quartile. Ge
+  (enforce_inv=1): clean max 3.2; forces of snapshot 20 x1.03 -> 33, flagged. MoTe2 with 3 of 7 snapshots bad: not
+  flagged (1.8); the far-atom test is what catches that. Table "FIT_DIAG per snapshot" in the log, labelled by
+  (FORCEDISP file, number in that file) via data_check dc_kept.
+- Duplicate invariance rows (invariance_ranks.f90 gather_rows/match_row/restore_dups): a row whose coefficients
+  repeat an earlier one is dropped only if its right-hand side is proportional too (1e-6 bmax + 1e-12); otherwise
+  it is put back and logged.
+- Read FCs (include_fc=2): read_fcs (ios.f90) and RDC_INIT (fc_read_clusters.f90) stop when the primitive vectors
+  or the atom positions of the writing run's lat_fc.dat differ by more than 0.01 A (user: larger than 1e-3, stop).
+  Checked: shifts 0.02 A (cell, atom) stop, 0.005 A read.
+- focex-agent diagnose.py: FOCEX_PAT data_check, read_ref, born_flag; 'volume' moved last because CALVOL prints
+  "Volume is zero" 89 times in a normal MoTe2 run (not investigated).
+
 ## Things that bite
 
 - No GNU-extension intrinsics: `transform_input_structure` (`common/lattice.f90`) used
@@ -915,7 +945,7 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   identical freqs.dat/modes.dat, any flags work. Rebuilt copies in `~/BIN` and `~/ALADYN/bin`.
 - The parameter files are read positionally by list-directed `read`. A missing
   line or a missing value silently swallows the next record and crashes later
-  with a confusing message. `default.params` has 4 lines plus optional lines 5-8 (the 32 maxterms/maxtermzero/maxtermsindep/maxgroups lines were
+  with a confusing message. `default.params` has 4 lines plus optional lines 5-9 (the 32 maxterms/maxtermzero/maxtermsindep/maxgroups lines were
   removed 2026-10-27: setup_maps sizes its arrays itself; an old 36-line file still works); line 2 of
   `latdyn.params` must carry **six** numbers (shift *and* normal).
 - `bands.dat` columns 6+ are ω², not ω (`bandgen.plt` applies `521.4709*sqrt()`; FOCEX cnst = 521.4709264 since 2026-12-03, was 521.1099 = 0.069 % low). Plot scripts and `bandplot` are in

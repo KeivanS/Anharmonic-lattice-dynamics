@@ -27,6 +27,9 @@ module params
 ! recommend LASSO (enforce_inv=3); a warning only, the fit is unchanged (fit_diagnostics.f90)
  real(r15):: pm_max = 0.3d0
  logical  :: pm_given = .false.
+! data_check_mode (default.params line 9, absent = 0; 2026-12-06, user): far-atom test of the force data
+! (FOCEX data_check.f90): 0 stop when a snapshot is inconsistent, 1 keep it (warning only), 2 leave it out
+ integer  :: data_check_mode = 0
 ! svd_noise_check: svd_set compares the measured relative noise of its fit with line 2's guess and raises the
 ! cut (svd_ridge.f90). Only for fits of the forces themselves: focex.f90 sets it around them (off for fits of
 ! residuals, e.g. lasso_support_errors, whose relative residual is ~1 by construction)

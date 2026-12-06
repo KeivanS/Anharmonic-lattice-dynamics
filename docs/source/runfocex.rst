@@ -482,7 +482,10 @@ line 2.
     stops the run: raise ``icutoff``, ``default.params`` line 3). Lines ``RDC_INIT``,
     ``RDC_REPORT`` and ``READ_FCS`` in the log report the clusters and terms read and
     matched. ``fcN.dat`` carries 8 digits, and the fitted ranks inherit that rounding.
-    The read ranks are written out again with the fitted ones (same values).
+    The read ranks are written out again with the fitted ones (same values). The earlier
+    run must have the same reference structure: if its primitive vectors or the position of
+    any of its atoms in ``lat_fc.dat`` differ from this run's by more than 0.01 Å, FOCEX
+    stops (log: ``READ_FCS`` with the largest differences).
 
   Rank 1 (the residual force :math:`\Pi`) should normally be included: it is
   zero only if the reference structure is exactly at its energy minimum.
@@ -726,8 +729,8 @@ only the first line matters.
   Coulomb dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
   what is added back. The rotational and Huang invariance rows then apply to the sum of the
   short-range and Coulomb parts: their right-hand sides carry the Coulomb contribution.
-* ``born_flag`` larger than 2 — not recommended (development variants of the subtraction scheme);
-  FOCEX and THERMACOND print a WARNING. Use 0 for non-polar and 2 for polar crystals.
+* Other values stop FOCEX and THERMACOND (``born_flag must be 0, 1 or 2``). Use 0 for non-polar and
+  2 for polar crystals.
 
 There must be exactly ``natom_prim_cell`` Born-charge blocks, in the order in
 which the atoms are declared in ``structure.params``. The acoustic sum rule is
@@ -806,7 +809,7 @@ next. The label is a short string used for the tick marks in ``KTICS.BS`` file u
 ``default.params``
 ^^^^^^^^^^^^^^^^^^
 
-Four numerical thresholds and two optional switches, one per line; only the first number of a
+Four numerical thresholds and five optional lines, one value per line; only the first number of a
 line is read, the rest is a comment saying what the number means. **A zero means "use the built-in
 default"**, given in that comment, so in practice you copy this file unchanged
 (``FOCEX/default.params``).
@@ -821,6 +824,7 @@ default"**, given in that comment, so in practice you copy this file unchanged
    0      LASSO (enforce_inv=2,3) lambda: 1 = noise test, 0 = smallest cross-validation error (default 0)
    0      LASSO L2 (ridge) prior term: 1 = add it, 0 = no (default 0)
    0      p/m above which LASSO (enforce_inv=3) is recommended (0 = default 0.3)
+   0      snapshots failing the far-atom data check: 0 = stop, 1 = keep them, 2 = leave them out (default 0)
 
 They are:
 
@@ -846,6 +850,10 @@ Optional **line 8** (absent or 0: 0.3) is the ratio *p/m* of free parameters to 
 which the :ref:`fit diagnostics <fit-diagnostics>` warn that LASSO (``enforce_inv = 3``) may be
 needed. It is only a warning: the fit is never changed; choose LASSO yourself with ``enforce_inv``.
 Any other value is used as given; one outside [0.01, 1] is flagged in the log.
+
+Optional **line 9** (absent: 0) says what to do when the :ref:`far-atom data check <focex-data-check>`
+finds inconsistent snapshots: ``0`` stop (after printing them), ``1`` keep them and fit anyway, ``2``
+leave them out of the fit and go on.
 
 An optional **line 5** (absent or 0: off) relaxes the reference structure with the fitted force
 constants (since 2026-11-02): ``1`` on that line.
@@ -1135,7 +1143,7 @@ Phonons and thermodynamics
 ``chi_real.dat`` / ``chi_imag.dat``
     Real and imaginary parts of the dielectric response versus frequency, plus
     the refractive index ``n`` and extinction coefficient ``k``. The poles are the TO modes (D at
-    :math:`q=0` without the macroscopic-field term; ``born_flag`` 2, 3, 6, 7, 8; before 3 November 2026
+    :math:`q=0` without the macroscopic-field term; ``born_flag`` 2; before 3 November 2026
     the mode polarized along ``normal`` was its LO mode). ``chi_modes.dat``: these TO modes, with
     activity and irreducible representation as in ``gamma_modes.dat``.
 
@@ -1210,6 +1218,29 @@ Diagnostics
     Structures, real- and reciprocal-space grids and Wigner-Seitz cell
     boundaries in ``.xyz`` format, for visualisation (VMD, OVITO, gnuplot).
 
+.. _focex-data-check:
+
+Checking the force data
+-----------------------
+
+Before the fit, FOCEX checks each ``FORCEDISPi`` for snapshots that do not belong with the others
+(computed with other DFT settings, unconverged, or for another structure). Atoms farther than half
+the shortest supercell vector from every displaced atom should feel the same forces as in the
+reference: the undisplaced snapshot of the file, or else, atom by atom, the median over the
+snapshots. For each snapshot FOCEX prints the rms difference :math:`\delta` of these far-atom
+forces (log: ``DATA_CHECK``). A snapshot is flagged when :math:`\delta` is more than 10 times the
+lower quartile over all snapshots (and above :math:`10^{-4}` eV/Å). The lower quartile measures the
+noise of the data themselves, even when many snapshots are bad. Snapshots in which every atom
+moves have no far atoms and are not tested.
+
+A flagged snapshot prints a banner on the screen and in the log, and FOCEX stops. To go on, set
+``default.params`` line 9 to ``1`` (fit them anyway) or ``2`` (leave them out); better, recompute
+them. Example: MoTe2 with three snapshots computed with other settings: :math:`\delta` = 1.7e-3 eV/Å
+against 8e-5 for the others; fit error 11.05 % with them, 0.38 % without.
+
+The fit diagnostics below add a second test, after the fit, that also covers snapshots in which
+every atom moves: each snapshot is predicted from the others (held out). It only warns.
+
 .. _fit-diagnostics:
 
 Checking the quality of the fit
@@ -1227,6 +1258,15 @@ FOCEX does the first part of this itself: after the fit, the log, the end of the
   and independent noise the held-out residual exceeds the training one by about
   :math:`1/(1-p_{\rm eff}/m)`. Snapshots that alone fix some parameters cannot be predicted and are
   left out of this test (their number is printed);
+* per snapshot (log, ``FIT_DIAG per snapshot``): the training and held-out residuals, and
+  :math:`t_b = r_b^T (1 - H_{bb})^{-1} r_b / (s^2 n_b)`, the held-out misfit divided by what the
+  snapshot's leverage allows (:math:`r_b`: its residuals, :math:`H_{bb}`: its block of the hat matrix,
+  :math:`n_b` its force rows, :math:`s^2` the residual variance). :math:`t_b \approx 1` for consistent
+  data. A **HELD-OUT** warning names the snapshots with :math:`\sqrt{t_b}` more than 10 times its
+  lower quartile (the rule of the :ref:`data check <focex-data-check>`). Ge example: the largest
+  :math:`\sqrt{t_b}` is 3.2 times the lower quartile; with the forces of one snapshot scaled by
+  1.03 that snapshot gives 33. With few snapshots, many of them bad, the test cannot see them;
+  the far-atom check can;
 * per rank, how many fitted FCs are smaller than twice their standard error;
 * conclusions: a **warning** when :math:`p/m` is above ``default.params`` line 8 (default 0.3, about 3
   force rows per parameter: LASSO, ``enforce_inv = 3``, may be necessary) and a stronger one when
@@ -1385,7 +1425,7 @@ Troubleshooting
 
 ``End of file`` while reading ``default.params`` or ``latdyn.params``
     The file has fewer lines than expected. Start from the template in the ``FOCEX``
-    directory: ``default.params`` has 4 lines (optional 5th to 7th), and line 2 of ``latdyn.params`` contains six
+    directory: ``default.params`` has 4 lines (optional 5th to 9th), and line 2 of ``latdyn.params`` contains six
     numbers (shift **and** normal).
 
 ``Bad real number in item 4 of list input`` (``latdyn.params``)
@@ -1434,6 +1474,11 @@ Troubleshooting
     cyclically permuted gave a 25 % fit error and imaginary modes at
     :math:`\Gamma`; in the right order 3.5 %.
 
+``DATA CHECK: INCONSISTENT SNAPSHOTS IN FORCEDISP i``, then ``ERROR STOP DATA_CHECK``
+    Some snapshots give forces on far atoms that differ from the reference: see
+    :ref:`focex-data-check`. Recompute them, or set ``default.params`` line 9 to ``2`` (leave them
+    out) or ``1`` (keep them).
+
 Imaginary (negative) acoustic frequencies near :math:`\Gamma`
     Almost always a violated acoustic sum rule: set ``itrans = 1`` and, if
     necessary, ``enforce_inv = 1`` on line 5 of ``structure.params``.
@@ -1463,7 +1508,13 @@ After 9.9 (not tagged)
     shells say. ``fcN.dat`` records the run's margin, flags and shells in its header and lists the
     groups below the margin by their largest term. New ``FIT DIAGNOSTICS`` block (log, svd file, screen):
     p/m, held-out (leave-one-snapshot-out) residual, FCs below 2 σ per rank, and conclusions on
-    over-fitting and model completeness.
+    over-fitting and model completeness. ``born_flag`` values above 2 are no longer accepted (they
+    need more testing). Repeated invariance rows are removed only when their right-hand sides
+    agree as well; otherwise both are kept and the log says so. Force constants read with
+    ``include_fc = 2`` must come from a run with the same cell and atom positions (within
+    0.01 Å), else FOCEX stops. New data check before the fit: snapshots whose far-atom forces
+    differ from the reference stop the run (``default.params`` line 9: 1 keep, 2 leave out);
+    per-snapshot held-out warning in the fit diagnostics.
 
 9.9 (2026-11-06)
     The SVD cutoff adapts to the data. If the fit shows more noise than ``default.params`` line 2

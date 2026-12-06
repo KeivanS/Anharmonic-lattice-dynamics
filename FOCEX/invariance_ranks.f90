@@ -21,8 +21,11 @@
 !! 0.6 eV/A^3; acoustic Gruneisen ~1/q^2 near Gamma). Such a row has rank-n terms to balance its rank-(n-1) part,
 !! so it is not the truncation artefact above. Superset of the old rows: unchanged where no such term exists.
 !! Every direction combination is used (the old
-!! translational rows had a2>=a1, a3>=a2); repeated and proportional rows are removed by
-!! compare2previous_lines, as before. Huang invariance (rank 2 only) is unchanged.
+!! translational rows had a2>=a1, a3>=a2); repeated and proportional rows are removed (match_row, the test of
+!! compare2previous_lines) -- since 2026-12-06 only when the right-hand sides are in the same proportion: a removed
+!! row is remembered (dup_*), and once every right-hand side is known (read FCs, born_flag 2 Coulomb parts) it is
+!! put back if b_kept /= f b_removed (relative 1e-6), so no constraint is lost silently; the log reports both counts.
+!! Huang invariance (rank 2 only) is unchanged.
 !!
 !! One pass over the terms of every group adds (key, column, value) contributions; sorting the
 !! keys gathers each row. Column of independent term ti of group g of rank n: column_of.
@@ -42,6 +45,12 @@
  integer, allocatable :: pfx(:,:)      ! sorted distinct atom prefixes iat(1:rnk-1) of the rank-rnk terms (2026-11-23)
  integer npfx, nextra(2)               ! number of them; prefixes beyond nshells used (translational, rotational part n-1)
  real(r15) :: rdrop                    ! max |C_read x_read| of rows without fitted columns (read FCs' own violation)
+ ! rows removed as multiples of a kept row (2026-12-06): family (1 translational, 2 rotational), rank and key
+ ! (dup_key(0:keylen)), kept row index, factor f (kept row = f x removed row), read-FC right-hand side
+ integer ndup
+ integer, allocatable :: dup_key(:,:), dup_ref(:), dup_fam(:)
+ real(r15), allocatable :: dup_fac(:), dup_sr(:)
+ real(r15), allocatable :: mo2(:,:,:,:), mo3(:,:,:,:)   ! born_flag 2 Coulomb moments (rank-2, rank-3 rotational rows)
 
  contains
 !---------------------------------------------------------------------------
@@ -82,6 +91,9 @@
  rdrop = 0
  if (allocated(rkey)) deallocate(rkey)
  allocate(rkey(0:15,16)); rkey = 0
+ ndup = 0
+ if (allocated(dup_key)) deallocate(dup_key, dup_ref, dup_fam, dup_fac, dup_sr)
+ allocate(dup_key(0:15,64), dup_ref(64), dup_fam(64), dup_fac(64), dup_sr(64)); dup_key = 0
 
  do rnk = 1, maxrank
     if (include_fc(rnk) .eq. 0) cycle
@@ -208,39 +220,27 @@
     allocate(arot(nro,nindepfc), brot(nro))
     arot = rrow(1:nro,:) ; brot = rrhs(1:nro)
     write(ulog,*)' SET_ROTATIONAL_INV_CONSTRAINTS: rows (all ranks) =', nro
+    if (allocated(mo2)) deallocate(mo2)
+    if (allocated(mo3)) deallocate(mo3)
     if (born_flag.eq.2 .and. include_fc(2).ne.0) then           ! fitted or read (include_fc=2)
-       allocate(mo(natom_prim_cell,3,3,3))
-       call lr_moments(mo)
+       allocate(mo2(natom_prim_cell,3,3,3))
+       call lr_moments(mo2)
        do ir = 1, nro
           if (rkey(0,ir) .ne. 2) cycle
-          i1 = rkey(1,ir); a1 = rkey(2,ir); nu = rkey(3,ir)
-          cf = 0
-          do a = 1, 3
-          do mu = 1, 3
-             cf = cf + mo(i1,a1,a,mu)*lc(a,mu,nu)
-          enddo
-          enddo
-          brot(ir) = brot(ir) - cf
+          brot(ir) = brot(ir) + coul_rhs(2, rkey(1:3,ir))
        enddo
        b2max = maxval(abs(brot))
        write(ulog,'(a,es12.4,a)')'  born_flag 2: rank-2 rotational right-hand sides from the Coulomb dipole FCs, max|b| =', &
  &        b2max,' eV/A'
-       deallocate(mo)
     endif
     if (born_flag.eq.2 .and. include_fc(2).ne.0 .and. include_fc(3).ne.0) then
-       allocate(mo(natom_prim_cell,3,3,3))
-       call lr_rot3_onsite(mo, ulog)
+       allocate(mo3(natom_prim_cell,3,3,3))
+       call lr_rot3_onsite(mo3, ulog)
        b3max = 0; count_log = 0; count_log2 = 0
        do ir = 1, nro
           if (rkey(0,ir) .ne. 3) cycle
           i1 = rkey(1,ir); i2 = rkey(2,ir); a1 = rkey(3,ir); a2 = rkey(4,ir); nu = rkey(5,ir)
-          if (i2 .eq. i1) then
-             cf = mo(i1,a1,a2,nu)
-          else
-             call lr_rot3_pair(atompos(:,i1)-atompos(:,i2), atom0(iatomcell0(i1))%charge, &
- &                             atom0(iatomcell0(i2))%charge, b3)
-             cf = b3(a1,a2,nu)
-          endif
+          cf = coul_rhs(3, rkey(1:5,ir))
           brot(ir) = brot(ir) + cf
           b3max = max(b3max, abs(cf))
           if (abs(cf).gt.1d-8 .and. ((i2.eq.i1 .and. count_log.lt.30) .or. (i2.ne.i1 .and. count_log2.lt.30))) then
@@ -252,9 +252,11 @@
        enddo
        write(ulog,'(a,es12.4,a)')'  born_flag 2: rank-3 rotational right-hand sides (Phi_C and the pair-model FC3), max|b| =', &
  &        b3max,' eV/A^2'
-       deallocate(mo)
     endif
  endif
+ call restore_dups(do_tr, do_rot)
+ if (allocated(mo2)) deallocate(mo2)
+ if (allocated(mo3)) deallocate(mo3)
  deallocate(arow, rrow, trhs, rrhs)
  if (allocated(ckey)) deallocate(ckey, ccol, cval)
  if (allocated(pfx)) deallocate(pfx)
@@ -301,8 +303,8 @@
    integer, intent(in) :: r
    integer, allocatable :: ord(:), ktmp(:,:)
    real(r15), allocatable :: a1d(:), zero(:), tmp(:,:), tmp1(:)
-   real(r15) sr
-   integer i, j, n0, i0
+   real(r15) sr, fac
+   integer i, j, n0, i0, iref
    logical new
    allocate(ord(ncon), a1d(nindepfc), zero(nindepfc)) ; zero = 0
    call sort_keys(ord)
@@ -326,8 +328,15 @@
          rdrop = max(rdrop, abs(sr))
          cycle
       endif
-      call compare2previous_lines(size(rows,1), nindepfc, a1d, rows, nrow, new)
-      if (.not. new) cycle
+      call match_row(rows, nrow, a1d, iref, fac, new)
+      if (.not. new) then                           ! remember it: its right-hand side is compared at the end
+         if (ndup .eq. size(dup_ref)) call grow_dups
+         ndup = ndup + 1
+         dup_fam(ndup) = 1 ; if (label .eq. 'rotational') dup_fam(ndup) = 2
+         dup_key(:,ndup) = 0 ; dup_key(0,ndup) = r ; dup_key(1:keylen,ndup) = ckey(:,ord(i0))
+         dup_ref(ndup) = iref ; dup_fac(ndup) = fac ; dup_sr(ndup) = -sr
+         cycle
+      endif
       if (nrow .eq. size(rows,1)) then              ! grow the row store
          allocate(tmp(2*size(rows,1), nindepfc)) ; tmp = 0
          tmp(1:nrow,:) = rows(1:nrow,:)
@@ -352,6 +361,142 @@
    write(ulog,'(a,a,a,i2,a,i8,a,i8)')'  ', label, ' rank', r, ': contributions', ncon, ', new rows', nrow-n0
    deallocate(ord, a1d, zero)
    end subroutine gather_rows
+
+   subroutine match_row(rows, nrow, a1d, iref, fac, new)
+!! The test of compare2previous_lines (others.f90), which it replaces here: a1d is not new if it is zero or if a
+!! kept row equals fac x a1d (fac from the first non-zero column, elements equal within `tolerance`).
+!! In: rows(1:nrow,:), a1d. Out: new; iref, fac = the matching row and factor (0, 0 when new or zero). No side effects.
+   use geometry
+   real(r15), intent(in) :: rows(:,:), a1d(:)
+   integer, intent(in) :: nrow
+   integer, intent(out) :: iref
+   real(r15), intent(out) :: fac
+   logical, intent(out) :: new
+   integer jj, j0, tt
+   real(r15) zz
+   new = .true. ; iref = 0 ; fac = 0 ; zz = 0
+   j0 = 0
+   do jj = 1, size(a1d)
+      if (a1d(jj) .myeq. zz) cycle
+      j0 = jj ; exit
+   enddo
+   if (j0 .eq. 0) then ; new = .false. ; return ; endif
+   do tt = 1, nrow
+      fac = rows(tt,j0)/a1d(j0)
+      if (rows(tt,:) .myeq. (a1d*fac)) then
+         new = .false. ; iref = tt ; return
+      endif
+   enddo
+   fac = 0
+   end subroutine match_row
+
+   subroutine grow_dups
+!! doubles the store of removed rows (dup_*). Side effects: module arrays dup_key, dup_ref, dup_fam, dup_fac, dup_sr.
+   integer, allocatable :: ik(:,:), i1d(:)
+   real(r15), allocatable :: r1d(:)
+   integer nn
+   nn = size(dup_ref)
+   allocate(ik(0:15,2*nn)) ; ik = 0 ; ik(:,1:nn) = dup_key ; call move_alloc(ik, dup_key)
+   allocate(i1d(2*nn)) ; i1d = 0 ; i1d(1:nn) = dup_ref ; call move_alloc(i1d, dup_ref)
+   allocate(i1d(2*nn)) ; i1d = 0 ; i1d(1:nn) = dup_fam ; call move_alloc(i1d, dup_fam)
+   allocate(r1d(2*nn)) ; r1d = 0 ; r1d(1:nn) = dup_fac ; call move_alloc(r1d, dup_fac)
+   allocate(r1d(2*nn)) ; r1d = 0 ; r1d(1:nn) = dup_sr ; call move_alloc(r1d, dup_sr)
+   end subroutine grow_dups
+
+   real(r15) function coul_rhs(rk, kk)
+!! born_flag 2 Coulomb part of the right-hand side of a rotational row of rank rk (2 or 3) with key kk
+!! (rank 2: i1, a1, nu; rank 3: i1, i2, a1, a2, nu): rank 2 -sum_{a,mu} M(i1;a1,a,mu) eps(a,mu,nu) (M = mo2 from
+!! lr_moments), rank 3 the on-site (mo3, lr_rot3_onsite) or pair (lr_rot3_pair) term. 0 when the moments were not
+!! computed (other born_flag, rank not included). Moved here from the loops of build_inv_rows (2026-12-06), so that
+!! removed rows get the same value. No side effects.
+   integer, intent(in) :: rk, kk(:)
+   real(r15) bb(3,3,3)
+   integer aa, mm
+   coul_rhs = 0
+   if (rk .eq. 2 .and. allocated(mo2)) then
+      do aa = 1, 3
+      do mm = 1, 3
+         coul_rhs = coul_rhs + mo2(kk(1),kk(2),aa,mm)*lc(aa,mm,kk(3))
+      enddo
+      enddo
+      coul_rhs = -coul_rhs
+   elseif (rk .eq. 3 .and. allocated(mo3)) then
+      if (kk(2) .eq. kk(1)) then
+         coul_rhs = mo3(kk(1),kk(3),kk(4),kk(5))
+      else
+         call lr_rot3_pair(atompos(:,kk(1))-atompos(:,kk(2)), atom0(iatomcell0(kk(1)))%charge, &
+ &                         atom0(iatomcell0(kk(2)))%charge, bb)
+         coul_rhs = bb(kk(3),kk(4),kk(5))
+      endif
+   endif
+   end function coul_rhs
+
+   subroutine restore_dups(do_tr, do_rot)
+!! Removed rows (multiples of a kept row, gather_rows) whose right-hand side is not in the same proportion:
+!! b_kept /= f b_removed, |difference| > 1e-6 max|b| of the family + 1e-12, are appended to the rows with their own
+!! right-hand side (read-FC part + coul_rhs), so the constraint system keeps them (an inconsistent pair then shows in
+!! the constrained solve's check of max|C x_p - d|). Log: counts and the largest mismatch per family.
+!! In: do_tr, do_rot (which families were built). Side effects: atransl/btransl/transl_constraints,
+!! arot/brot/rot_constraints grown.
+   logical, intent(in) :: do_tr, do_rot
+   integer fam, n, nadd, kr, nb
+   real(r15) bd, bmax, dmax, tolb, dd
+   real(r15), allocatable :: aa(:,:), bb(:)
+   do fam = 1, 2
+      if (fam .eq. 1 .and. .not. do_tr) cycle
+      if (fam .eq. 2 .and. .not. do_rot) cycle
+      bmax = 0
+      if (fam .eq. 1 .and. transl_constraints .gt. 0) bmax = maxval(abs(btransl))
+      if (fam .eq. 2 .and. rot_constraints .gt. 0) bmax = maxval(abs(brot))
+      do n = 1, ndup
+         if (dup_fam(n) .ne. fam) cycle
+         bmax = max(bmax, abs(dup_rhs(n)))
+      enddo
+      tolb = 1d-6*bmax + 1d-12
+      nadd = 0 ; dmax = 0
+      do n = 1, ndup
+         if (dup_fam(n) .ne. fam) cycle
+         bd = dup_rhs(n)
+         if (fam .eq. 1) then
+            dd = abs(btransl(dup_ref(n)) - dup_fac(n)*bd) ; dmax = max(dmax, dd)
+            if (dd .le. tolb) cycle
+            nb = transl_constraints
+            allocate(aa(nb+1,nindepfc), bb(nb+1))
+            aa(1:nb,:) = atransl ; bb(1:nb) = btransl
+            aa(nb+1,:) = atransl(dup_ref(n),:)/dup_fac(n) ; bb(nb+1) = bd
+            call move_alloc(aa, atransl) ; call move_alloc(bb, btransl)
+            transl_constraints = nb + 1
+         else
+            dd = abs(brot(dup_ref(n)) - dup_fac(n)*bd) ; dmax = max(dmax, dd)
+            if (dd .le. tolb) cycle
+            nb = rot_constraints
+            allocate(aa(nb+1,nindepfc), bb(nb+1))
+            aa(1:nb,:) = arot ; bb(1:nb) = brot
+            aa(nb+1,:) = arot(dup_ref(n),:)/dup_fac(n) ; bb(nb+1) = bd
+            call move_alloc(aa, arot) ; call move_alloc(bb, brot)
+            rot_constraints = nb + 1
+         endif
+         nadd = nadd + 1
+      enddo
+      write(ulog,'(a,a,a,i8,a,es11.3,a,i6)')'  BUILD_INV_ROWS: ', trim(merge('translational','rotational   ',fam.eq.1)), &
+ &      ' rows removed as multiples of a kept row:', count(dup_fam(1:ndup).eq.fam), '; max |b_kept - f b_removed| =', &
+ &      dmax, '; put back (right-hand sides not proportional):', nadd
+      if (nadd .gt. 0) then
+         write(ulog,'(a,i6,a)')' WARNING BUILD_INV_ROWS:', nadd, ' invariance rows have the coefficients of a kept row '// &
+ &         'but another right-hand side; kept (inconsistent constraints: see max|C x_p - d| of the constrained solve)'
+         write(*,'(a,i6,a)')' WARNING:', nadd, ' invariance rows repeat a row with another right-hand side; see the log'
+      endif
+   enddo
+   end subroutine restore_dups
+
+   real(r15) function dup_rhs(n)
+!! full right-hand side of removed row n: its read-FC part, plus coul_rhs for a rotational row. No side effects.
+   integer, intent(in) :: n
+   integer kr
+   dup_rhs = dup_sr(n)
+   kr = dup_key(0,n)
+   if (dup_fam(n) .eq. 2) dup_rhs = dup_rhs + coul_rhs(kr, dup_key(1:2*kr-1,n))
+   end function dup_rhs
 
  end subroutine build_inv_rows
 !---------------------------------------------------------------------------

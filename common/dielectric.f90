@@ -25,10 +25,16 @@
     write(ulog,*)' Born_flag  =',born_flag,' non-analytical force will be subtracted from input forces'
     write(6   ,*)' Born_flag  =',born_flag,' non-analytical force will be subtracted from input forces'
  endif
-! user's rule (2026-11-01): use 0 (non-polar) or 2 (polar); 1 only for testing; > 2 not recommended
+! user's rule (2026-11-01): use 0 (non-polar) or 2 (polar); 1 only for testing.
+! born_flag 3-9 (and > 10) removed from the input 2026-12-06 (user: "these flags need more testing, for now remove
+! them"): they subtract other Coulomb models (3, 4, 8: -Phi_NA u on the supercell G grid; 7: the Coulomb force at the
+! reference only; 9: the Ewald pair force without the hybrid harmonic correction) but the rotational and Huang rows
+! get no matching right-hand side, so the fit is inconsistent with them. Their code (ewald_born.f90
+! subtract_coulomb_force and the NA routines) is kept, unreachable, for those tests.
  if (born_flag.gt.2) then
-    write(ulog,*)'WARNING: born_flag=',born_flag,' > 2 is not recommended: use 0 or 2 (1 only for testing)'
-    write(6   ,*)'WARNING: born_flag=',born_flag,' > 2 is not recommended: use 0 or 2 (1 only for testing)'
+    write(ulog,*)'READ_DIELECTRIC: born_flag=',born_flag,' is not available: use 0 (non-polar) or 2 (polar); 1 only for testing'
+    write(6   ,*)'READ_DIELECTRIC: born_flag=',born_flag,' is not available: use 0 (non-polar) or 2 (polar); 1 only for testing'
+    error stop 'born_flag must be 0, 1 or 2 (dielectric.params line 1)'
  endif
 
  do i=1,3

@@ -65,9 +65,21 @@
    if(ios_l7.eq.0) then
       read(uparams,*,iostat=ios_cc) pm_max
       if(ios_cc.ne.0) pm_max = 0
+      ios_l7 = ios_cc
    endif
    pm_given = (pm_max.ne.0)
    if(.not.pm_given) pm_max = 0.3d0
+! line 9 (optional, absent = 0; 2026-12-06, user): what to do with snapshots the far-atom test flags (data_check.f90):
+! 0 stop, 1 keep them (warning only), 2 leave them out of the fit
+   data_check_mode = 0
+   if(ios_l7.eq.0) then
+      read(uparams,*,iostat=ios_cc) data_check_mode
+      if(ios_cc.ne.0) data_check_mode = 0
+   endif
+   if(data_check_mode.lt.0 .or. data_check_mode.gt.2) then
+      write(*,*)'default.params line 9 (data check) must be 0 (stop), 1 (keep) or 2 (leave out), not ',data_check_mode
+      error stop 'default.params line 9'
+   endif
  close(uparams)
 
  open(uparams,file='structure.params',status='old')
@@ -184,6 +196,8 @@
  write(ulog,*) 'DEFAULT VALUES:'
  write(ulog,'(a,f10.4,a)') ' p/m above which LASSO is recommended (default.params line 8) =',pm_max, &
  &     merge(' (given)  ',' (default)',pm_given)
+ write(ulog,'(a,i2,a)') ' inconsistent snapshots (far-atom data check, default.params line 9) =',data_check_mode, &
+ &     '  (0 stop, 1 keep, 2 leave out)'
  if(pm_max.lt.0.01d0 .or. pm_max.gt.1d0) then
     write(ulog,*)'WARNING: default.params line 8: p/m threshold ',pm_max,' is outside [0.01,1] (p/m is'
     write(ulog,*)'         between 0 and 1; ~0.2-0.5 is usual); it is used as given'
@@ -1934,7 +1948,9 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
 !! include_fc(rank)=2: reads fcN.dat of those ranks and lat_fc.dat of the run that wrote them, matches every term to
 !! this run's atoms through (sublattice, cell) (the two runs' atom numbering need not agree) and sets the irreducible
 !! values xfull (module given_fcs) by least squares per group. Replaces the earlier read_fcs/read_fcs_3/read_fcs_old
-!! (2026-11-03, user).
+!! (2026-11-03, user). Reference check (2026-12-06, user: stop on an inconsistency, margin larger than 1e-3 A): the
+!! primitive vectors and the position of every listed atom that maps onto this run's neighbour list must agree with
+!! this run's (r01..r03, atompos) within tol_ref = 0.01 A, else stop (the FCs belong to another reference structure).
  use given_fcs, only : xfull, nfull, full_col, solve_small, sort_i8, find_i8
  use svd_stuff
  use params
@@ -1949,7 +1965,10 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
  integer, allocatable :: otau(:), on(:,:), lookup(:,:,:,:), kidx(:), korder(:), tg(:), tt(:)
  integer(8), allocatable :: keys(:,:)
  integer(8) kk(2)
- real(r15) v(3), rold(3,3), val, resid, resmax, fmax, posold(3)
+ real(r15) v(3), rold(3,3), val, resid, resmax, fmax, posold(3), dcell, dpos
+ real(r15), parameter :: tol_ref = 0.01d0          ! A: largest accepted difference of the writing run's reference
+ real(r15), allocatable :: opos(:,:)
+ integer imax
  real(r15), allocatable :: f(:,:), a(:,:), x(:), ata(:,:), atb(:)
  character(len=300) line
  character(len=1) rn
@@ -1982,10 +2001,19 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
  do i = 1, 3
     read(ulat,*) rold(:,i)
  enddo
- if (maxval(abs(rold(:,1)-v2a(r01))) + maxval(abs(rold(:,2)-v2a(r02))) + maxval(abs(rold(:,3)-v2a(r03))) .gt. 1d-4) then
-    write(*,*)'READ_FCS: the primitive vectors of lat_fc.dat differ from structure.params'
-    write(ulog,*)'READ_FCS: the primitive vectors of lat_fc.dat differ from structure.params'
-    stop
+ dcell = max(maxval(abs(rold(:,1)-v2a(r01))), maxval(abs(rold(:,2)-v2a(r02))), maxval(abs(rold(:,3)-v2a(r03))))
+ write(ulog,'(a,es11.3,a)')' READ_FCS: largest difference of the primitive vectors, lat_fc.dat vs this run:',dcell,' A'
+ if (dcell .gt. tol_ref) then
+    write(*,'(a)')' ************************************************************************************'
+    write(*,'(a,es11.3,a,f6.3,a)')' READ_FCS: the primitive vectors of lat_fc.dat differ from structure.params by',dcell, &
+ &    ' A (> ',tol_ref,' A):'
+    write(*,'(a)')'   the read FCs belong to another reference structure. Use the lat_fc.dat and fcN.dat of a run on'
+    write(*,'(a)')'   this structure. FOCEX stops.'
+    write(*,'(a)')' ************************************************************************************'
+    write(ulog,*)'READ_FCS: primitive vectors of lat_fc.dat (rows) and of this run:'
+    write(ulog,'(3f14.8,3x,3f14.8)') (rold(:,i), v2a(merge(r01,merge(r02,r03,i.eq.2),i.eq.1)), i=1,3)
+    write(ulog,'(a,es11.3,a)')' READ_FCS: they differ by',dcell,' A: STOP'
+    error stop 'READ_FCS: read FCs from another reference structure (cell)'
  endif
  read(ulat,'(a)') line
  read(ulat,*) nat0
@@ -2005,9 +2033,10 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
     if (index(line,'Neighborshell atoms') .gt. 0) exit
  enddo
  read(ulat,*) i, nold, j
- allocate(otau(nold), on(3,nold))
+ allocate(otau(nold), on(3,nold), opos(3,nold))
  do i = 1, nold
     read(ulat,*) iold, posold, otau(i), on(:,i)
+    opos(:,i) = posold
     if (iold .ne. i) then
        write(*,*)'READ_FCS: atom list of lat_fc.dat out of order at ',i
        stop
@@ -2026,6 +2055,33 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
     write(*,*)'READ_FCS: more than 2**20-1 atoms in the neighbour list; term keys overflow'
     stop
  endif
+! ---- positions: every old atom that is in this run's list must sit where this run puts it
+ dpos = 0; imax = 0; cnt = 0
+ do i = 1, nold
+    nn = on(:,i)
+    if (any(nn .lt. nlo) .or. any(nn .gt. nhi)) cycle
+    j = lookup(otau(i), nn(1), nn(2), nn(3))
+    if (j .eq. 0) cycle
+    cnt = cnt + 1
+    if (maxval(abs(atompos(:,j)-opos(:,i))) .gt. dpos) then
+       dpos = maxval(abs(atompos(:,j)-opos(:,i))); imax = i
+    endif
+ enddo
+ write(ulog,'(a,i8,a,es11.3,a)')' READ_FCS: positions of ',cnt,' atoms compared with lat_fc.dat: largest difference', &
+ &   dpos,' A'
+ if (dpos .gt. tol_ref) then
+    j = lookup(otau(imax), on(1,imax), on(2,imax), on(3,imax))
+    write(*,'(a)')' ************************************************************************************'
+    write(*,'(a,es11.3,a,f6.3,a)')' READ_FCS: atom positions of lat_fc.dat differ from this run by up to',dpos, &
+ &    ' A (> ',tol_ref,' A):'
+    write(*,'(a,i6,a,3f11.5,a,3f11.5)')'   old atom',imax,' at',opos(:,imax),', here',atompos(:,j)
+    write(*,'(a)')'   the read FCs belong to another reference structure. FOCEX stops.'
+    write(*,'(a)')' ************************************************************************************'
+    write(ulog,'(a,i6,a,3f11.5,a,3f11.5)')' READ_FCS: old atom',imax,' at',opos(:,imax),', here',atompos(:,j)
+    write(ulog,'(a,es11.3,a)')' READ_FCS: positions differ by',dpos,' A: STOP'
+    error stop 'READ_FCS: read FCs from another reference structure (positions)'
+ endif
+ deallocate(opos)
 
  do r = 1, 4
     if (include_fc(r) .ne. 2) cycle

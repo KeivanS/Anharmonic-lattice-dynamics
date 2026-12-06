@@ -742,6 +742,7 @@ real(r15) presid, dev0pos, dpos
  use linalgb
  use fit_diag, only : add_snapshot_rows
  use fc2_disorder, only : fcd_add_file
+ use data_check, only : far_atom_check, dc_kept
  implicit none
  integer, intent(out) :: frc_cnstr(fdfiles),nconfigs
 ! real(r15), intent(out) :: energies(nconfigs),disp(3,natom_super_cell,nconfigs),force(3,natom_super_cell,nconfigs)
@@ -788,20 +789,9 @@ real(r15) presid, dev0pos, dpos
         outcar='FORCEDISP'//xt
 
         call count_configs(outcar,ncfg)
-        nconfigs = nconfigs + ncfg
-        write(ulog,*)'fd file#, Cumulative # of configs=',i,nconfigs
-
-        frc_cnstr(i)=3*natom_super_cell*ncfg
-        call add_snapshot_rows(ncfg,3*natom_super_cell)   ! fit_diag: rows of each snapshot, for its held-out test
         call allocate_edf(natom_super_cell,ncfg)
         write(*,*)' Allocation of energy, dsp and frc arrays DONE!'
         call read_force_position_data(outcar,ncfg,energy,displ,force,nlin2)  ! displ does not include equilibrium positions
-        call fcd_add_file(ncfg)   ! FC2 disorder: keep the displacements and the FC2 pair partners of this supercell
-
-        if(frc_cnstr(i) .ne. ncfg*natom_super_cell*3) then
-           write(ulog,*)'READ_SNAPS: inconsistency in frc_cnstr,3n_sc*ncfg=',frc_cnstr(i),ncfg*natom_super_cell*3
-           stop
-        endif
 
   call cpu_time(tim)
   write(utimes,'(a,i3,a,f10.4)')' STRUCTURE ',i,' after read_force_position_data time IS ',tim
@@ -815,6 +805,15 @@ real(r15) presid, dev0pos, dpos
 
   if(born_flag .lt. 10)  call subtract_coulomb_force(born_flag,ncfg,displ,force)
 ! now frc contains the short-range (Non-Coulomb) part of the forces which we can fit
+
+! far-atom consistency test of the snapshots (2026-12-06; data_check.f90): stops, or with default.params line 9 = 2
+! leaves flagged snapshots out (ncfg lowered), so the counts below are taken after it
+        call far_atom_check(i,ncfg)
+        nconfigs = nconfigs + ncfg
+        write(ulog,*)'fd file#, Cumulative # of configs=',i,nconfigs
+        frc_cnstr(i)=3*natom_super_cell*ncfg
+        call add_snapshot_rows(ncfg,3*natom_super_cell,i,dc_kept)   ! fit_diag: rows of each snapshot, for its held-out test
+        call fcd_add_file(ncfg)   ! FC2 disorder: keep the displacements and the FC2 pair partners of this supercell
  !
  !      write(ulog,*) 'last Forces AFTER subtraction'
  !      write(*,*) 'last Forces AFTER subtraction'

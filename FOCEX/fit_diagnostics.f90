@@ -25,6 +25,11 @@
 
  integer, allocatable, save :: snap_rows(:)          ! rows of each snapshot, in the order of aforce
  integer, save :: nsnap = 0
+ integer, allocatable, save :: snap_id(:,:)          ! (FORCEDISP file, number in that file) of each snapshot
+ real(r15), allocatable, save :: d_ho(:), d_tr(:)    ! per snapshot: held-out and training rms per force row
+ real(r15), allocatable, save :: d_tb(:)             ! per snapshot: standardized deletion statistic t_b (below)
+ real(r15), parameter :: ho_warn = 10._r15           ! sqrt(t_b) > ho_warn x its lower quartile: warning (the rule
+                                                     ! of the far-atom test, data_check.f90; Ge example: clean max 3.2)
  logical, save :: diag_on = .false.                  ! set by the caller of a force fit
  character(len=60), save :: diag_label = ''
  integer, save :: d_refit = -1                       ! svd_set noise refit: -1 not tried, 0 rejected, 1 kept
@@ -39,18 +44,27 @@
 
  contains
 !------------------------------------------------------------------------------
- subroutine add_snapshot_rows(ncfg, nrows)
-!! ncfg more snapshots of nrows force rows each, appended to aforce in that order
+ subroutine add_snapshot_rows(ncfg, nrows, ifile, orig)
+!! ncfg more snapshots of nrows force rows each, appended to aforce in that order.
+!! ifile (optional): their FORCEDISP file; orig(ncfg) (optional): their numbers in that file (default 1..ncfg);
+!! both only label the per-snapshot held-out table of fit_report.
  integer, intent(in) :: ncfg, nrows
- integer, allocatable :: tmp(:)
+ integer, intent(in), optional :: ifile, orig(:)
+ integer, allocatable :: tmp(:), tid(:,:)
  integer i
- if (.not. allocated(snap_rows)) allocate(snap_rows(0))
- allocate(tmp(nsnap + ncfg))
+ if (.not. allocated(snap_rows)) allocate(snap_rows(0), snap_id(2,0))
+ allocate(tmp(nsnap + ncfg), tid(2,nsnap + ncfg))
  tmp(1:nsnap) = snap_rows(1:nsnap)
+ tid(:,1:nsnap) = snap_id(:,1:nsnap)
  do i = 1, ncfg
     tmp(nsnap+i) = nrows
+    tid(1,nsnap+i) = 0
+    if (present(ifile)) tid(1,nsnap+i) = ifile
+    tid(2,nsnap+i) = i
+    if (present(orig)) tid(2,nsnap+i) = orig(i)
  enddo
  call move_alloc(tmp, snap_rows)
+ call move_alloc(tid, snap_id)
  nsnap = nsnap + ncfg
  end subroutine add_snapshot_rows
 !------------------------------------------------------------------------------
@@ -75,7 +89,7 @@
  integer i, k, ib, i1, i2, nb
  real(r15) cost
  logical sing
- real(r15), allocatable :: flag(:), rb(:)
+ real(r15), allocatable :: flag(:), rb(:), tb(:)
 
  d_done = .true.
  d_m = m; d_p = n; d_peff = sum(phi); d_rss = sum(r**2); d_bb = sum(b**2)
@@ -101,7 +115,7 @@
  cost = real(n,r15)*sum(real(snap_rows,r15)**2)
  if (cost .gt. snap_cost_max) return
  d_snap_why = 0
- allocate(pb(nsnap), flag(nsnap), rb(nsnap))
+ allocate(pb(nsnap), flag(nsnap), rb(nsnap), tb(nsnap))
 !$omp parallel do schedule(dynamic) private(ib,i1,i2,nb,us,hb,e,k,sing)
  do ib = 1, nsnap
     i1 = sum(snap_rows(1:ib-1)) + 1; nb = snap_rows(ib); i2 = i1 + nb - 1
@@ -117,9 +131,10 @@
     rb(ib) = sum(e**2)
     call solve_gauss(nb, hb, e, sing)
     if (sing) then
-       pb(ib) = 0; flag(ib) = 1
+       pb(ib) = 0; flag(ib) = 1; tb(ib) = 0
     else
        pb(ib) = sum(e**2); flag(ib) = 0
+       tb(ib) = dot_product(r(i1:i2), e)          ! r_b^T (I - H_bb)^-1 r_b
     endif
     deallocate(us, hb, e)
  enddo
@@ -135,7 +150,24 @@
 ! needs most snapshots
  d_snap_done = (2*d_nsing .le. nsnap)
  if (.not. d_snap_done) d_snap_why = 4
- deallocate(pb, flag, rb)
+! per snapshot, rms per force row of the held-out and of the training residual (in the units of the fitted
+! right-hand side, eV/A); held-out 0 for a snapshot that alone fixes some parameters (not predicted).
+! t_b = r_b^T (I - H_bb)^-1 r_b / (s^2 n_b), s^2 = RSS/(m - p_eff): the residual block of snapshot b has covariance
+! s^2 (I - H_bb) for a correct model with independent noise, so t_b ~ 1 for every snapshot whatever its leverage
+! (the held-out rms itself grows with the leverage: with few snapshots it flags well-measured ones). A snapshot
+! inconsistent with the others has t_b well above the typical value. (Group deletion statistic of regression
+! diagnostics; 2026-12-06.) Model error is not independent noise and grows with the amplitude of a snapshot: the Ge
+! example (consistent data) has sqrt(t_b) up to 3.2 times its lower quartile; scaling the forces of one of
+! its snapshots by 1.03 gives 33. Hence the same rule as the far-atom test: sqrt(t_b) > 10 x its lower quartile.
+ if (allocated(d_ho)) deallocate(d_ho, d_tr, d_tb)
+ allocate(d_ho(nsnap), d_tr(nsnap), d_tb(nsnap))
+ do ib = 1, nsnap
+    d_ho(ib) = sqrt(pb(ib)/snap_rows(ib))
+    d_tr(ib) = sqrt(rb(ib)/snap_rows(ib))
+    d_tb(ib) = tb(ib)/snap_rows(ib)/max(d_rss/max(real(m,r15) - d_peff, 1d0), tiny(1d0))
+    if (flag(ib) .ne. 0) d_tb(ib) = 0
+ enddo
+ deallocate(pb, flag, rb, tb)
  end subroutine fit_stats
 !------------------------------------------------------------------------------
  subroutine solve_gauss(n, a, x, sing)
@@ -180,9 +212,11 @@
  real(r15), intent(in) :: x(nx), sig(nx), eps_fit
  integer, parameter :: maxl = 60
  character(len=200) :: lines(maxl), concl(30)
- integer nl, nc, k, r, c0, nsmall(8), nsig(8), us, ios_, lastrank
- real(r15) pn, peffn, eps, eps_row, eps_snap, ratio, ratio0, frac(8)
+ integer nl, nc, k, r, c0, nsmall(8), nsig(8), us, ios_, lastrank, nho, nbad
+ real(r15) pn, peffn, eps, eps_row, eps_snap, ratio, ratio0, frac(8), homed
+ real(r15), allocatable :: srt(:)
  logical over
+ logical, allocatable :: hobad(:)
 
  nl = 0; nc = 0
  call addl(' ==================== FIT DIAGNOSTICS ('//trim(diag_label)//') ====================')
@@ -284,7 +318,7 @@
  if (ratio .gt. 0) then
     if (ratio .gt. cv_warn) then
        over = .true.
-       write(concl(nc+1),'(a,f6.1,a)') 'OVER-FITTING: forces of held-out data are fitted ',100*(ratio-1), &
+       write(concl(nc+1),'(a,f0.1,a)') 'OVER-FITTING: forces of held-out data are fitted ',100*(ratio-1), &
  &          ' % worse than the training data.'
        nc = nc + 1
        if (ratio .gt. 1.1*ratio0) then
@@ -319,6 +353,39 @@
        nc = nc + 1
     endif
  enddo
+ ! per-snapshot held-out test (2026-12-06, user: warning only): a snapshot the others predict much worse than the
+! typical one is inconsistent with them (other DFT settings, another structure) or the model misses what it probes
+ nbad = 0; homed = 0
+ if (d_snap_done .and. allocated(d_ho)) then
+    if (size(d_ho) .eq. nsnap) then
+       allocate(hobad(nsnap))
+       hobad = .false.
+       nho = count(d_tb .gt. 0)
+       if (nho .ge. 4) then
+          allocate(srt(nho))
+          srt = sqrt(pack(d_tb, d_tb .gt. 0))
+          call sort_up(srt)
+          homed = srt(max(1, nint(0.25d0*(nho-1)) + 1))    ! lower quartile of sqrt(t_b), as data_check.f90
+          hobad = sqrt(d_tb) .gt. ho_warn*homed
+          nbad = count(hobad)
+          deallocate(srt)
+       endif
+    endif
+ endif
+ if (nbad .gt. 0) then
+    write(concl(nc+1),'(a,i6,a,f4.1,a)') 'HELD-OUT: ',nbad,' snapshot(s) fit the others more than ',ho_warn, &
+ &       ' x worse (rms) than the lower quartile of the snapshots (leverage divided out):'
+    nc = nc + 1
+    do k = 1, nsnap
+       if (.not. hobad(k)) cycle
+       if (nc .ge. size(concl) - 3) exit
+       write(concl(nc+1),'(a,i3,a,i6,a,es10.3,a,f8.1,a)') '  FORCEDISP',snap_id(1,k),' snapshot',snap_id(2,k), &
+ &          ': held-out rms',d_ho(k),' eV/A, sqrt(t_b)',sqrt(d_tb(k))/homed,' x lower quartile'
+       nc = nc + 1
+    enddo
+    call addc('  Inconsistent data (other DFT settings, another structure) or physics the model lacks; see the')
+    call addc('  DATA_CHECK lines and the per-snapshot table in the log. Warning only: the fit is kept.')
+ endif
  if (nc .eq. 0) call addc('No warnings.')
  call addl(' Conclusions:')
  do k = 1, nc
@@ -326,6 +393,16 @@
  enddo
  call addl(' ==========================================================================')
  call flush_out
+ if (allocated(hobad)) then
+    write(ulog,'(a)')' FIT_DIAG per snapshot: training and held-out rms per force row (eV/A); t_b = r_b^T (I-H_bb)^-1 r_b'
+    write(ulog,'(a,es10.3,a,f4.1,a)')'   / (s^2 n_b), ~1 for consistent data whatever the leverage; lower quartile of sqrt(t_b)', &
+ &       homed,', flagged above',ho_warn,' x that (0 = fixes some parameters alone, not predicted)'
+    write(ulog,'(a)')'   file  snapshot      training      held-out           t_b  sqrt(t_b)/lower quartile'
+    do k = 1, nsnap
+       write(ulog,'(i7,i10,3es14.4,f12.2,3x,a)') snap_id(1,k), snap_id(2,k), d_tr(k), d_ho(k), d_tb(k), &
+ &          sqrt(d_tb(k))/max(homed,tiny(1d0)), merge('HELD-OUT OUTLIER','                ',hobad(k))
+    enddo
+ endif
 
  contains
    subroutine addl(s)
@@ -360,4 +437,19 @@
    endif
    end subroutine flush_out
  end subroutine fit_report
+!------------------------------------------------------------------------------
+ subroutine sort_up(w)
+!! sorts w in increasing order (insertion sort; w has one value per snapshot)
+ real(r15), intent(inout) :: w(:)
+ integer i, j
+ real(r15) t
+ do i = 2, size(w)
+    t = w(i); j = i - 1
+    do while (j .ge. 1)
+       if (w(j) .le. t) exit
+       w(j+1) = w(j); j = j - 1
+    enddo
+    w(j+1) = t
+ enddo
+ end subroutine sort_up
  end module fit_diag

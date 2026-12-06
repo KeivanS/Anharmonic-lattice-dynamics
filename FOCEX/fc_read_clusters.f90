@@ -104,10 +104,17 @@
  do i = 1, 3
     read(ulat,*) rold(:,i)
  enddo
- if (maxval(abs(rold(:,1)-v2a(r01))) + maxval(abs(rold(:,2)-v2a(r02))) + maxval(abs(rold(:,3)-v2a(r03))) .gt. 1d-4) then
-    write(*,*)'RDC_INIT: the primitive vectors of lat_fc.dat differ from structure.params'
-    write(ulog,*)'RDC_INIT: the primitive vectors of lat_fc.dat differ from structure.params'
-    stop
+! same test and margin as read_fcs (ios.f90; 2026-12-06, user: stop on an inconsistency, margin larger than 1e-3 A;
+! was a sum of the three differences > 1e-4 A and a plain stop, exit code 0): largest component difference > 0.01 A
+ if (max(maxval(abs(rold(:,1)-v2a(r01))), maxval(abs(rold(:,2)-v2a(r02))), maxval(abs(rold(:,3)-v2a(r03)))) .gt. 0.01d0) then
+    write(*,'(a)')' ************************************************************************************'
+    write(*,'(a,es11.3,a)')' RDC_INIT: the primitive vectors of lat_fc.dat differ from structure.params by', &
+ &    max(maxval(abs(rold(:,1)-v2a(r01))), maxval(abs(rold(:,2)-v2a(r02))), maxval(abs(rold(:,3)-v2a(r03)))), &
+ &    ' A (> 0.01 A):'
+    write(*,'(a)')'   the read FCs belong to another reference structure. FOCEX stops.'
+    write(*,'(a)')' ************************************************************************************'
+    write(ulog,*)'RDC_INIT: the primitive vectors of lat_fc.dat differ from structure.params by more than 0.01 A: STOP'
+    error stop 'RDC_INIT: read FCs from another reference structure (cell)'
  endif
  read(ulat,'(a)') line
  read(ulat,*) nat0

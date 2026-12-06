@@ -6,3 +6,4 @@
 0      LASSO (enforce_inv=2,3) lambda: 1 = noise test, 0 = smallest cross-validation error (default 0)
 0      LASSO L2 (ridge) prior term: 1 = add it, 0 = no (default 0)
 0      p/m above which LASSO (enforce_inv=3) is recommended (0 = default 0.3)
+0      snapshots failing the far-atom data check: 0 = stop, 1 = keep them, 2 = leave them out (default 0)

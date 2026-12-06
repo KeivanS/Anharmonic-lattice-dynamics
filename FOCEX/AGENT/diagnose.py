@@ -81,6 +81,17 @@ FOCEX_PAT = [
      'FORCEDISP1 or POSCAR1 could not be read', 'check the files in 04_supercells'),
     ('read_fc', r'READ_FCS_3: the file exists but is empty', 'an fc*.dat to be read is empty',
      'remove it or set include_fc'),
+    ('data_check', r'DATA_CHECK: inconsistent snapshots',
+     'some snapshots give forces on atoms far from the displaced ones that differ from the reference '
+     '(other DFT settings, unconverged, or another structure); the banner in focex.out lists them',
+     'recompute those snapshots, or set default.params line 9 (default_params block) to 2 (leave them '
+     'out) or 1 (keep them), then: focex-agent.py run <PROJECT_DIR> --only focex'),
+    ('read_ref', r'READ_FCS: read FCs from another reference|RDC_INIT: read FCs from another reference',
+     'force constants read with include_fc=2 come from a run with another cell or other atom positions '
+     '(more than 0.01 A apart)', 'use fcN.dat and lat_fc.dat of a run on this structure, or fit that rank'),
+    ('born_flag', r'born_flag must be 0, 1 or 2', 'dielectric.params line 1 asks for a born_flag above 2',
+     'use born_flag 0 or 2'),
+    # last: CALVOL prints "Volume is zero" also in runs that go on (MoTe2 test, 2026-12-06)
     ('volume', r'[Vv]olume is zero', 'a cell with zero volume (structure.params lines 1-2)',
      'check structure.params'),
 ]
