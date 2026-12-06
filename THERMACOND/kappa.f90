@@ -548,6 +548,7 @@
  character(len=*), parameter :: inputs(5) = [character(len=17) :: 'lat_fc.dat','fc2.dat', &
      'fc3.dat','structure.params','dielectric.params']
  character(len=:), allocatable :: a,b
+ character(64) dkey
  logical ea,eb,same,old
  integer n,u,kk
  same=.true.
@@ -556,6 +557,16 @@
     call read_whole(trim(v3dir)//'input_'//trim(inputs(n)),b,eb)
     if ((ea.neqv.eb) .or. (a.ne.b) .or. (len(a).ne.len(b))) same=.false.
  enddo
+! the delta function (latdyn line 10, values 2, 3): file input_delta except for the legacy tetrahedra (3),
+! so V3DELTA folders made before 2026-12-06 (no input_delta) are reused only with delta 3
+ dkey=' '
+ if (delta_method.ne.3) write(dkey,'(a,i2,a,es23.15)')'delta',delta_method,' a',smear_a
+ call read_whole(trim(v3dir)//'input_delta',b,eb)
+ if (delta_method.eq.3) then
+    if (eb) same=.false.
+ else
+    if (.not.eb) then ; same=.false. ; else ; if (b.ne.trim(dkey)) same=.false. ; endif
+ endif
  if (same) then
     write(ulog,*)' V3DELTA: made from the same lat_fc/fc2/fc3/structure/dielectric files; its points are reused if on this mesh'
     return
@@ -570,8 +581,8 @@
     endif
  enddo
  if (old) then
-    write(ulog,*)' V3DELTA: made from other lat_fc/fc2/fc3/structure/dielectric files: removed, recomputed'
-    write(*,*)' V3DELTA was made from other lat_fc/fc2/fc3/structure/dielectric files: recomputed'
+    write(ulog,*)' V3DELTA: made from other lat_fc/fc2/fc3/structure/dielectric files or delta function: removed, recomputed'
+    write(*,*)' V3DELTA was made from other lat_fc/fc2/fc3/structure/dielectric files or delta function: recomputed'
  endif
  do n=1,size(inputs)
     call read_whole(trim(inputs(n)),a,ea)
@@ -588,6 +599,17 @@
        endif
     endif
  enddo
+ if (delta_method.ne.3) then
+    open(newunit=u,file=trim(v3dir)//'input_delta',form='unformatted',access='stream',status='replace')
+    write(u) trim(dkey)
+    close(u)
+ else
+    inquire(file=trim(v3dir)//'input_delta',exist=eb)
+    if (eb) then
+       open(newunit=u,file=trim(v3dir)//'input_delta',status='old')
+       close(u,status='delete')
+    endif
+ endif
  end subroutine check_v3_inputs
 
 !---------------------------------------------------------------
@@ -745,15 +767,17 @@
 !---------------------------------------------------------------
  subroutine apply_v3_weights(kr)
 !! P1smpi, P2smpi (the tetrahedron weights) times |V3|^2 as calculate_FGR_mpi2 forms it from v33s8:
-!! x (2 pi)^2/nkc, and 0 for an acoustic mode (index <= 3) of q2 or q3 at Gamma (index NC/2+1 in
-!! every direction). Process 1: q2 = kpc(w), q3 = q1+q2, into P1(w); process 2: q2 = kpc(j), Gamma
+!! x (2 pi)^2/nkc, and 0 for an acoustic mode (index <= 3) of q2 or q3 at Gamma (acoustic sum rule;
+!! Gamma = mesh index of k = 0 since 2026-12-06: the grid label NC/2+1 used before is Gamma only for even
+!! meshes, so odd meshes zeroed the acoustic modes of a point k /= 0 instead). Process 1: q2 = kpc(w), q3 = q1+q2, into P1(w); process 2: q2 = kpc(j), Gamma
 !! tested on -q2, q3 = q1+q2, into P2(index of -q2). Same code as there.
  use lattice, only : g1,g2,g3
  integer, intent(in) :: kr(2)
- integer s,n1,i,j,ii,jj,kk,ins,i2,j2,k2,i3,j3,k3,nk2,nk3
+ integer s,n1,i,j,ii,jj,kk,ins,i2,j2,k2,i3,j3,k3,nk2,nk3,ngam
  integer nk2n(nkc)
  logical gam2(nkc),gam2n(nkc),gam3(nkc)
  real(8) q1(3),q2(3),f
+ q1=0 ; call get_k_info(q1,NC,ngam,i2,j2,k2,g1,g2,g3,ins)      ! mesh index of Gamma
  s=0
  do n1=kr(1),kr(2)
     s=s+1
@@ -762,11 +786,11 @@
     do j=1,nkc
        q2=kpc(:,j)
        call get_k_info(q2,NC,nk2,i2,j2,k2,g1,g2,g3,ins)
-       gam2(j) = i2.eq.NC(1)/2+1 .and. j2.eq.NC(2)/2+1 .and. k2.eq.NC(3)/2+1
+       gam2(j) = nk2.eq.ngam
        call get_k_info(-q2,NC,nk2n(j),i2,j2,k2,g1,g2,g3,ins)
-       gam2n(j) = i2.eq.NC(1)/2+1 .and. j2.eq.NC(2)/2+1 .and. k2.eq.NC(3)/2+1
+       gam2n(j) = nk2n(j).eq.ngam
        call get_k_info(q1+q2,NC,nk3,i3,j3,k3,g1,g2,g3,ins)
-       gam3(j) = i3.eq.NC(1)/2+1 .and. j3.eq.NC(2)/2+1 .and. k3.eq.NC(3)/2+1
+       gam3(j) = nk3.eq.ngam
     enddo
     do kk=1,ndyn
     do jj=1,ndyn
@@ -1340,7 +1364,7 @@
           endif
           Ax=matmul(Collision_Matrix,DirectSolution)
           resid=sqrt(sum((Ax-RHS)**2)/max(sum(RHS**2),1d-300))
-          write(ulog,*)' direct solution: solver (0 CG, 1 SVD)=',solver_direct,'  |Ax-b|/|b|=',resid
+          write(ulog,*)' direct solution: solver (0 GMRES, 1 SVD)=',solver_direct,'  |Ax-b|/|b|=',resid
           FFF=reshape(DirectSolution,[nibz,ndyn,3],order=[3,2,1])
           call mode_kappa(ndyn,tempk,veloc,eigenval)
           call total_kappa(kdir)
@@ -1358,7 +1382,7 @@
        call timing('direct solution')
        call check_direct_solution()
     else
-       if (solver_direct.eq.2) then
+       if (solver_direct.ne.1) then         ! line 9: 0 (default since 2026-12-06) or 2 GMRES, 1 the old iteration
           call gmres_bte(nit)
        else
           call iterate_bte(nit)
@@ -1483,6 +1507,11 @@
 !! averaging alone leaves P different among the partners of a set, and the collision term
 !! sum_l2 P F_l2 then depends on the basis of the set (Ge 4^3 iterative kappa: 0.3 % between
 !! random rotations). Sums over a set, hence every rate Q and the RTA, are unchanged.
+!! With one rate per process (delta_method 0, 1, 2) also over the set at q1, so that every row of a
+!! process carries the same averaged value: the rate depends on quantities at q1 that differ between
+!! degenerate partners (velocities in the smearing width; frequencies at the neighbours of q1 in the
+!! symmetric tetrahedron weights). Legacy tetrahedra (3): weights from frequencies at q2, q3 only and
+!! |V3|^2 already averaged at q1, so it would change nothing; not done (output as before 2026-12-06).
  use lattice, only : g1,g2,g3
  integer, intent(in) :: kr(2)
  integer s,n1,n2,i1,i3,ia,ib,ic,ins,ng
@@ -1492,6 +1521,11 @@
  do n1=kr(1),kr(2)
     s=s+1
     i1=mapinv(n1)
+    if (delta_method.ne.3) then                      ! l1 at q1, one rate per process
+       call degenerate_sets(i1,g,ng)
+       call average_axis(P1smpi,s,0,1,g,ng)
+       call average_axis(P2smpi,s,0,1,g,ng)
+    endif
     do n2=1,nkc
        call degenerate_sets(n2,g,ng)                 ! l2 at q2
        call average_axis(P1smpi,s,n2,2,g,ng)
@@ -2021,7 +2055,7 @@
 
 !---------------------------------------------------------------
  subroutine gmres_bte(nmv)
-!! job 3, latdyn line 9 = 2 (2026-11-25): the full solution of M F = RHS by matrix-free GMRES, started from
+!! job 3, latdyn line 9 = 0 or 2 (2026-11-25; 0 since 2026-12-06): the full solution of M F = RHS by matrix-free GMRES, started from
 !! F_RTA; RHS = -Q F_RTA (= cal_RHS_IBZ), so the solution is the fixed point of the iteration of iterate_bte.
 !! No collision matrix is stored; each product costs one iteration of iterate_bte.
  integer, intent(out) :: nmv

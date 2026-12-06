@@ -634,7 +634,7 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      - Tmin Tmax (K), number of temperatures (line 6)
    * - ``THERMACOND_SOLVER``
      - 0
-     - line 9: job 3: 2 GMRES (recommended), 0 iteration; job 2: 0 GMRES, 1 SVD
+     - line 9: job 3: 0 GMRES, 1 iteration; job 2: 0 GMRES, 1 SVD
    * - ``VASP_RUN``
      - here
      - ``external``: the agent writes the inputs of each VASP stage and stops as WAITING; the runs are
@@ -888,7 +888,7 @@ instruction file:
    THERMACOND_JOB: 2
    THERMACOND_MESH: 12 12 12     # latdyn.params line 1 for THERMACOND (default: the FOCEX mesh)
    THERMACOND_T: 100 900 9       # line 6: Tmin, Tmax (K), number of temperatures
-   # THERMACOND_SOLVER: 0        # line 9: job 2: 0 GMRES, 1 SVD; job 3: 2 GMRES, 0 iteration
+   # THERMACOND_SOLVER: 0        # line 9: job 2: 0 GMRES, 1 SVD; job 3: 0 GMRES, 1 iteration
 
 The task copies ``lat_fc.dat``, ``fc2.dat``, ``fc3.dat``, ``structure.params``,
 ``dielectric.params`` and ``kpbs.params`` from ``05_focex`` to ``07_thermacond``, writes there

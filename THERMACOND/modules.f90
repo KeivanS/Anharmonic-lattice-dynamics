@@ -519,6 +519,13 @@ module tetrahedron
         type(tetra), allocatable :: tet(:)
 ! one copy per OpenMP thread (calculate_FGR_mpi2 weights it on threads; copyin from the master)
 !$omp threadprivate(tet)
+! The tetrahedra around one mesh point (2026-12-06, symmetric three-phonon rates; tet_point_setup in
+! tetrahedron.f90). The split of the mesh cells is the same in every cell, so the ntp (= 24) tetrahedra
+! that contain a point m have the same corners relative to m everywhere: corner j of tetrahedron t is
+! m + off(tp_cor(j,t)), off(0) = 0; tp_ctr(t) = the corner that is m itself. tp_nb(d,m) = mesh index of
+! m + off(d); tp_neg(d) = index of -off(d). Shared, read only after the set-up.
+        integer :: ntp = 0, noff = 0
+        integer, allocatable :: tp_cor(:,:), tp_ctr(:), tp_nb(:,:), tp_neg(:)
 
 !        integer num1_tet, num2_tet, num3_tet, num4_tet, num5_tet
 
@@ -790,6 +797,8 @@ end module exactBTE2
  real(8) v3_threshold,const33, conv_error , conv_max_error, conv_max_diff, conv_diff, conv_diff_kap, conv_max_diff_kap,conv_iter,update_mix   ! sy added conv_norm, conv_max, update
  integer ksub_size
  integer solver_direct, v3_store   ! latdyn.params lines 9 and 10
+ integer :: delta_method = 0       ! latdyn line 10, value 2 (2026-12-06): 0 tetrahedra (one rate per process), 1 Gaussian, 2 Lorentzian, 3 legacy tetrahedra
+ real(8) :: smear_a = 1d0          ! latdyn line 10, value 3: factor a of the adaptive smearing width
  character(99) v3path
 
  contains

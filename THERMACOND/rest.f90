@@ -4,8 +4,9 @@
 !!  1 kmesh n1 n2 n3            2 shift(3), surface normal(3)   3 DOS points, omega_max (1/cm)
 !!  4 DOS width, eta (1/cm)     5 verbosity                     6 Tmin, Tmax (K), number of T
 !!  7 0 quantum, 1 classical    8 job (0 bands/DOS/Gruneisen, 1 +linewidths on the band path,
-!!  2 +kappa direct, 3 +kappa iterative)  9 direct solver 0 CG, 1 SVD
-!! 10 V3*delta 0 on disk (reused if present), 1 in memory   11 isotopes 0/1
+!!  2 +kappa direct, 3 +kappa iterative)  9 solver: job 2 0 GMRES, 1 SVD; job 3 0 GMRES, 1 iteration (2 = 0)
+!! 10 V3*delta 0 on disk (reused if present), 1 in memory [, delta 0 tetrahedra / 1 Gaussian / 2 Lorentzian /
+!!    3 legacy tetrahedra [, width factor a]]   11 isotopes 0/1
 !! 12 calc_cross, q_cross(3)   13 sample length (microns)
  use ios, only : ulog,uposcar,uparams,utraj,ufco,umap,umatrx,utimes,ufc1,ufc2,ufc3,ufc4,ufc,ufit1,ufit2,ufit3,ufit4,uborn,write_out
  use tc_ios
@@ -31,8 +32,18 @@
   call next_line ; read(line,*,iostat=ios_l) tmin,tmax,ntemp    ; call check('Tmin, Tmax, number of temperatures')
   call next_line ; read(line,*,iostat=ios_l) classical          ; call check('0 quantum / 1 classical')
   call next_line ; read(line,*,iostat=ios_l) job                ; call check('job 0..3')
-  call next_line ; read(line,*,iostat=ios_l) solver_direct      ; call check('solver: job 2 0 GMRES / 1 SVD; job 3 0 iteration / 2 GMRES')
-  call next_line ; read(line,*,iostat=ios_l) v3_store           ; call check('V3*delta 0 disk / 1 memory')
+  call next_line ; read(line,*,iostat=ios_l) solver_direct      ; call check('solver: job 2 0 GMRES / 1 SVD; job 3 0 GMRES / 1 iteration')
+  call next_line ; read(line,*,iostat=ios_l) v3_store,delta_method,smear_a   ! values 2, 3 optional (2026-12-06)
+  if (ios_l.ne.0) then ; smear_a=1d0 ; read(line,*,iostat=ios_l) v3_store,delta_method ; endif
+  if (ios_l.ne.0) then ; delta_method=0 ; read(line,*,iostat=ios_l) v3_store ; endif
+  call check('V3*delta 0 disk / 1 memory [delta 0 tetrahedra / 1 Gaussian / 2 Lorentzian / 3 legacy tetrahedra [width factor a]]')
+  if (delta_method.lt.0 .or. delta_method.gt.3 .or. smear_a.le.0) then
+     write(*,*)'READ_PARAMS: latdyn.params line 10: delta must be 0, 1, 2 or 3 and a > 0, not ',delta_method,smear_a
+     stop
+  endif
+  if (delta_method.eq.1) write(*,'(a,f8.4)')' delta function: Gaussian, adaptive width, a =',smear_a
+  if (delta_method.eq.2) write(*,'(a,f8.4)')' delta function: Lorentzian, adaptive width, a =',smear_a
+  if (delta_method.eq.3) write(*,'(a)')' delta function: legacy tetrahedra (each row its own rate; collision matrix not symmetric)'
   call next_line ; read(line,*,iostat=ios_l) iso,fcdis,pdef     ! values 2, 3 optional (2026-12-03): FC2 disorder, point defects
   if (ios_l.ne.0) then ; pdef=0 ; read(line,*,iostat=ios_l) iso,fcdis ; endif
   if (ios_l.ne.0) then ; fcdis=0 ; read(line,*,iostat=ios_l) iso ; endif
@@ -67,7 +78,8 @@
   write(ulog,*)'shift, normal=',shft,normald
   write(ulog,*)'wmesh, wmax=',wmesh,wmax,'  width, eta=',width,etaz
   write(ulog,*)'Tmin,Tmax(K), nT=',tmin,tmax,ntemp
-  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 GMRES), V3*delta (0 disk, 1 memory), iso, fcdis, pdef=',job,solver_direct,v3_store,iso,fcdis,pdef
+  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 or 2 GMRES, 1 iteration), V3*delta (0 disk, 1 memory), iso, fcdis, pdef=',job,solver_direct,v3_store,iso,fcdis,pdef
+  write(ulog,*)'delta function (0 tetrahedra, 1 Gaussian, 2 Lorentzian, 3 legacy tetrahedra), width factor a=',delta_method,smear_a
   write(ulog,*)'calc_cross, q_cross, sample length (microns)=',calc_cross,q_cross,lmicron
   if (classical .eq. 1) then
      write(ulog,*)'Calculation is done in the CLASSICAL limit'

@@ -16,6 +16,8 @@
     real(8) q(3),ep(3),sx,sy,sz,kpt(3,nx*ny*nz),wkt(nx*ny*nz),shft(3)
     real(8) q1(3),q2(3),q3(3),q4(3),q5(3),q6(3),q7(3),q8(3)
     integer inside, i1, j1, k1, nk1
+    integer cdiag(3),ptc(4),ic(3),jd
+    real(8) dl,dlmin
 
 !    type(tetra), allocatable :: tet(:)
     open(126,file='KPOINT_tet.MP',status='unknown')
@@ -43,6 +45,18 @@
     enddo
     enddo
  
+! Six tetrahedra per mesh cell, all sharing the SHORTEST of the cell's four main diagonals (2026-12-06):
+! the tetrahedra are the most compact (Bloechl's choice; phono3py: Togo et al., arXiv 2301.05784, Sec. VII.1).
+! The diagonal joins corner cdiag (offsets 0/1 along g1/nx, g2/ny, g3/nz) and the opposite corner. Before, the
+! split was fixed (diagonal pt3-pt6, g1-g2+g3), for fcc 1.9 times the shortest one: Ge 6^3 kappa slightly
+! anisotropic (xx..zz up to 0.14 %), now isotropic. Test: THERMACOND/REFERENCE/tetrahedron.
+    dlmin=huge(1d0) ; cdiag=0
+    do jd=0,3                         ! start corners (000),(100),(010),(001); diagonal to the opposite corner
+       ic=0 ; if (jd.gt.0) ic(jd)=1
+       dl=sqrt(sum(((1-2*ic(1))*v2a(g1)/nx+(1-2*ic(2))*v2a(g2)/ny+(1-2*ic(3))*v2a(g3)/nz)**2))
+       if (dl.lt.dlmin*(1-1d-9)) then ; dlmin=dl ; cdiag=ic ; endif
+    enddo
+    write(ulog,*)'MAKE_KP_REG_TET: tetrahedra about the shortest main diagonal, from corner ',cdiag,' length ',dlmin
 ! assigning kpt number to each corner of tetrahedra   
     np = 0
     nt = 0
@@ -93,37 +107,9 @@
 
           nt = nt+1
 	  
-          if (l.eq.1) then   			! 1,2,3,6   corner points of each tetrahedron
-             tet(nt)%p(1)%i = pt(1) 
-             tet(nt)%p(2)%i = pt(2)
-	     tet(nt)%p(3)%i = pt(3)
-	     tet(nt)%p(4)%i = pt(6)
-          elseif (l.eq.2) then			! 2,3,4,6
-             tet(nt)%p(1)%i = pt(2) 
-             tet(nt)%p(2)%i = pt(3)
-	     tet(nt)%p(3)%i = pt(4)
-	     tet(nt)%p(4)%i = pt(6)
-	  elseif (l.eq.3) then			! 1,3,5,6
-             tet(nt)%p(1)%i = pt(1)
-             tet(nt)%p(2)%i = pt(3)
-	     tet(nt)%p(3)%i = pt(5)
-	     tet(nt)%p(4)%i = pt(6)
-          elseif (l.eq.4) then			! 3,4,6,8
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(4)
-	     tet(nt)%p(3)%i = pt(6)
-	     tet(nt)%p(4)%i = pt(8)
-          elseif (l.eq.5) then			! 3,5,6,7
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(5)
-	     tet(nt)%p(3)%i = pt(6)
-	     tet(nt)%p(4)%i = pt(7)
-          else           			! 3,6,7,8
-             tet(nt)%p(1)%i = pt(3)
-             tet(nt)%p(2)%i = pt(6)
-	     tet(nt)%p(3)%i = pt(7)
-	     tet(nt)%p(4)%i = pt(8)
-          endif
+          call tet_path(l,cdiag,ptc)
+          tet(nt)%p(1)%i = pt(ptc(1)) ; tet(nt)%p(2)%i = pt(ptc(2))
+          tet(nt)%p(3)%i = pt(ptc(3)) ; tet(nt)%p(4)%i = pt(ptc(4))
       enddo
    enddo
    enddo
@@ -145,6 +131,24 @@
  3  format(3(i3),2x,i6,2x,3(1x,f12.5),5x,f9.5)
     close(126)
 
+  contains
+   subroutine tet_path(l,c0,ptc)
+!! Corners of the l-th of the six tetrahedra that fill a mesh cell about the main diagonal from corner c0 to
+!! the opposite corner. A corner is given by offsets (i,j,k) in 0/1 along g1/nx, g2/ny, g3/nz; its index in pt
+!! is 1 + i + 2j + 4k (pt(1)..pt(8) = q1..q8 of make_kp_reg_tet). Tetrahedron l is the path c0,
+!! c0 + s_a e_a, c0 + s_a e_a + s_b e_b, opposite corner, with (a,b,c) the l-th permutation of (1,2,3) and
+!! s = 1 - 2 c0; the six together fill the cell exactly once.
+!! In:  l (1..6), c0(3) offsets (0/1) of the start corner.  Out: ptc(4) indices (1..8) into pt.  No side effects.
+   integer, intent(in) :: l, c0(3)
+   integer, intent(out) :: ptc(4)
+   integer perm(3,6),c(3),m
+   perm=reshape([1,2,3, 1,3,2, 2,1,3, 2,3,1, 3,1,2, 3,2,1],[3,6])
+   c=c0 ; ptc(1)=1+c(1)+2*c(2)+4*c(3)
+   do m=1,3
+      c(perm(m,l))=1-c(perm(m,l))
+      ptc(m+1)=1+c(1)+2*c(2)+4*c(3)
+   enddo
+   end subroutine tet_path
   end subroutine make_kp_reg_tet
 !============================================================================
 subroutine eigen_tet(nx,ny,nz,la,nkp)
@@ -196,9 +200,9 @@ use tetrahedron                                     !nx,ny,nz are meshing params
 use constants
 implicit none
 integer i,j,k,l,m,nb,nx,ny,nz,uns(4),zero
-real :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
-real :: c11,c12,c21,c22,c31,c32,c41,c42
-real(8) :: e
+real(8) :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
+real(8) :: c11,c12,c21,c22,c31,c32,c41,c42
+real(8) :: e, c4(4)
 !type(tetra), intent(inout) :: tet((nx-1)*(ny-1)*(nz-1)*6)
 
 real(8) small1, small2
@@ -240,9 +244,36 @@ zero=0
 !   enddo   
 
 do i=1,(nx)*(ny)*(nz)*6    ! allocate weights for imaginary terms
+   do k=1,4
+      en(k)=tet(i)%p(k)%w         !takes four corner energies and puts them in an array
+   enddo
+   call tet_weights1(en,e,c4)        ! 2026-12-06: the body of this loop, now one routine for one tetrahedron
+   do k=1,4
+      tet(i)%p(k)%c=c4(k)
+   enddo
+enddo
+
+end subroutine weight_tet
+
+!=======================================================================================
+subroutine tet_weights1(en_in,e,c)
+!! Linear-tetrahedron weights of the four corners of ONE tetrahedron for delta(e - E(k)), E linear inside it
+!! (2026-12-06: the body of the loop of weight_tet, unchanged, so that single tetrahedra can be weighted).
+!! In: en_in(4) corner energies, e the energy. Out: c(4) corner weights, in the order of en_in (the
+!! integral over the tetrahedron is sum_k c(k) f_k times its volume fraction, as tet(i)%p(k)%c).
+!! No side effects (thread-safe).
+implicit none
+real(8), intent(in) :: en_in(4), e
+real(8), intent(out) :: c(4)
+integer k,l,uns(4)
+real(8) :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),b11,b12,b21,b22,b31,b32,b41,b42
+real(8) :: c11,c12,c21,c22,c31,c32,c41,c42
+real(8) small1, small2
+small1=1d-10
+small2=1d-10
 !   do j=1,nb
       do k=1,4
-         en(k)=tet(i)%p(k)%w         !takes four corner energies and puts them in an array
+         en(k)=en_in(k)         !takes four corner energies and puts them in an array
          !en(k)=100.15+.1*k
       enddo
       en1=en
@@ -308,35 +339,39 @@ do i=1,(nx)*(ny)*(nz)*6    ! allocate weights for imaginary terms
       e43 = e4-e3
 
 ! from here sy to avoid numerical error
-      if (abs(e21) < small1 .and. e21 > 0.0) then
+! (2026-12-06: '>= 0' instead of '> 0'. The differences are >= 0 after the sort; with two corners at EXACTLY the
+!  same energy and the energy equal to it, the first branch gave 0/0 = NaN. Now the weights are 0 there: for two
+!  equal corners the iso-surface is an edge (DOS 0, exact); for three it is a face, where the DOS jumps and 0 is
+!  the value from below.)
+      if (abs(e21) < small1 .and. e21 >= 0.0) then
            e21=small2
       endif
       if (abs(e21) < small1 .and. e21 < 0.0) then
            e21=-small2
       endif
 
-      if (abs(e31) < small1 .and. e31 > 0.0) then
+      if (abs(e31) < small1 .and. e31 >= 0.0) then
            e31=small2
       endif
       if (abs(e31) < small1 .and. e31 < 0.0) then
            e31=-small2
       endif
 
-      if (abs(e41) < small1 .and. e41 > 0.0) then
+      if (abs(e41) < small1 .and. e41 >= 0.0) then
            e41=small2
       endif
       if (abs(e41) < small1 .and. e41 < 0.0) then
            e41=-small2
       endif
 
-      if (abs(e42) < small1 .and. e42 > 0.0) then
+      if (abs(e42) < small1 .and. e42 >= 0.0) then
            e42=small2
       endif
       if (abs(e42) < small1 .and. e42 < 0.0) then
            e42=-small2
       endif
 
-      if (abs(e43) < small1 .and. e43 > 0.0) then
+      if (abs(e43) < small1 .and. e43 >= 0.0) then
            e43=small2
       endif
       if (abs(e43) < small1 .and. e43 < 0.0) then
@@ -348,15 +383,15 @@ do i=1,(nx)*(ny)*(nz)*6    ! allocate weights for imaginary terms
 
 
       if (e.lt.e1 .or. e.gt.e4) then
-          tet(i)%p(uns(4))%c = 0     !p(uns(4)) is the point with the lowest energy
-          tet(i)%p(uns(3))%c = 0     !p(uns(3)) is the point with the second lowest energy
-          tet(i)%p(uns(2))%c = 0     !p(uns(2)) is the point with the second highest energy
-          tet(i)%p(uns(1))%c = 0     !p(uns(1)) is the point with the highest energy
+          c(uns(4)) = 0     !p(uns(4)) is the point with the lowest energy
+          c(uns(3)) = 0     !p(uns(3)) is the point with the second lowest energy
+          c(uns(2)) = 0     !p(uns(2)) is the point with the second highest energy
+          c(uns(1)) = 0     !p(uns(1)) is the point with the highest energy
       elseif (e1.le.e .and. e.le.e2) then
-          tet(i)%p(uns(4))%c = ((e2-e)/e21+(e3-e)/e31+(e4-e)/e41)*(e-e1)**2/(e41*e31*e21)
-          tet(i)%p(uns(3))%c = (e-e1)**3/(e21**2*e31*e41)
-          tet(i)%p(uns(2))%c = (e-e1)**3/(e21*e31**2*e41)
-          tet(i)%p(uns(1))%c = (e-e1)**3/(e21*e31*e41**2)
+          c(uns(4)) = ((e2-e)/e21+(e3-e)/e31+(e4-e)/e41)*(e-e1)**2/(e41*e31*e21)
+          c(uns(3)) = (e-e1)**3/(e21**2*e31*e41)
+          c(uns(2)) = (e-e1)**3/(e21*e31**2*e41)
+          c(uns(1)) = (e-e1)**3/(e21*e31*e41**2)
       elseif (e2.le.e .and. e.le.e3) then
           c11 = (e3-e)/e31**2
           c12 = (e4-e)/e41**2
@@ -374,20 +409,18 @@ do i=1,(nx)*(ny)*(nz)*6    ! allocate weights for imaginary terms
           b32 = (e3-e)*(e-e2)/(e42*e32)+(e4-e)*(e-e1)/(e41*e42)+(e3-e)*(e-e1)/(e32*e41)
           b41 = (e3-e)*(e-e2)/(e32*e31)+(e4-e)*(e-e1)/(e41*e31)+(e4-e)*(e-e2)/(e32*e41)
           b42 = (e4-e)*(e-e1)/(e42*e31)+(e4-e)*(e-e2)/(e42*e32)+(e3-e)*(e-e1)/(e31*e32)
-          tet(i)%p(uns(4))%c = .5*(c11*b11+c12*b12)
-          tet(i)%p(uns(3))%c = .5*(c21*b21+c22*b22)
-          tet(i)%p(uns(2))%c = .5*(c31*b31+c32*b32)
-          tet(i)%p(uns(1))%c = .5*(c41*b41+c42*b42)
+          c(uns(4)) = .5*(c11*b11+c12*b12)
+          c(uns(3)) = .5*(c21*b21+c22*b22)
+          c(uns(2)) = .5*(c31*b31+c32*b32)
+          c(uns(1)) = .5*(c41*b41+c42*b42)
       else
-          tet(i)%p(uns(4))%c = (e4-e)**3/(e41**2*e42*e43)
-          tet(i)%p(uns(3))%c = (e4-e)**3/(e41*e42**2*e43)
-          tet(i)%p(uns(2))%c = (e4-e)**3/(e41*e42*e43**2)
-          tet(i)%p(uns(1))%c = ((e-e3)/e43+(e-e2)/e42+(e-e1)/e41)*(e4-e)**2/(e41*e42*e43)
+          c(uns(4)) = (e4-e)**3/(e41**2*e42*e43)
+          c(uns(3)) = (e4-e)**3/(e41*e42**2*e43)
+          c(uns(2)) = (e4-e)**3/(e41*e42*e43**2)
+          c(uns(1)) = ((e-e3)/e43+(e-e2)/e42+(e-e1)/e41)*(e4-e)**2/(e41*e42*e43)
       endif
 !   enddo
-enddo
-
-end subroutine weight_tet
+end subroutine tet_weights1
 
 
 !=======================================================================================
@@ -489,8 +522,8 @@ use tetrahedron
 
  implicit none
  integer i,j,k,l,m,nb,uns(4),zero
- real :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
- real :: c11,c12,c21,c22,c31,c32,c41,c42
+ real(8) :: e1,e2,e3,e4,e21,e31,e41,e32,e42,e43,en(4),en1(4),a1,a2,a3,a4,b11,b12,b21,b22,b31,b32,b41,b42
+ real(8) :: c11,c12,c21,c22,c31,c32,c41,c42
  real(8), intent(IN) :: energy
 !type(tetra), intent(inout) :: tet((nx-1)*(ny-1)*(nz-1)*6)
  integer nk_tet,nkp       
@@ -601,35 +634,39 @@ use tetrahedron
       e43 = e4-e3
 
 ! from here sy to avoid numerical error
-      if (abs(e21) < small1 .and. e21 > 0.0) then
+! (2026-12-06: '>= 0' instead of '> 0'. The differences are >= 0 after the sort; with two corners at EXACTLY the
+!  same energy and the energy equal to it, the first branch gave 0/0 = NaN. Now the weights are 0 there: for two
+!  equal corners the iso-surface is an edge (DOS 0, exact); for three it is a face, where the DOS jumps and 0 is
+!  the value from below.)
+      if (abs(e21) < small1 .and. e21 >= 0.0) then
            e21=small2
       endif
       if (abs(e21) < small1 .and. e21 < 0.0) then
            e21=-small2
       endif
 
-      if (abs(e31) < small1 .and. e31 > 0.0) then
+      if (abs(e31) < small1 .and. e31 >= 0.0) then
            e31=small2
       endif
       if (abs(e31) < small1 .and. e31 < 0.0) then
            e31=-small2
       endif
 
-      if (abs(e41) < small1 .and. e41 > 0.0) then
+      if (abs(e41) < small1 .and. e41 >= 0.0) then
            e41=small2
       endif
       if (abs(e41) < small1 .and. e41 < 0.0) then
            e41=-small2
       endif
 
-      if (abs(e42) < small1 .and. e42 > 0.0) then
+      if (abs(e42) < small1 .and. e42 >= 0.0) then
            e42=small2
       endif
       if (abs(e42) < small1 .and. e42 < 0.0) then
            e42=-small2
       endif
 
-      if (abs(e43) < small1 .and. e43 > 0.0) then
+      if (abs(e43) < small1 .and. e43 >= 0.0) then
            e43=small2
       endif
       if (abs(e43) < small1 .and. e43 < 0.0) then
@@ -724,9 +761,9 @@ SUBROUTINE SSORT (X, IY, N)   !sorting algorithm, (insertion sort)
 IMPLICIT NONE
 
 INTEGER N
-REAL X(1:N)
+REAL(8) X(1:N)
 INTEGER IY(N)
-REAL TEMP
+REAL(8) TEMP
 INTEGER I, ISWAP(1), ITEMP, ISWAP1
 INTRINSIC MAXLOC
 DO 200 I=1,N-1
@@ -744,3 +781,114 @@ ENDIF
 RETURN
 END
 !===============================================================
+
+!=======================================================================================
+subroutine tet_point_setup()
+!! (2026-12-06) Tables of the tetrahedra around one mesh point, for the symmetric three-phonon rates of
+!! calculate_FGR_mpi2: the corner weight of a point m summed over the tetrahedra that contain it is
+!! sum_t c_{tp_ctr(t)}(t), with the corners of t at m + off(tp_cor(j,t)).
+!! The pattern is read off the tetrahedra (tet, from make_kp_reg_tet) around Gamma, the middle of the
+!! Gamma-centred mesh (its neighbours do not wrap), and checked against tet for EVERY mesh point: the
+!! tetrahedra containing m must be exactly those of the pattern (else stop).
+!! Side effects: sets ntp, noff, tp_cor, tp_ctr, tp_nb, tp_neg (module tetrahedron).
+use tetrahedron
+use kpoints, only : nc, nkc, kpc
+use lattice, only : g1,g2,g3
+use ios, only : ulog
+implicit none
+integer, parameter :: mx = 64
+real(8) off(3,0:mx), dk(3)
+integer m0, i1,i2,i3,ins, t, j, k, d, m, nt, cnt(nkc), nf, found, s1(4), s2(4)
+integer, allocatable :: list(:,:), tcor(:,:), tctr(:)
+nt=size(tet)
+call get_k_info([0d0,0d0,0d0],nc,m0,i1,i2,i3,g1,g2,g3,ins)        ! Gamma
+! the tetrahedra containing Gamma and the offsets of their corners
+allocate(tcor(4,mx),tctr(mx))
+off(:,0)=0 ; noff=0 ; ntp=0
+do t=1,nt
+   if (all(tet(t)%p(:)%i.ne.m0)) cycle
+   ntp=ntp+1
+   if (ntp.gt.mx) stop 'TET_POINT_SETUP: more than 64 tetrahedra around a point'
+   do j=1,4
+      if (tet(t)%p(j)%i.eq.m0) tctr(ntp)=j
+      dk=kpc(:,tet(t)%p(j)%i)-kpc(:,m0)
+      found=-1
+      do d=0,noff
+         if (sum(abs(off(:,d)-dk)).lt.1d-8*sum(abs(kpc(:,:)))/nkc+1d-12) found=d
+      enddo
+      if (found.lt.0) then
+         noff=noff+1 ; if (noff.gt.mx) stop 'TET_POINT_SETUP: too many offsets'
+         off(:,noff)=dk ; found=noff
+      endif
+      tcor(j,ntp)=found
+   enddo
+enddo
+! negatives of the offsets (added if missing)
+nf=noff
+do d=1,nf
+   found=-1
+   do k=0,noff
+      if (sum(abs(off(:,k)+off(:,d))).lt.1d-8*sum(abs(kpc(:,:)))/nkc+1d-12) found=k
+   enddo
+   if (found.lt.0) then ; noff=noff+1 ; off(:,noff)=-off(:,d) ; endif
+enddo
+if (allocated(tp_cor)) deallocate(tp_cor,tp_ctr,tp_nb,tp_neg)
+allocate(tp_cor(4,ntp),tp_ctr(ntp),tp_nb(0:noff,nkc),tp_neg(0:noff))
+tp_cor=tcor(:,1:ntp) ; tp_ctr=tctr(1:ntp)
+do d=0,noff
+   do k=0,noff
+      if (sum(abs(off(:,k)+off(:,d))).lt.1d-8*sum(abs(kpc(:,:)))/nkc+1d-12) tp_neg(d)=k
+   enddo
+enddo
+do m=1,nkc
+   do d=0,noff
+      call get_k_info(kpc(:,m)+off(:,d),nc,tp_nb(d,m),i1,i2,i3,g1,g2,g3,ins)
+   enddo
+enddo
+! check: for every m, the tetrahedra of tet containing m = the pattern placed at m (as sets of corners)
+cnt=0
+do t=1,nt
+   do j=1,4
+      cnt(tet(t)%p(j)%i)=cnt(tet(t)%p(j)%i)+1
+   enddo
+enddo
+if (any(cnt.ne.ntp)) then
+   write(*,*)'TET_POINT_SETUP: points lie in different numbers of tetrahedra: ',minval(cnt),maxval(cnt),ntp
+   stop
+endif
+allocate(list(4,ntp*nkc))
+cnt=0
+do t=1,nt
+   do j=1,4
+      m=tet(t)%p(j)%i ; cnt(m)=cnt(m)+1
+      list(:,(m-1)*ntp+cnt(m))=tet(t)%p(:)%i
+   enddo
+enddo
+do m=1,nkc
+   do t=1,ntp
+      s1=tp_nb(tp_cor(:,t),m) ; call isort4(s1)
+      found=0
+      do k=1,ntp
+         s2=list(:,(m-1)*ntp+k) ; call isort4(s2)
+         if (all(s1.eq.s2)) found=found+1
+      enddo
+      if (found.ne.1) then
+         write(*,*)'TET_POINT_SETUP: the tetrahedra around point ',m,' differ from those around Gamma'
+         stop
+      endif
+   enddo
+enddo
+write(ulog,*)'TET_POINT_SETUP: ',ntp,' tetrahedra around every point, ',noff,' neighbour offsets; checked on all ',nkc,' points'
+deallocate(list,tcor,tctr)
+contains
+ subroutine isort4(a)
+!! sorts four integers ascending (in place)
+ integer, intent(inout) :: a(4)
+ integer p,q,x
+ do p=1,3
+    do q=p+1,4
+       if (a(q).lt.a(p)) then ; x=a(p) ; a(p)=a(q) ; a(q)=x ; endif
+    enddo
+ enddo
+ end subroutine isort4
+end subroutine tet_point_setup

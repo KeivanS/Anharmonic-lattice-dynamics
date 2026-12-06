@@ -724,7 +724,7 @@ BS\_NKPTS & 40 points per segment of the band path & BS\_NKPTS: 60 \\
 THERMACOND\_JOB & 0: not run & THERMACOND\_JOB: 2 \quad (1 linewidths, 2 or 3 $\kappa$) \\
 THERMACOND\_MESH & the FOCEX mesh (usually far too dense) & THERMACOND\_MESH: 12 12 12 \\
 THERMACOND\_T & 0 900 31: Tmin, Tmax (K), number of temperatures & THERMACOND\_T: 100 900 9 \\
-THERMACOND\_SOLVER & 0: job 2 GMRES, job 3 iteration & THERMACOND\_SOLVER: 2 \quad (job 3 GMRES) \\
+THERMACOND\_SOLVER & 0: GMRES (job 2 and 3) & THERMACOND\_SOLVER: 1 \quad (job 3 iteration) \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{programs}}} \\
 FOCEX\_X & the newest \cmd{~/ALADYN/bin/focex-*.x} & FOCEX\_X: ~/ALADYN/bin/focex-9.8.x \\
 SC\_SNAPS\_X & \cmd{~/ALADYN/bin/sc_snaps.x} (else \cmd{~/BIN/sc_snaps.x}) & SC\_SNAPS\_X: /path/sc\_snaps.x \\
@@ -1033,7 +1033,7 @@ RANKS: 1 1 1 0 0 0 0 0        # cubic force constants are needed
 THERMACOND_JOB: 2
 THERMACOND_MESH: 12 12 12     # latdyn.params line 1 for THERMACOND (default: the FOCEX mesh)
 THERMACOND_T: 100 900 9       # line 6: Tmin, Tmax (K), number of temperatures
-# THERMACOND_SOLVER: 0        # line 9: job 2: 0 GMRES, 1 SVD; job 3: 2 GMRES, 0 iteration
+# THERMACOND_SOLVER: 0        # line 9: job 2: 0 GMRES, 1 SVD; job 3: 0 GMRES, 1 iteration
 \end{lstlisting}
 The task copies \cmd{lat_fc.dat}, \cmd{fc2.dat}, \cmd{fc3.dat}, \cmd{structure.params},
 \cmd{dielectric.params} and \cmd{kpbs.params} from \cmd{05_focex} to \cmd{07_thermacond}, writes
