@@ -847,7 +847,8 @@
 
  if(length(kpt).lt.1d-12)  then
     call check_asr_dynmat(ndim,dynmat,sumd,1,ir)  ! 1 because it has mass denominator
-    if(ir.ne.0) write(ulog,*)' SETDYN_HARD: asr broken in dyn_na!! ', sumd
+    if(ir.ne.0) write(ulog,*)' SETDYN_HARD: asr broken in dyn_na!! ', sumd, &
+ &   ' (expected when Z* has an antisymmetric on-site sum A_t: the short-range part carries +A_t, rule (a))'
  endif
 
  srmax=0;anmax=0
@@ -1686,6 +1687,8 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  use mech
  use eigen, only : ndyn
  use linalgb
+ use born, only : born_flag
+ use coulomb_lr, only : lr_onsite_antisym
  implicit none
  integer, intent(in) :: uio !,ndn
 ! real(r15), intent(out) :: gama(max(1,ndn-3),max(1,ndn-3)),phi(ndn,ndn),zeta(ndn,ndn,3), &
@@ -1693,6 +1696,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  integer tau,taup,al,be,ga,de,j,t,g,ti,s,cnt2,ired,la,nl,nc,nq !,cnt
  real(r15)  rij(3),junk,sumt,sump,tm(max(1,ndyn-3),max(1,ndyn-3))
  real(r15)  matr(3,3),c1(6,6),c0(6,6),aux(ndyn,ndyn),constr(3,3,3) 
+ real(r15), allocatable :: at(:,:,:)
 
  write(  * ,*)' ********** ENTERING get_phi_zeta_x *************'
  write(ulog,*)' ********** ENTERING get_phi_zeta_x *************'
@@ -1752,11 +1756,18 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  enddo
 
 ! ASR: sum_taup phi(tau al,taup ga) = sum_{R taup} fc2(0 tau al;R taup ga) = 0
+! born_flag 2, rule (a) 2026-12-06: the fitted (short-range) FC2 has row sums A_tau (antisymmetric part of the Coulomb
+! sum-rule on-site block, coulomb_lr lr_onsite_antisym; 0 unless Z* is anisotropic at a low-symmetry site)
+ allocate(at(3,3,natom_prim_cell)); at=0
+ if (born_flag.eq.2) then
+    call lr_onsite_antisym(at)
+    write(ulog,*)'GET_PHI_ZETA: born_flag 2: sum_taup phi compared with A_tau, max|A_tau| (eV/Ang^2)=',maxval(abs(at))
+ endif
  sump=0
  do al=1,3
  do ga=1,3
  do tau=1,natom_prim_cell
-    junk=0
+    junk=-at(al,ga,tau)
     do taup=1,natom_prim_cell
        junk=junk+phi(al+3*(tau-1),ga+3*(taup-1))
     enddo
@@ -1765,6 +1776,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  enddo
  enddo
  enddo
+ deallocate(at)
  write(ulog,*)'GET_PHI_ZETA: max |sum_taup phi(tau,taup)| (ASR, eV/Ang^2)=',sump
  if(sump.gt.1d-5) then
     call warn3(   6,'ASR violated: max |sum_taup phi(tau,taup)| (eV/Ang^2)=',sump)
@@ -2062,12 +2074,12 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  use mech
  use eigen, only : ndyn
  use born, only : born_flag
- use coulomb_lr, only : lr_moments
+ use coulomb_lr, only : lr_moments, lr_onsite_antisym
  implicit none
  integer, intent(in) :: uio !,ndn 
  integer tau,taup,al,be,ga,de,i,j,t,g,ti,ired,voigt,la,nl,nc,nu,s,nq,delta_k,cnt2
  real(r15)  rij(3),junk,res(3,3) ,mat2(3,3),fsum(3),rotmax,sdft(3,3)
- real(r15), allocatable :: mo(:,:,:,:)
+ real(r15), allocatable :: mo(:,:,:,:), at(:,:,:)
  logical ex
 
  write(  * ,*)' ********** ENTERING RESIDUALS *************, ndyn=',ndyn
@@ -2169,10 +2181,18 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 ! enforces mat2(a,b)-mat2(b,a)=res(a,b)-res(b,a); consider mat=mat2-res ; symmetrize mat then mat2=sym(mat)+res
 ! born_flag 2: the fitted FC2 is the total minus the Coulomb dipole FCs; the relation holds
 ! for the sum (as the rotational rows, invariance_ranks), so their moments mo(tau,al,be,ga) = sum_j Phi_C(tau al,j be)
-! (x_j-x_tau)_ga (coulomb_lr) are added (x_tau sum_j Phi_C = 0 by ASR, as for teta)
- allocate(mo(natom_prim_cell,3,3,3)); mo=0
+! (x_j-x_tau)_ga (coulomb_lr) are added. Rule (a), 2026-12-06: the subtracted on-site block is symmetric, so
+! sum_j Phi_sub(tau,j) = -A_tau and sum_j Phi_sub X_j = M - A_tau x_tau: the term -A x_tau is added too (teta uses
+! absolute positions; the fitted FC2 row sums are +A_tau).
+ allocate(mo(natom_prim_cell,3,3,3), at(3,3,natom_prim_cell)); mo=0; at=0
  if (born_flag.eq.2) then
     call lr_moments(mo)
+    call lr_onsite_antisym(at)
+    do tau=1,natom_prim_cell
+       do al=1,3; do be=1,3; do ga=1,3
+          mo(tau,al,be,ga)=mo(tau,al,be,ga)-at(al,be,tau)*atompos(ga,tau)
+       enddo; enddo; enddo
+    enddo
     write(uio,*)'Rotational check: born_flag 2, the Coulomb dipole moments are added to the fitted ones'
  endif
  s=0; rotmax=0
@@ -2194,7 +2214,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
        enddo
     enddo
  enddo
- deallocate(mo)
+ deallocate(mo, at)
  write(ulog,4)'RESIDUALS: max rotational invariance violation of Qiu and pi0 (eV/Ang)=',rotmax
  if(s.ne.0) then
     call warn3(   6,'rotational invariance violated: max |Q(ab)-Q(ba)+pi0 terms| (eV/Ang)=',rotmax)

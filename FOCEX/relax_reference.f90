@@ -944,7 +944,15 @@
        enddo
     enddo
     enddo
-    if(wphi) phi_=phi_+phi_c
+    if(wphi) then
+       phi_=phi_+phi_c
+! Rule (a), 2026-12-06: phi_c's on-site blocks (sum rule) carry A_t, the fitted short-range FC2 the row sums +A_t.
+! pi_prime uses both in relative form (S_j - S_tau, phi_c u0 with sum rule): the A_t S_tau parts cancel, gradient
+! exact. Its u0-derivative is phi_SR + phi_c - A_t on the diagonal = phi_ with the diagonal blocks symmetrized.
+       do t1=1,nprim
+          phi_(3*t1-2:3*t1,3*t1-2:3*t1)=(phi_(3*t1-2:3*t1,3*t1-2:3*t1)+transpose(phi_(3*t1-2:3*t1,3*t1-2:3*t1)))/2
+       enddo
+    endif
  endif
  end subroutine build_aq
 

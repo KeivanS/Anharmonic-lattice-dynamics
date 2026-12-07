@@ -17,14 +17,16 @@
 !!   pair (i2 /= i1):  b = e2 [ c phi_(a1 a2 a)(r) r_mu eps(a,mu,nu) + P_(g a2) eps(g,a1,nu) + P_(a1 g) eps(g,a2,nu) ],
 !!                     P = Z_i1 H Z_i2^T - c H, H = grad grad phi_eps (bare: one pair of the crystal);
 !!   on-site (i2 = i1): b = - sum_(l /= i1) b_pair(i1,l) (ASR of x_sub), a conditionally convergent sum, taken as the
-!!                     E = 0 Ewald lattice sum. Its first part uses c phi_(a1 a2 a) r_mu eps(a,mu,nu) + c (H eps terms)
+!!                     E = 0 Ewald lattice sum, with the P part (= the on-site FC2 block of x_sub) symmetrized as in
+!!                     hybrid_harmonic (rule (a), 2026-12-06: x_sub's on-site blocks are symmetric, its FC2 row sum
+!!                     is -A_t, A_t = lr_onsite_antisym). Its first part uses c phi_(a1 a2 a) r_mu eps(a,mu,nu) + c (H eps terms)
 !!                     = c D_eps H [eps J_nu - J_nu eps], J_nu(a,mu) = eps(a,mu,nu) (rotating r at fixed eps =
 !!                     rotating eps the other way), so it is the eps-derivative of the E = 0 sum of c H.
 !! For scalar Z and eps all of it vanishes (the pair model is then rotationally invariant and Phi_C = Phi_m).
  use constants, only : r15, pi, ci, eps0scale
  implicit none
  private
- public :: lr_c, lr_brackets, lr_moments, lr_moments_pairs, lr_rot3_pair, lr_rot3_onsite
+ public :: lr_c, lr_brackets, lr_moments, lr_moments_pairs, lr_rot3_pair, lr_rot3_onsite, lr_onsite_antisym
 
  logical, save :: ready=.false.
  integer, save :: nrs=0, ngs=0
@@ -147,6 +149,30 @@
  enddo
  enddo
  end subroutine lr_c
+!------------------------------------------------------------
+ subroutine lr_onsite_antisym(at)
+!! at(a,b,t) = A_t (eV/A^2), the antisymmetric part of the Coulomb on-site block given by the sum rule,
+!! Phi_C(t,t;0) = -sum_(u,R) /= (t,0) Phi_C(t,u;R) = -sum_u C_tu(q=0) (Gonze-Lee 1997 Eq. 71, E = 0), t in the
+!! primitive cell. Nonzero only for anisotropic Z* at sites whose symmetry allows an antisymmetric 2nd-rank tensor.
+!! Rule (a) (2026-12-06, user): the subtracted model x_sub keeps only the symmetric part of that block (hybrid_harmonic,
+!! non_analq0), so its FC2 row sums are -A_t and the fitted short-range FC2 must have row sums +A_t (translational
+!! rows) for the total to obey the sum rule with a symmetric on-site block. No side effects besides setup.
+ real(r15), intent(out) :: at(:,:,:)
+ complex(r15), allocatable :: c(:,:,:,:)
+ real(r15) s(3,3)
+ integer it, iu
+ call setup
+ allocate(c(3,3,nat,nat))
+ call lr_c((/0d0,0d0,0d0/), c)
+ do it=1,nat
+    s = 0
+    do iu=1,nat
+       s = s - real(c(:,:,it,iu))
+    enddo
+    at(:,:,it) = (s - transpose(s))/2
+ enddo
+ deallocate(c)
+ end subroutine lr_onsite_antisym
 !------------------------------------------------------------
  subroutine lr_k(q, kk)
 !! e2 sum_R T(R + x_u - x_t) exp(i q.(R + x_u - x_t)), T = -grad grad phi_eps (E = 0; r = 0 left out), eV/A^2
@@ -271,6 +297,7 @@
           dk = dk + cc*real(kp(:,:,it,iu)-km(:,:,it,iu))/(2*he)
           p = p + matmul(zc(:,:,it), matmul(real(k0(:,:,it,iu)), transpose(zc(:,:,iu)))) - cc*real(k0(:,:,it,iu))
        enddo
+       p = (p + transpose(p))/2     ! on-site FC2 block of x_sub is symmetric (rule (a), as hybrid_harmonic)
 ! sum_l e2 c H = -sum_u c K, sum_l e2 P = -sum_u (Z K Z^T - c K): bo = -sum_l b_pair = D_eps(sum_u c K) + P eps terms
        do a1=1,3; do a2=1,3
           bo(it,a1,a2,nu) = dk(a1,a2)

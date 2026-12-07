@@ -72,6 +72,9 @@
  subroutine non_analq0(dn0,bflag,charge)
 !! iHandles the q=0 diagonal block corrections to the NA terms (3n0,3,3)
 !! to be subtracted from any q.ne.0 component; uses hard phase 
+!! dn0(tau,:,:) (out, eV/Ang^2 before the mass factor): sum_taup D_NA(q=0; tau,taup), symmetrized in its two
+!! Cartesian indices (the antisymmetric part, nonzero for anisotropic Z* at low site symmetry, is logged and
+!! dropped: it is carried by the short-range FCs through the translational-row RHS).
  use lattice, only: volume_r0
  use atoms_force_constants
  use ewald
@@ -82,7 +85,7 @@
  integer, intent(in) :: bflag,charge
  real(r15), intent(out) :: dn0(natom_prim_cell,3,3)
  integer al,be,ga,tau,taup
- real(r15) q0(3),etaew
+ real(r15) q0(3),etaew,asym
  complex(r15) dn(3,3),ddn(3,3,3) 
 
  q0=0.0_r15
@@ -123,7 +126,14 @@
        dn0(tau,:,:)=dn0(tau,:,:)+real(dn)
 
     enddo
+! On-site block by the sum rule over the second index (Gonze-Lee Eq. 71). For an anisotropic Z* at a low-symmetry
+! site this sum has an antisymmetric part A_tau; the on-site block of a force-constant matrix is symmetric, so only
+! the symmetric part is kept here. The short-range FCs then carry the row sum +A_tau (translational rows,
+! invariance_ranks), which restores the total sum rule (rule (a), 2026-12-06).
+    asym=maxval(abs(dn0(tau,:,:)-transpose(dn0(tau,:,:))))/2
+    dn0(tau,:,:)=(dn0(tau,:,:)+transpose(dn0(tau,:,:)))/2
     write(ulog,*)'NON_ANALQ0: ========== tau, ',tau
+    write(ulog,'(a,i4,es12.4)')' NON_ANALQ0: tau, max |antisymmetric part| removed from the on-site block =',tau,asym
     call write_out(ulog,'dn0 ',dn0(tau,:,:))
  enddo
 

@@ -947,15 +947,25 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
 - Checks (job scratch ewaudit/, lowsym/): subtracted force vs an independent Python Ewald 1e-12 (ZnO, eps 30, 60) and
   2e-11 eV/A (monoclinic HfO2 cell, non-symmetric Z*), eta-independent; F_sub = -FT[D_C(k) u(k)] over the
   commensurate k to the O(u^2) remainder (exactly x4 per doubling of u).
-- OPEN (user to decide): the sum-rule on-site block A_i = -sum_j Z_i H_ij Z_j^T (q = 0, E = 0) is not symmetric for
-  anisotropic Z* at low site symmetry. F_sub keeps its antisymmetric part; make_hermitian drops it from D, so F_sub /=
-  -FT[D_NA u] there (19-30 % of F_sub in the HfO2 test) and the short-range on-site block (symmetric by FC2 index
-  permutation, + ASR) cannot take the compensating part. Real GeSe (DFT Z*): max|D-D^+|/max|D| 0.14-0.18 at every k.
-  Same problem and a fix in Zhou, Sadigh, Aberg, Xia, Ozolins, PRB 100, 184309 (2019) = arXiv:1805.08903 Sec. II.3
-  (read 2026-12-06): Q^DD = antisym part of the ASR self term, nonzero for non-symmetric Z* unless the site group
-  makes 2nd-rank tensors symmetric (mmm, -3m, 4/mmm, 6/mmm, m-3, m-3m), Z*_A = -Z*_B binaries, cubic sites, wurtzite.
-  Fix: C^DD + Phi^cor, Phi^cor space-group symmetric pair FCs (first shell), its on-site by ASR, solved so that
-  sum_{b /= a} [Phi^cor - (i<->j)] = -Q^DD; subtracted with C^DD; the choice is absorbed by Phi^SR.
+- FIXED 2026-12-06 (rule (a), user: "physically sound, grounded on first principles"): the sum-rule on-site block
+  -sum_j Z_i H_ij Z_j^T (q = 0, E = 0) is not symmetric for anisotropic Z* at low site symmetry (antisymmetric part
+  A_t). Before: F_sub kept A_t, make_hermitian dropped it from D, the SR on-site block (symmetric) could not take it.
+  Exact conditions: the total on-site block is symmetric and the total obeys the ASR -> antisym(SR) is fixed, no free
+  choice. Now: x_sub uses the symmetric part (hybrid_harmonic, non_analq0 [FOCEX and THERMACOND], lr_rot3_onsite's p);
+  SR FC2 row sums = +A_t (lr_onsite_antisym in coulomb_lr; invariance_ranks: tkey, coul_rhs_tr on rank-2
+  translational rows, + sum A_i1(a1,a) X_i1^mu eps(a,mu,nu) on rank-2 rotational rows, also for removed duplicates);
+  relax_reference: pip unchanged (relative forms cancel the A S_tau terms), Hessian phi_ diagonal blocks symmetrized;
+  mech.dat checks: ASR of phi vs A_t, rotational check gets -A x_tau. Zhou et al. PRB 100, 184309 (2019) Sec. II.3
+  (Phi^cor, first shell) is a particular solution of the same constraint: exact for least squares, choice-dependent
+  under an l1 penalty. Exact test (job scratch exa/mkexact.py, cmp.py, freqs.py): monoclinic HfO2, gen.py Z*
+  (max|A_t| 4.43 eV/A^2), truth = central springs + space-group-symmetric Phi_cor solving translational (sum = A_t),
+  rotational (-M eps) and Huang (-(S_C - S_C^T)) conditions to 1.2e-10, forces -Phi_SR' u + F_sub(new): new build FC2 =
+  exact to 3.9e-7 (8-digit print), FC1 1.7e-9, fit 0.000 % (enforce_inv 1 and 0), bands = exact D(k) to 0.05 1/cm
+  (1-decimal print); HEAD fcf60ea: FC2 off 0.62, FC1 1.3e-3, fit 15.4 %, bands off 63 1/cm. Real GeSe (DFT Z*,
+  max|A_t| 0.47, enforce_inv 0): fit 15.58 -> 14.74 %, MAKE_HERMITIAN warnings 567 -> 0, Gamma acoustic -16.7/-8.5 -> 0,
+  lowest band-path omega -16.7 -> 0.000 1/cm; THERMACOND on its FC2 no longer stops (omega^2 -280 -> -0.34 1/cm^2 near
+  Gamma). Ge, MoTe2: every output byte-identical. Not tested by an exact
+  model: the rank-3 on-site rotational rows (needs a rotationally invariant energy with anisotropic Z*, none built).
 - THERMACOND: ZnO model kappa_zz(RTA, 4^3, 100 K) 1234 -> 1341 W/mK: the old D_NA split zone-face (kz = pi/c) pairs by
   0.078 1/cm > degtol; now exact. MoTe2 FOCEX: FCs unchanged, zone-face pairs now degenerate, soft branch <= 1.8 1/cm.
 

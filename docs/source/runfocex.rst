@@ -727,11 +727,15 @@ only the first line matters.
   the recommended setting for polar materials. The subtracted force is that of point charges
   with strength tr(Z_i Z_j^T)/3 (Ewald sum, screened by epsilon), with its harmonic part replaced by the
   Coulomb dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
-  what is added back. One exception: the on-site block fixed by the acoustic sum rule,
-  -sum_j Z_i T_ij Z_j^T, is not a symmetric matrix when the charges are anisotropic and the site
-  symmetry is low (GeSe, monoclinic crystals); the subtracted force keeps its antisymmetric part,
-  the dynamical matrix drops it (``MAKE_HERMITIAN`` warning in the log, with its size).
-  The rotational and Huang invariance rows then apply to the sum of the
+  what is added back. The on-site block fixed by the acoustic sum rule, -sum_j Z_i T_ij Z_j^T,
+  is not a symmetric matrix when the charges are anisotropic and the site symmetry is low (GeSe,
+  monoclinic crystals). Force constants have symmetric on-site blocks; only the total, short-range
+  plus Coulomb, has to be symmetric (Gonze and Lee, Phys. Rev. B 55, 10355 (1997)). FOCEX therefore
+  subtracts and adds back only the symmetric part of that block, and the fitted short-range FC2 of
+  atom i sums to its antisymmetric part A_i instead of 0 (right-hand side of the translational
+  invariance rows), so that the total obeys the acoustic sum rule exactly. The log gives the
+  largest element of A_i (line ``max |A_t|``); it is 0 for isotropic charges and for most high-symmetry sites.
+  The translational, rotational and Huang invariance rows thus apply to the sum of the
   short-range and Coulomb parts: their right-hand sides carry the Coulomb contribution.
 * Other values stop FOCEX and THERMACOND (``born_flag must be 0, 1 or 2``). Use 0 for non-polar and
   2 for polar crystals.
@@ -1528,6 +1532,11 @@ After 9.9 (not tagged)
     the reciprocal-space list is long enough for any epsilon (it was too short above epsilon ~ 9).
     Before, symmetry-degenerate bands on zone faces were split by up to 0.08 cm^-1, which changed
     THERMACOND's kappa_zz of a ZnO model by 9 %.
+    ``born_flag = 2`` with anisotropic Born charges at low-symmetry sites: the antisymmetric part of
+    the Coulomb on-site block is now carried by the short-range FC2 (see ``born_flag`` above). Before,
+    the subtracted force kept it and the dynamical matrix dropped it, so the fit could not reproduce
+    the forces and the acoustic sum rule failed at Gamma (exact monoclinic test model: FC2 off by
+    0.6 eV/Å\ :sup:`2`, 15 % residual, bands off by up to 63 cm^-1; now exact).
 
 9.9 (2026-11-06)
     The SVD cutoff adapts to the data. If the fit shows more noise than ``default.params`` line 2

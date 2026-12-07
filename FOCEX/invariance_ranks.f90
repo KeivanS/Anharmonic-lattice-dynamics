@@ -33,6 +33,9 @@
 !! no FC1 subtracted), so the rank-2 rotational rows get the right-hand side -sum_{a,mu} M(i1;a1,a,mu) eps(a,mu,nu),
 !! M = sum_j Phi_C(i1 a1, j a) (X_j - X_i1)_mu from coulomb_lr. Rank-3 rows (i1 a1, i2 a2; nu): b = -A_full x_sub with
 !! x_sub's FC3 = that of the pair model tr(Z_i Z_j^T)/3 phi_eps (lr_rot3_pair, lr_rot3_onsite).
+!! Rule (a) (2026-12-06, user): x_sub's on-site FC2 blocks are symmetric (the sum-rule block's antisymmetric part A_t,
+!! nonzero for anisotropic Z* at low site symmetry, is dropped), so its FC2 row sums are -A_t: the rank-2
+!! translational rows get b = A_i1(a1,a2) and the rank-2 rotational rows the extra + sum A_i1(a1,a) X_i1^mu eps(a,mu,nu).
  use constants, only : r15
  implicit none
  private
@@ -42,6 +45,7 @@
  real(r15), allocatable :: cval(:)
  integer ncon, keylen
  integer, allocatable :: rkey(:,:)     ! rotational rows kept: rank and key (i1, a1, nu for rank 2)
+ integer, allocatable :: tkey(:,:)     ! translational rows kept: rank and key (i1, a1, a2 for rank 2)
  integer, allocatable :: pfx(:,:)      ! sorted distinct atom prefixes iat(1:rnk-1) of the rank-rnk terms (2026-11-23)
  integer npfx, nextra(2)               ! number of them; prefixes beyond nshells used (translational, rotational part n-1)
  real(r15) :: rdrop                    ! max |C_read x_read| of rows without fitted columns (read FCs' own violation)
@@ -51,6 +55,7 @@
  integer, allocatable :: dup_key(:,:), dup_ref(:), dup_fam(:)
  real(r15), allocatable :: dup_fac(:), dup_sr(:)
  real(r15), allocatable :: mo2(:,:,:,:), mo3(:,:,:,:)   ! born_flag 2 Coulomb moments (rank-2, rank-3 rotational rows)
+ real(r15), allocatable :: at2(:,:,:)   ! born_flag 2: A_t(a,b,t), antisymmetric part of the Coulomb on-site block
  ! columns of the kept rows that are exactly non-zero (2026-12-06), per family (1 translational, 2 rotational): row t
  ! has columns sp_c(sp_p(t):sp_p(t+1)-1). Used by match_row to skip the columns that are zero in both rows.
  type sparse_rows
@@ -77,7 +82,7 @@
  use atoms_force_constants
  use ios
  use born, only : born_flag
- use coulomb_lr, only : lr_moments, lr_rot3_pair, lr_rot3_onsite
+ use coulomb_lr, only : lr_moments, lr_rot3_pair, lr_rot3_onsite, lr_onsite_antisym
  use given_fcs, only : xfull, full_col
  implicit none
  logical, intent(in) :: do_tr, do_rot
@@ -102,6 +107,15 @@
  rdrop = 0
  if (allocated(rkey)) deallocate(rkey)
  allocate(rkey(0:15,16)); rkey = 0
+ if (allocated(tkey)) deallocate(tkey)
+ allocate(tkey(0:15,16)); tkey = 0
+ if (allocated(at2)) deallocate(at2)
+ if (born_flag.eq.2 .and. include_fc(2).ne.0) then   ! rule (a): x_sub's FC2 row sums are -A_t (coulomb_lr)
+    allocate(at2(3,3,natom_prim_cell))
+    call lr_onsite_antisym(at2)
+    write(ulog,'(a,es12.4,a)')'  born_flag 2: max |A_t| (antisymmetric part of the Coulomb on-site blocks, carried '// &
+ &    'by the short-range FC2 row sums) =', maxval(abs(at2)), ' eV/A^2'
+ endif
  ndup = 0
  if (allocated(dup_key)) deallocate(dup_key, dup_ref, dup_fam, dup_fac, dup_sr)
  allocate(dup_key(0:15,64), dup_ref(64), dup_fam(64), dup_fac(64), dup_sr(64)); dup_key = 0
@@ -223,6 +237,14 @@
     allocate(atransl(ntr,nindepfc), btransl(ntr))
     atransl = arow(1:ntr,:) ; btransl = trhs(1:ntr)
     write(ulog,*)' SET_TRANSLATIONAL_INV_CONSTRAINTS: rows (all ranks) =', ntr
+    if (allocated(at2)) then          ! rank-2 rows: sum_j Phi_fit(i1 a1, j a2) = -sum_j Phi_sub = A_i1(a1,a2)
+       do ir = 1, ntr
+          if (tkey(0,ir) .ne. 2) cycle
+          btransl(ir) = btransl(ir) + coul_rhs_tr(2, tkey(1:3,ir))
+       enddo
+       write(ulog,'(a,es12.4,a)')'  born_flag 2: rank-2 translational right-hand sides A_t, max|b| =', &
+ &        maxval(abs(btransl)),' eV/A^2'
+    endif
  endif
  if (do_rot) then
     rot_constraints = nro
@@ -268,6 +290,7 @@
  call restore_dups(do_tr, do_rot)
  if (allocated(mo2)) deallocate(mo2)
  if (allocated(mo3)) deallocate(mo3)
+ if (allocated(at2)) deallocate(at2)
  deallocate(arow, rrow, trhs, rrhs)
  if (allocated(ckey)) deallocate(ckey, ccol, cval)
  if (allocated(pfx)) deallocate(pfx)
@@ -369,6 +392,14 @@
          endif
          rkey(0,nrow) = r
          rkey(1:keylen,nrow) = ckey(:,ord(i0))
+      else
+         if (nrow .gt. size(tkey,2)) then
+            allocate(ktmp(0:15,2*size(tkey,2))) ; ktmp = 0
+            ktmp(:,1:size(tkey,2)) = tkey
+            call move_alloc(ktmp, tkey)
+         endif
+         tkey(0,nrow) = r
+         tkey(1:keylen,nrow) = ckey(:,ord(i0))
       endif
    enddo
    write(ulog,'(a,a,a,i2,a,i8,a,i8)')'  ', label, ' rank', r, ': contributions', ncon, ', new rows', nrow-n0
@@ -539,6 +570,14 @@
       enddo
       enddo
       coul_rhs = -coul_rhs
+! rule (a): sum_j Phi_sub(i1,j) X_j = M + (sum_j Phi_sub(i1,j)) X_i1 = M - A_i1 X_i1 (x_sub's on-site block symmetric)
+      if (allocated(at2)) then
+         do aa = 1, 3
+         do mm = 1, 3
+            coul_rhs = coul_rhs + at2(kk(2),aa,kk(1))*atompos(mm,kk(1))*lc(aa,mm,kk(3))
+         enddo
+         enddo
+      endif
    elseif (rk .eq. 3 .and. allocated(mo3)) then
       if (kk(2) .eq. kk(1)) then
          coul_rhs = mo3(kk(1),kk(3),kk(4),kk(5))
@@ -549,6 +588,15 @@
       endif
    endif
    end function coul_rhs
+
+   real(r15) function coul_rhs_tr(rk, kk)
+!! born_flag 2 Coulomb part of the right-hand side of a translational row of rank rk with key kk (rank 2: i1, a1,
+!! a2): -sum_j Phi_sub(i1 a1, j a2) = A_i1(a1,a2) (at2, lr_onsite_antisym), eV/A^2; 0 for other ranks or when at2
+!! was not computed. Rule (a), 2026-12-06. No side effects.
+   integer, intent(in) :: rk, kk(:)
+   coul_rhs_tr = 0
+   if (rk .eq. 2 .and. allocated(at2)) coul_rhs_tr = at2(kk(2),kk(3),kk(1))
+   end function coul_rhs_tr
 
    subroutine restore_dups(do_tr, do_rot)
 !! Removed rows (multiples of a kept row, gather_rows) whose right-hand side is not in the same proportion:
@@ -609,12 +657,14 @@
    end subroutine restore_dups
 
    real(r15) function dup_rhs(n)
-!! full right-hand side of removed row n: its read-FC part, plus coul_rhs for a rotational row. No side effects.
+!! full right-hand side of removed row n: its read-FC part, plus coul_rhs (rotational) or coul_rhs_tr
+!! (translational). No side effects.
    integer, intent(in) :: n
    integer kr
    dup_rhs = dup_sr(n)
    kr = dup_key(0,n)
    if (dup_fam(n) .eq. 2) dup_rhs = dup_rhs + coul_rhs(kr, dup_key(1:2*kr-1,n))
+   if (dup_fam(n) .eq. 1) dup_rhs = dup_rhs + coul_rhs_tr(kr, dup_key(1:2*kr-1,n))
    end function dup_rhs
 
  end subroutine build_inv_rows

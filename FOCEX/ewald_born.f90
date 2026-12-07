@@ -181,7 +181,8 @@
  subroutine hybrid_harmonic(n,dfc)
 !! dfc(:,:,i,j) = Phi_C(i,j) - Phi_m(i,j) (eV/A^2) in the supercell at the reference: Phi_C = -e^2 Z_i H_ij Z_j^T the
 !! Coulomb dipole FCs (the D_NA added back to D), Phi_m = -e^2 c_ij H_ij the harmonic part of ewaldforce's pair model,
-!! H_ij = grad grad phi(r_ij) (d2ewapot, images summed); on-site blocks by the sum rule. The born_flag 2 subtraction
+!! H_ij = grad grad phi(r_ij) (d2ewapot, images summed); on-site blocks by the sum rule, then symmetrized (their
+!! antisymmetric part goes to the short-range FCs' translational-row RHS). The born_flag 2 subtraction
 !! uses F_m(x) - F_m(x0) - dfc u: harmonic part = Phi_C exactly, anharmonic part from the pair model (user, 2026-11-03).
  use constants, only : ee, eps0,pi
  use atoms_force_constants
@@ -212,6 +213,15 @@
        if (j.ne.i) dfc(:,:,i,i)=dfc(:,:,i,i)-dfc(:,:,i,j)
     enddo
  enddo
+! The sum-rule on-site block of Phi_C has an antisymmetric part A_i for anisotropic Z* at low site symmetry. A force
+! constant's on-site block is symmetric: keep its symmetric part (same as non_analq0 for D_NA); the short-range FCs
+! carry the row sum +A_i through the translational-row RHS (invariance_ranks, rule (a) 2026-12-06).
+ err=0
+ do i=1,n
+    err=max(err,maxval(abs(dfc(:,:,i,i)-transpose(dfc(:,:,i,i))))/2)
+    dfc(:,:,i,i)=(dfc(:,:,i,i)+transpose(dfc(:,:,i,i)))/2
+ enddo
+ write(ulog,'(a,es12.4,a)')' HYBRID_HARMONIC: max |antisymmetric part| removed from the on-site blocks =',err,' eV/A^2'
 ! check of d2ewapot against differences of dewapot (one pair)
  r=v2a(atom_sc(1)%equilibrium_pos)-v2a(atom_sc(min(2,n))%equilibrium_pos)
  if (n.gt.1) then
