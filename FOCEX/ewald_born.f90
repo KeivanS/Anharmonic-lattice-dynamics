@@ -10,7 +10,72 @@
  use ios, only : ulog
  use ewald
  real(r15), allocatable :: dfc_hyb(:,:,:,:)   ! Phi_C - Phi_m in the current supercell (hybrid_harmonic); set per call
+! Precomputed for dewapot/d2ewapot from the current grids (ewald_prepare; 2026-12-06, user: "fix the Ewald ... speed"):
+! ew_rlen(i) = |r_ewald(:,i)| in the eps^-1 metric (the list is sorted by it), ew_tg(i) = exp(-GeG/4eta^2)/GeG of
+! g_ewald(:,i) for i = 2..ew_ng (the G with GeG <= 100 eta^2; the list is sorted by GeG), ew_sd = sqrt(det eps),
+! ew_epsT = transpose(epsinv). The key (eta, grid sizes, volume) tells whether they belong to the current grids.
+ real(r15), allocatable :: ew_rlen(:), ew_tg(:)
+ real(r15) :: ew_sd = 0, ew_epsT(3,3) = 0, ew_key(4) = -1
+ integer :: ew_ng = 0
+ logical :: ew_warned_r = .false.     ! one-time warning: R list shorter than a sum needs
  contains
+!===========================================================
+ subroutine ewald_prepare
+!! fills ew_rlen, ew_tg, ew_ng, ew_sd, ew_epsT, ew_key from r_ewald, g_ewald, eta, epsil, epsinv, volume_r (module
+!! variables above; called by dewapot/d2ewapot whenever the grids or eta have changed). No other side effects.
+ use lattice, only : volume_r
+ use geometry, only : det
+ use born , only : epsil,epsinv
+ implicit none
+ integer i
+ real(r15) qpg(3),geg,ei(3,3)
+ if (allocated(ew_rlen)) deallocate(ew_rlen, ew_tg)
+ allocate(ew_rlen(nr_ewald), ew_tg(max(ng_ewald,1)))
+ ei = (epsinv + transpose(epsinv))/2
+ do i = 1, nr_ewald
+    ew_rlen(i) = sqrt(dot_product(r_ewald(:,i), matmul(ei, r_ewald(:,i))))
+ enddo
+ ew_tg = 0 ; ew_ng = 1
+ do i = 2, ng_ewald
+    qpg = g_ewald(:,i)
+    geg = dot_product(qpg, matmul(epsil, qpg))
+    if (geg .gt. 100*eta*eta) exit       ! as the loops of dewapot/d2ewapot (g_ewald is sorted)
+    ew_tg(i) = exp(-geg/4/eta/eta)/geg
+    ew_ng = i
+ enddo
+ ew_sd = sqrt(det(epsil))
+ ew_epsT = transpose(epsinv)
+ if (ng_ewald .ge. 2) then             ! the force sums need the G list up to GeG = 100 eta^2
+    qpg = g_ewald(:,ng_ewald)
+    if (dot_product(qpg, matmul(epsil, qpg)) .lt. 100*eta*eta) then
+       write(ulog,*)'WARNING EWALD_PREPARE: the G list ends below sqrt(GeG) = 10 eta: Ewald force reciprocal sum', &
+ &       ' truncated (raise gcut in cuts)'
+       write(*,*)'WARNING EWALD_PREPARE: G list too short, Ewald force reciprocal sum truncated (see log)'
+    endif
+ endif
+ ew_key = (/ eta, dble(nr_ewald), dble(ng_ewald), volume_r /)
+ end subroutine ewald_prepare
+!===========================================================
+ subroutine warn_r_short(who, rneed)
+!! one-time warning: the R list (r_ewald) ended before |R| reached rneed, the radius the sum of `who` needs.
+!! Side effects: ew_warned_r set; log and screen lines.
+ character(*), intent(in) :: who
+ real(r15), intent(in) :: rneed
+!$omp critical (ewald_warn)
+ if (.not. ew_warned_r) then
+    ew_warned_r = .true.
+    write(ulog,*)'WARNING ',who,': the R list ends before |R| = 6/eta + |x| =',rneed,': real-space sum truncated', &
+ &    ' (raise rcut in cuts)'
+    write(*,*)'WARNING ',who,': R list too short, Ewald real-space sum truncated (see log)'
+ endif
+!$omp end critical (ewald_warn)
+ end subroutine warn_r_short
+!===========================================================
+ logical function ewald_stale()
+!! .true. when ewald_prepare has not been run for the current grids, eta and supercell volume
+ use lattice, only : volume_r
+ ewald_stale = any(ew_key .ne. (/ eta, dble(nr_ewald), dble(ng_ewald), volume_r /))
+ end function ewald_stale
  subroutine dewapot(x,dpot)
 !! calculates the -d/dx(sum_R 1/|R+x| -background) = force  with the corrected metric
 !! Assumes translation vectors are r_ewald(:,igrid),g_ewald(:,igrid)
@@ -23,29 +88,38 @@
  real(r15), intent(out) :: dpot(3)
  real(r15), intent(in) :: x(3)
  integer igrid
- real(r15) termg,qpg(3),dd,my_erfc,geg,vd(3)
+ real(r15) termg,qpg(3),dd,my_erfc,vd(3),xl,rmax
 
  if (length(x).lt.1d-12) then
     write(*,*)'DEWAPOT: X is too small! ',x
  endif
+ if (ewald_stale()) then
+!$omp critical (ewald_prep)
+    if (ewald_stale()) call ewald_prepare
+!$omp end critical (ewald_prep)
+ endif
 
+! real space: the terms with eta |x+R| <= 6 (|.| in the eps^-1 metric). r_ewald is sorted by |R| and
+! |x+R| >= |R| - |x|, so once |R| > 6/eta + |x| no further term passes: the loop stops there (2026-12-06; the
+! same terms are summed in the same order as before, when all nr_ewald vectors were tested)
+    xl=sqrt(dot_product(x,matmul((epsinv+ew_epsT)/2,x)))
+    rmax=(6/eta+xl)*(1+1d-10)
     dpot=0
     do igrid=1,nr_ewald
+       if (ew_rlen(igrid).gt.rmax) exit
        vd=eta*(x+r_ewald(:,igrid))
        dd=sqrt(dot_product(vd,matmul(epsinv,vd)))
        if(dd.lt.1d-12) dd=1d-12
        if (dd.gt.6) cycle
-       dpot=dpot + eta*eta*(matmul(epsinv,vd) +  matmul(transpose(epsinv),vd))/2d0/dd/dd *  &
-&           (my_erfc(dd)/dd+2/sqrt(pi)*exp(-dd*dd))/sqrt(det(epsil))
+       dpot=dpot + eta*eta*(matmul(epsinv,vd) +  matmul(ew_epsT,vd))/2d0/dd/dd *  &
+&           (my_erfc(dd)/dd+2/sqrt(pi)*exp(-dd*dd))/ew_sd
     enddo
+    if (igrid.gt.nr_ewald .and. .not.ew_warned_r) call warn_r_short('DEWAPOT', rmax)
 
-! write(*,3)'dpotr=',eta,dd,dpot
-
-    do igrid=2,ng_ewald
+! reciprocal space: G = g_ewald(:,2..ew_ng) (GeG <= 100 eta^2), weights precomputed in ewald_prepare
+    do igrid=2,ew_ng
        qpg=g_ewald(:,igrid)
-       geg=dot_product(qpg,matmul(epsil,qpg))
-       if (geg.gt.100*eta*eta) exit  ! exiting the loop because g_ewald is sorted
-       termg=exp(-geg/4/eta/eta)/geg
+       termg=ew_tg(igrid)
        dpot=dpot + termg * qpg*sin(qpg .dot. x) *4*pi/volume_r  ! this is supercell volume
     enddo
 
@@ -69,10 +143,18 @@
  real(r15), intent(in) :: x(3)
  real(r15), intent(out) :: hpot(3,3)
  integer igrid,a
- real(r15) r(3),u(3),dd,d,e,g,g1,g2,qpg(3),geg,termg,ei(3,3),sd,my_erfc
+ real(r15) r(3),u(3),dd,d,e,g,g1,g2,qpg(3),termg,ei(3,3),sd,my_erfc,xl,rmax
+ if (ewald_stale()) then
+!$omp critical (ewald_prep)
+    if (ewald_stale()) call ewald_prepare
+!$omp end critical (ewald_prep)
+ endif
  ei=(epsinv+transpose(epsinv))/2; sd=sqrt(det(epsil))
+ xl=sqrt(dot_product(x,matmul(ei,x)))
+ rmax=(6/eta+xl)*(1+1d-10)            ! as dewapot: no term beyond passes eta d <= 6
  hpot=0
  do igrid=1,nr_ewald
+    if (ew_rlen(igrid).gt.rmax) exit
     r=x+r_ewald(:,igrid)
     u=matmul(ei,r)
     d=sqrt(dot_product(r,u)); dd=eta*d
@@ -86,11 +168,10 @@
        hpot(:,a)=hpot(:,a)+g1/d*ei(:,a)/sd
     enddo
  enddo
- do igrid=2,ng_ewald
+ if (igrid.gt.nr_ewald .and. .not.ew_warned_r) call warn_r_short('D2EWAPOT', rmax)
+ do igrid=2,ew_ng
     qpg=g_ewald(:,igrid)
-    geg=dot_product(qpg,matmul(epsil,qpg))
-    if (geg.gt.100*eta*eta) exit
-    termg=exp(-geg/4/eta/eta)/geg
+    termg=ew_tg(igrid)
     do a=1,3
        hpot(:,a)=hpot(:,a) - termg*qpg*qpg(a)*cos(dot_product(qpg,x))*4*pi/volume_r
     enddo
@@ -113,6 +194,8 @@
  real(r15) h(3,3),zi(3,3),zj(3,3),e2,r(3),hf(3,3),dp(3),dm(3),err,hs
  e2=ee*1d10/(4*pi*eps0)
  dfc=0
+ if (ewald_stale()) call ewald_prepare
+!$omp parallel do schedule(dynamic) private(i,j,zi,zj,r,h)
  do i=1,n
     zi=atom_sc(i)%charge
     do j=1,n
@@ -123,6 +206,7 @@
        dfc(:,:,i,j)=-e2*(matmul(zi,matmul(h,transpose(zj))) - sum(zi*zj)/3*h)
     enddo
  enddo
+!$omp end parallel do
  do i=1,n
     do j=1,n
        if (j.ne.i) dfc(:,:,i,i)=dfc(:,:,i,i)-dfc(:,:,i,j)
@@ -164,6 +248,8 @@
 
 
  fewald=0
+ if (ewald_stale()) call ewald_prepare
+!$omp parallel do schedule(dynamic) private(tau1,tau2,z1,z2,efield,r12,dpot)
  do tau1=1,n  ! caculate the total force on tau1
     z1=atom_sc(tau1)%charge
     efield=0
@@ -178,6 +264,7 @@
  enddo
     fewald(:,tau1)= efield * ee*1d10/(4*pi*eps0)  ! to convert to eV/Ang
  enddo
+!$omp end parallel do
 
 ! now compare to the energy finite difference
 ! write(ulog,*)'******** TEST OF COULOMB FORCE ***********'
@@ -458,21 +545,20 @@
   endif
 
 ! ----------------   NOW DO SUBTRACTION FOR EVERY CONFIGURATION    ----------------
+! force at the reference positions: the same for every snapshot of this supercell (computed once since 2026-12-06;
+! it was recomputed for every snapshot). Subtracted because the residual force pi0 is also fitted (FC1).
+  if (born_flag.eq.2 .or. born_flag.eq.9) then
+     do i=1,natom_super_cell
+        pos(:,i)=v2a(atom_sc(i)%equilibrium_pos)
+     enddo
+     call ewaldforce  (natom_super_cell,pos,coulmb_force0)
+  endif
+
   config_sum: do icfg=1,ncfg
 
       if( born_flag.eq.2 .or. born_flag.eq.9) then ! subtract ewald force from forces
 
          write(ulog,*)'MAIN: going to call Ewaldforce '
-
-         do i=1,natom_super_cell
-            pos(:,i)=v2a(atom_sc(i)%equilibrium_pos)
-         enddo 
-!        if( born_flag.eq.2 ) then ! subtract ewald force from forces
-            call ewaldforce  (natom_super_cell,pos,coulmb_force0) ! is it necessary to subtract?
-!        elseif( born_flag.eq.9 ) then ! subtract coulomb force from forces
-!           call coulombforce  (natom_super_cell,pos,coulmb_force0) ! is it necessary to subtract?
-!        endif
-! yes because the residual force pi0 is also subtrated from forces when fitting. so this should be linear in u
 
          do i=1,natom_super_cell
             pos(:,i)=v2a(atom_sc(i)%equilibrium_pos) + dsp(:,i,icfg)

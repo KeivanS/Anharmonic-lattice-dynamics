@@ -10,6 +10,8 @@
 ! set, ewald_2nd_deriv_hat keeps of its G = 0 term only the analytic part (exp(-x)-1)(Z.q)(Z.q)/(q.eps.q),
 ! x = q.eps.q/(4 eta^2), i.e. the non-analytic (macroscopic-field) term of D(q -> 0) is left out
  logical :: ewald_no_macro = .false.
+! one-time warnings when an R or G list does not reach the radius a sum needs (2026-12-06)
+ logical :: warned_r_hat = .false., warned_g_hat = .false.
 
  contains
 
@@ -30,6 +32,10 @@
      et=sqrt(2*pi*eps)/a0  ! this is to make the R&G sums equally convergent
      rcut=8*sqrt(eps)/et    *2.0  ! *2.0 is to generate more than needed!
      gcut=8/sqrt(eps)*et*2  *2.3
+! the sums use sqrt(G.eps.G) up to 10 eta (forces, ewald_born.f90) and 2 sqrt(ln 1e14) eta = 11.36 eta (D_NA,
+! ewald_2nd_deriv_hat); the line above falls short of that for eps > 9.4 (D_NA off by 1-4 % at eps = 60; audit
+! 2026-12-06). 12 eta covers both; for eps < 9.4 the list is unchanged.
+     gcut=max(gcut, 12*et)
    else ! only sum in the reciprocal for 4 and above for _Gnew
      et=sqrt(pi*eps)/a0 *3.1 ! this is to use a larger cutoff for G vectors in Gnew and still converge
      rcut=8*sqrt(eps)/et    ! this mesh is not used for bflag>3 
@@ -198,7 +204,7 @@
  complex(r15), intent(out) :: d2ew(3,3),d3ew(3,3,3)
  integer igrid,al,be,ga
  real(r15) sd(3),del(3),dd,my_erfc,geg,ep,vd(3),dta(3),qpg(3), &
-&          qal(3),qbe(3),dum(3),ep3,tol,sumcut,dd2
+&          qal(3),qbe(3),dum(3),ep3,tol,sumcut,dd2,dlen,rmaxh
  complex(r15) hout(3,3),gout(3,3,3),zz,gsum,rpgsum,consta,hmac(3,3),gmac(3,3,3)
  integer, external :: delta_k
 
@@ -227,19 +233,36 @@
        enddo
     enddo
     gsum=trace(d2ew)
+! the G list must reach sqrt(GeG) = 2 sumcut eta (above); one-time warning if it does not (the last G is the longest)
+    if (ng.gt.0 .and. .not.warned_g_hat) then
+       qpg=ggrid(:,ng)
+       if (dot_product(qpg,matmul(epsil,qpg)).lt.4*sumcut*sumcut*etaew*etaew) then
+!$omp critical (ewald_warn)
+          warned_g_hat=.true.
+          write(ulog,*)'WARNING EWALD_2ND_DERIV_HAT: the G list ends below sqrt(GeG) = 2 sumcut eta: D_NA reciprocal', &
+ &          ' sum truncated (raise gcut in cuts)'
+          write(*,*)'WARNING EWALD_2ND_DERIV_HAT: G list too short, D_NA reciprocal sum truncated (see log)'
+!$omp end critical (ewald_warn)
+       endif
+    endif
 
     ep3 = etaew*etaew*etaew/sqrt(det(epsil))/eps0scale
 
-! real space term  
+! real space term: terms with eta |dta+R| <= sumcut (|.| in the eps^-1 metric). Until 2026-12-06 the cut was on |R|
+! alone, which drops or keeps terms by the wrong distance when dta is large (ZnO D_NA off by 1.4e-5 relative, eta-
+! dependent; audit 2026-12-06). The pair (taup,tau) uses -R for (tau,taup): |dta+R| = |-dta-R|, so D stays Hermitian.
+! rgrid is r_ewald, sorted by |R|; |dta+R| >= |R| - |dta|, so the loop stops once |R| > sumcut/eta + |dta|.
+    dlen=sqrt(dot_product(dta,matmul((epsinv+transpose(epsinv))/2,dta)))
+    rmaxh=(sumcut/etaew+dlen)*(1+1d-10)
     hout=0
     do igrid=1,nr
+       dd2=sqrt(dot_product(rgrid(:,igrid),matmul(epsinv,rgrid(:,igrid))))
+       if (dd2.gt.rmaxh) exit
        sd=(dta+rgrid(:,igrid))
        del=matmul(epsinv,sd)
        dd=sqrt(dot_product(sd,del))
-       dd2=sqrt(dot_product(rgrid(:,igrid),matmul(epsinv,rgrid(:,igrid))))
        if(dd.lt.1d-8) cycle ! exclude self-interactions
- !     if (etaew*dd.gt.6) cycle
-       if (etaew*dd2.gt.sumcut) cycle ! to keep sums even in Rgrid
+       if (etaew*dd.gt.sumcut) cycle
        zz = exp( ci*dot_product(q,rgrid(:,igrid)))  !-dta)) 
        hout= hfunc(etaew*del,etaew*dd) * zz *ep3
        d2ew=d2ew - hout
@@ -247,6 +270,14 @@
           d3ew(:,:,ga)=d3ew(:,:,ga) - ci*rgrid(ga,igrid) *hout  
        enddo
     enddo
+    if (igrid.gt.nr .and. .not.warned_r_hat) then   ! the list ended before |R| reached sumcut/eta + |dta|
+!$omp critical (ewald_warn)
+       warned_r_hat=.true.
+       write(ulog,*)'WARNING EWALD_2ND_DERIV_HAT: the R list ends before |R| = sumcut/eta + |dta| =',rmaxh, &
+ &       ': D_NA real-space sum truncated (raise rcut in cuts)'
+       write(*,*)'WARNING EWALD_2ND_DERIV_HAT: R list too short, D_NA real-space sum truncated (see log)'
+!$omp end critical (ewald_warn)
+    endif
     rpgsum=trace(d2ew)
 !   write(ulog,5)'G_hat:tau,taup,q, gsum,rpgsum,const=',tau,taup,q, gsum,rpgsum,consta 
 

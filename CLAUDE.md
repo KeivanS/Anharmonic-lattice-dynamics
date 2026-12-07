@@ -274,8 +274,10 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   <gamma> 0.7856 -> 0.7683 (= old data without them, 0.7682); BZO's rest: one mode at the
   |gamma| > 1e3 -> 0 cutoff. THERMACOND has its own get_frequencies (rest.f90), unshifted already.
 - Born charges are transposed from VASP's (field, displacement) to FOCEX's
-  `charge(displacement, field)` (`aux_na.f90` contracts q with the 2nd index). The VASP
-  convention is from memory, not checked against VASP docs: `BORN_TRANSPOSE` switches it.
+  `charge(displacement, field)` (`aux_na.f90` contracts q with the 2nd index). VASP convention
+  checked 2026-12-06 on the VASP wiki (Born_effective_charges): "VASP outputs Z_ij with i for the
+  macroscopic electric field, and j for the direction of the force"; Z_ij = dF_j/dE_i. The wiki does
+  not describe the OUTCAR row/column layout itself. `BORN_TRANSPOSE` switches it.
 - DATA mode (2026-10-23): `DATA: <folder>` (POSCARi/FORCEDISPi, optional primitive POSCAR and
   dielectric.params in the data frame; `SPECIES:` if no element line) -> `init_data`: lattice
   symmetrized (`ideal_frame`: spglib std_lattice parameters, same basis/order; MgO-Safoura data
@@ -929,6 +931,33 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   Checked: shifts 0.02 A (cell, atom) stop, 0.005 A read.
 - focex-agent diagnose.py: FOCEX_PAT data_check, read_ref, born_flag; 'volume' moved last because CALVOL prints
   "Volume is zero" 89 times in a normal MoTe2 run (not investigated).
+- Duplicate-row search (match_row, sparse index of kept rows' non-zero columns; c7ab507): ZnO 1650 -> 656 s, outputs
+  byte-identical (Ge, MoTe2, ZnO). The HfO2 exact model spends hours in build_inv_rows (ranks 3-4), not in Ewald.
+
+## Ewald, born_flag 2 (audit 2026-12-06, user)
+
+- eta = sqrt(2 pi eps)/a0 (cuts, common/ewald.f90; eps = det^(1/3)): equal convergence of R and G sums. In the eps
+  metrics the sums need eta D <= 6 (forces), sqrt(GeG) <= 10 eta (forces) and 2 sqrt(ln 1e14) eta = 11.36 eta (D_NA):
+  fixed multiples of eta. Old gcut = 36.8 eta/sqrt(eps) was too short for eps > 9.4: now max(old, 12 eta).
+- Speed (FOCEX/ewald_born.f90): ewald_prepare caches R lengths (eps^-1 metric) and G weights; dewapot/d2ewapot exit
+  the sorted R loop at |R| > 6/eta + |x|; reference force once per supercell; OpenMP over atoms in ewaldforce and
+  hybrid_harmonic (each term computed by one thread). ZnO Coulomb step 40 -> 4.4 s; RHS differ by <= 2e-15 eV/A.
+- ewald_2nd_deriv_hat (D_NA, FOCEX and THERMACOND): real-space cut on |dta+R| (was |R|), early exit, warnings if
+  the R or G list is too short. D_NA vs an exact Bloch sum: 6.5e-5 -> 2.9e-7 (scalar), 1.4e-2 -> 4.4e-7 (eps 60).
+- Checks (job scratch ewaudit/, lowsym/): subtracted force vs an independent Python Ewald 1e-12 (ZnO, eps 30, 60) and
+  2e-11 eV/A (monoclinic HfO2 cell, non-symmetric Z*), eta-independent; F_sub = -FT[D_C(k) u(k)] over the
+  commensurate k to the O(u^2) remainder (exactly x4 per doubling of u).
+- OPEN (user to decide): the sum-rule on-site block A_i = -sum_j Z_i H_ij Z_j^T (q = 0, E = 0) is not symmetric for
+  anisotropic Z* at low site symmetry. F_sub keeps its antisymmetric part; make_hermitian drops it from D, so F_sub /=
+  -FT[D_NA u] there (19-30 % of F_sub in the HfO2 test) and the short-range on-site block (symmetric by FC2 index
+  permutation, + ASR) cannot take the compensating part. Real GeSe (DFT Z*): max|D-D^+|/max|D| 0.14-0.18 at every k.
+  Same problem and a fix in Zhou, Sadigh, Aberg, Xia, Ozolins, PRB 100, 184309 (2019) = arXiv:1805.08903 Sec. II.3
+  (read 2026-12-06): Q^DD = antisym part of the ASR self term, nonzero for non-symmetric Z* unless the site group
+  makes 2nd-rank tensors symmetric (mmm, -3m, 4/mmm, 6/mmm, m-3, m-3m), Z*_A = -Z*_B binaries, cubic sites, wurtzite.
+  Fix: C^DD + Phi^cor, Phi^cor space-group symmetric pair FCs (first shell), its on-site by ASR, solved so that
+  sum_{b /= a} [Phi^cor - (i<->j)] = -Q^DD; subtracted with C^DD; the choice is absorbed by Phi^SR.
+- THERMACOND: ZnO model kappa_zz(RTA, 4^3, 100 K) 1234 -> 1341 W/mK: the old D_NA split zone-face (kz = pi/c) pairs by
+  0.078 1/cm > degtol; now exact. MoTe2 FOCEX: FCs unchanged, zone-face pairs now degenerate, soft branch <= 1.8 1/cm.
 
 ## Things that bite
 

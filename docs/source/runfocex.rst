@@ -727,13 +727,20 @@ only the first line matters.
   the recommended setting for polar materials. The subtracted force is that of point charges
   with strength tr(Z_i Z_j^T)/3 (Ewald sum, screened by epsilon), with its harmonic part replaced by the
   Coulomb dipole term Z_i T Z_j^T, so that what is subtracted at small displacements equals
-  what is added back. The rotational and Huang invariance rows then apply to the sum of the
+  what is added back. One exception: the on-site block fixed by the acoustic sum rule,
+  -sum_j Z_i T_ij Z_j^T, is not a symmetric matrix when the charges are anisotropic and the site
+  symmetry is low (GeSe, monoclinic crystals); the subtracted force keeps its antisymmetric part,
+  the dynamical matrix drops it (``MAKE_HERMITIAN`` warning in the log, with its size).
+  The rotational and Huang invariance rows then apply to the sum of the
   short-range and Coulomb parts: their right-hand sides carry the Coulomb contribution.
 * Other values stop FOCEX and THERMACOND (``born_flag must be 0, 1 or 2``). Use 0 for non-polar and
   2 for polar crystals.
 
 There must be exactly ``natom_prim_cell`` Born-charge blocks, in the order in
-which the atoms are declared in ``structure.params``. The acoustic sum rule is
+which the atoms are declared in ``structure.params``. In each block the row is the direction of
+the force (displacement) and the column that of the field: the force on the atom is Z E. VASP
+writes Z*_ij with i the field and j the force direction (VASP wiki, "Born effective charges"), the
+transpose of this order; focex-agent transposes them. The acoustic sum rule is
 imposed on the charges automatically (the excess is spread equally over the
 atoms), and the ASR-corrected values are echoed to the log.
 
@@ -1515,6 +1522,12 @@ After 9.9 (not tagged)
     0.01 Å), else FOCEX stops. New data check before the fit: snapshots whose far-atom forces
     differ from the reference stop the run (``default.params`` line 9: 1 keep, 2 leave out);
     per-snapshot held-out warning in the fit diagnostics.
+    ``born_flag = 2``: the Ewald sums stop at the distance they need and run in parallel
+    (Coulomb step of a 72-atom ZnO run 40 s -> 4 s). The non-analytic term is more accurate: its
+    real-space sum is cut on the distance between the atoms rather than on the lattice vector, and
+    the reciprocal-space list is long enough for any epsilon (it was too short above epsilon ~ 9).
+    Before, symmetry-degenerate bands on zone faces were split by up to 0.08 cm^-1, which changed
+    THERMACOND's kappa_zz of a ZnO model by 9 %.
 
 9.9 (2026-11-06)
     The SVD cutoff adapts to the data. If the fit shows more noise than ``default.params`` line 2
