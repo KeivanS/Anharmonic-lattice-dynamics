@@ -51,6 +51,13 @@
  integer, allocatable :: dup_key(:,:), dup_ref(:), dup_fam(:)
  real(r15), allocatable :: dup_fac(:), dup_sr(:)
  real(r15), allocatable :: mo2(:,:,:,:), mo3(:,:,:,:)   ! born_flag 2 Coulomb moments (rank-2, rank-3 rotational rows)
+ ! columns of the kept rows that are exactly non-zero (2026-12-06), per family (1 translational, 2 rotational): row t
+ ! has columns sp_c(sp_p(t):sp_p(t+1)-1). Used by match_row to skip the columns that are zero in both rows.
+ type sparse_rows
+    integer, allocatable :: p(:), c(:)
+    integer :: nnz = 0
+ end type sparse_rows
+ type(sparse_rows) :: sp(2)
 
  contains
 !---------------------------------------------------------------------------
@@ -88,6 +95,10 @@
  call check_columns
  ntr = 0 ; nro = 0
  allocate(arow(16,nindepfc), rrow(16,nindepfc), trhs(16), rrhs(16)); trhs = 0; rrhs = 0
+ do k = 1, 2                          ! empty sparse index of the kept rows of each family
+    if (allocated(sp(k)%p)) deallocate(sp(k)%p, sp(k)%c)
+    allocate(sp(k)%p(17), sp(k)%c(64)) ; sp(k)%p(1) = 1 ; sp(k)%nnz = 0
+ enddo
  rdrop = 0
  if (allocated(rkey)) deallocate(rkey)
  allocate(rkey(0:15,16)); rkey = 0
@@ -304,9 +315,10 @@
    integer, allocatable :: ord(:), ktmp(:,:)
    real(r15), allocatable :: a1d(:), zero(:), tmp(:,:), tmp1(:)
    real(r15) sr, fac
-   integer i, j, n0, i0, iref
+   integer i, j, n0, i0, iref, fam
    logical new
    allocate(ord(ncon), a1d(nindepfc), zero(nindepfc)) ; zero = 0
+   fam = 1 ; if (label .eq. 'rotational') fam = 2
    call sort_keys(ord)
    n0 = nrow
    i = 1
@@ -328,7 +340,7 @@
          rdrop = max(rdrop, abs(sr))
          cycle
       endif
-      call match_row(rows, nrow, a1d, iref, fac, new)
+      call match_row(rows, nrow, a1d, iref, fac, new, fam)
       if (.not. new) then                           ! remember it: its right-hand side is compared at the end
          if (ndup .eq. size(dup_ref)) call grow_dups
          ndup = ndup + 1
@@ -348,6 +360,7 @@
       nrow = nrow + 1
       rows(nrow,:) = a1d
       rhs(nrow) = -sr
+      call sp_add(fam, nrow, a1d)
       if (label .eq. 'rotational') then                ! key of the row, for its right-hand side
          if (nrow .gt. size(rkey,2)) then
             allocate(ktmp(0:15,2*size(rkey,2))) ; ktmp = 0
@@ -362,18 +375,53 @@
    deallocate(ord, a1d, zero)
    end subroutine gather_rows
 
-   subroutine match_row(rows, nrow, a1d, iref, fac, new)
+   subroutine sp_add(fam, nrow, a1d)
+!! appends kept row nrow of family fam (its exactly non-zero columns) to the sparse index sp(fam).
+!! Side effects: sp(fam) grown.
+   integer, intent(in) :: fam, nrow
+   real(r15), intent(in) :: a1d(:)
+   integer, allocatable :: itmp(:)
+   integer n, k
+   if (size(sp(fam)%p) .lt. nrow + 1) then
+      allocate(itmp(2*(nrow+1))) ; itmp(1:size(sp(fam)%p)) = sp(fam)%p ; call move_alloc(itmp, sp(fam)%p)
+   endif
+   k = count(a1d .ne. 0)
+   if (size(sp(fam)%c) .lt. sp(fam)%nnz + k) then
+      allocate(itmp(2*(sp(fam)%nnz + k))) ; itmp(1:sp(fam)%nnz) = sp(fam)%c(1:sp(fam)%nnz)
+      call move_alloc(itmp, sp(fam)%c)
+   endif
+   do n = 1, size(a1d)
+      if (a1d(n) .eq. 0) cycle
+      sp(fam)%nnz = sp(fam)%nnz + 1 ; sp(fam)%c(sp(fam)%nnz) = n
+   enddo
+   sp(fam)%p(nrow+1) = sp(fam)%nnz + 1
+   end subroutine sp_add
+
+   subroutine match_row(rows, nrow, a1d, iref, fac, new, fam)
 !! The test of compare2previous_lines (others.f90), which it replaces here: a1d is not new if it is zero or if a
 !! kept row equals fac x a1d (fac from the first non-zero column, elements equal within `tolerance`).
-!! In: rows(1:nrow,:), a1d. Out: new; iref, fac = the matching row and factor (0, 0 when new or zero). No side effects.
+!! In: rows(1:nrow,:), a1d. Out: new; iref, fac = the matching row and factor (0, 0 when new or zero). No side effects
+!! (work arrays saved between calls).
+!! Speed (2026-12-06, user): the test was rows(tt,:) .myeq. (a1d*fac) for every kept row tt, i.e. a copy of the
+!! strided row and of a1d*fac (nindepfc elements each) per comparison: quadratic and hours for HfO2 ranks 1-4. Now
+!! the same elementwise test, |rows(tt,n) - a1d(n)*fac| <= tolerance, is applied first on the columns where a1d is
+!! not zero, as passes over all kept rows (contiguous in tt), and only the rows that pass all of them get the test
+!! on the remaining columns, in order of tt with early exit. Each column test is the same floating-point expression
+!! as before and the first matching tt is returned, so the decisions are those of the old loop.
+!! Remaining columns: a column where both the kept row and a1d are exactly 0 passes (|0 - 0 fac| = 0), so only the kept
+!! row's non-zero columns (sparse index sp(fam)) and a1d's non-zero columns below the tolerance are tested.
    use geometry
+   use params, only : tolerance
    real(r15), intent(in) :: rows(:,:), a1d(:)
-   integer, intent(in) :: nrow
+   integer, intent(in) :: nrow, fam
    integer, intent(out) :: iref
    real(r15), intent(out) :: fac
    logical, intent(out) :: new
-   integer jj, j0, tt
+   real(r15), allocatable, save :: facv(:)
+   integer, allocatable, save :: cand(:), nzc(:), isnz(:), tiny_c(:)
+   integer jj, j0, tt, k, n, nc, nc2, nnz, ntiny
    real(r15) zz
+   logical ok
    new = .true. ; iref = 0 ; fac = 0 ; zz = 0
    j0 = 0
    do jj = 1, size(a1d)
@@ -381,10 +429,81 @@
       j0 = jj ; exit
    enddo
    if (j0 .eq. 0) then ; new = .false. ; return ; endif
+   if (nrow .eq. 0) return
+   if (.not. allocated(facv)) allocate(facv(0), cand(0), nzc(0), isnz(0))
+   if (size(facv) .lt. nrow) then
+      deallocate(facv, cand) ; allocate(facv(2*nrow), cand(2*nrow))
+   endif
+   if (size(nzc) .lt. size(a1d)) then
+      deallocate(nzc, isnz) ; allocate(nzc(size(a1d)), isnz(size(a1d)))
+   endif
+   if (.not. allocated(tiny_c)) allocate(tiny_c(0))
+   if (size(tiny_c) .lt. size(a1d)) then
+      deallocate(tiny_c) ; allocate(tiny_c(size(a1d)))
+   endif
+! columns where a1d is not zero (within tolerance), j0 first
+   nnz = 0
+   do jj = j0, size(a1d)
+      if (abs(a1d(jj)) .gt. tolerance) then
+         nnz = nnz + 1 ; nzc(nnz) = jj
+      endif
+   enddo
+   ok = (nnz .eq. 0)                  ! |a1d(j0)| = tolerance exactly: j0 not listed; put it first anyway
+   if (.not. ok) ok = (nzc(1) .ne. j0)
+   if (ok) then
+      nzc(2:nnz+1) = nzc(1:nnz) ; nzc(1) = j0 ; nnz = nnz + 1
+   endif
+! pass over column j0 (fac is chosen there; the test is kept as the old loop applied it)
+   nc = 0
    do tt = 1, nrow
-      fac = rows(tt,j0)/a1d(j0)
-      if (rows(tt,:) .myeq. (a1d*fac)) then
-         new = .false. ; iref = tt ; return
+      facv(tt) = rows(tt,j0)/a1d(j0)
+      if (abs(rows(tt,j0) - a1d(j0)*facv(tt)) .gt. tolerance) cycle
+      nc = nc + 1 ; cand(nc) = tt
+   enddo
+! passes over the other non-zero columns of a1d, on the surviving rows (in increasing tt)
+   do k = 2, nnz
+      if (nc .eq. 0) exit
+      n = nzc(k) ; nc2 = 0
+      do jj = 1, nc
+         tt = cand(jj)
+         if (abs(rows(tt,n) - a1d(n)*facv(tt)) .gt. tolerance) cycle
+         nc2 = nc2 + 1 ; cand(nc2) = tt
+      enddo
+      nc = nc2
+   enddo
+   if (nc .eq. 0) then ; fac = 0 ; return ; endif
+! the remaining columns for the survivors, first match wins: the kept row's non-zero columns and a1d's non-zero
+! columns below the tolerance (not in the passes); every other column is 0 in both rows and passes
+   isnz(1:size(a1d)) = 0
+   do k = 1, nnz
+      isnz(nzc(k)) = 1
+   enddo
+   ntiny = 0
+   do n = 1, size(a1d)
+      if (a1d(n) .ne. 0 .and. isnz(n) .eq. 0) then
+         ntiny = ntiny + 1 ; tiny_c(ntiny) = n
+      endif
+   enddo
+   do jj = 1, nc
+      tt = cand(jj)
+      ok = .true.
+      do k = sp(fam)%p(tt), sp(fam)%p(tt+1) - 1
+         n = sp(fam)%c(k)
+         if (isnz(n) .ne. 0) cycle
+         if (abs(rows(tt,n) - a1d(n)*facv(tt)) .gt. tolerance) then
+            ok = .false. ; exit
+         endif
+      enddo
+      if (ok) then
+         do k = 1, ntiny
+            n = tiny_c(k)
+            if (abs(rows(tt,n) - a1d(n)*facv(tt)) .gt. tolerance) then
+               ok = .false. ; exit
+            endif
+         enddo
+      endif
+      if (ok) then
+         new = .false. ; iref = tt ; fac = facv(tt) ; return
       endif
    enddo
    fac = 0
