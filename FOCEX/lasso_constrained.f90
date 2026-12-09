@@ -63,6 +63,16 @@
  integer :: pg_unit = 0, pg_fold = 0, pg_nfold = 0, pg_k = 0, pg_done = 0, pg_total = 0
  real(dp) :: pg_t0 = 0, pg_tsolve = 0, pg_lmax = 1
  logical :: pg_eta = .false.
+! zs_ipm (2026-12-09): scale of the standardised FCs z of the full least-squares fit, max|Q t_full|, set by
+! classo_cv_res; ipm_classo starts its slacks there. 0: the old estimate max|c|/<G_jj>, which a single
+! direction of the SVD-filter penalty inflates (AlAs LASSO3: one such direction made <G_jj> ~1e7 too large,
+! the start lay on the boundary and ~35 iterations of every solve took steps of 0 to 0.002).
+ real(dp) :: zs_ipm = 0
+! z0_round: a particular solution z0 below z0_round*zs_ipm is round-off of a zero right-hand side (AlAs LASSO3:
+! max|z0| = 8.6e-19 with zs_ipm 0.28), and a solution z below it is zero (no support). Before 2026-12-09
+! z0 /= 0 skipped the t = 0 answer at lam >= lam_max, and the support test, relative to max|z| = 7e-13, then
+! kept 334 round-off entries there.
+ real(dp), parameter :: z0_round = 1d-12
 
  contains
 !-------------------------------------------------------------------------------
@@ -72,6 +82,14 @@
  call system_clock(c, r)
  wsec = dble(c)/dble(r)
  end function wsec
+!-------------------------------------------------------------------------------
+ logical function ldebug()
+!! FOCEX_LASSO_DEBUG=1: one line per solve with the size distribution of z (support diagnostics)
+ character(len=4) e
+ e = ' '
+ call get_environment_variable('FOCEX_LASSO_DEBUG', e)
+ ldebug = (e(1:1) == '1')
+ end function ldebug
 !-------------------------------------------------------------------------------
  logical function ltiming()
  character(len=4) e
@@ -191,7 +209,7 @@
  tip0 = wsec() ; tipl = tip0 ; stp = 0
 ! lam >= ||Q c||_inf: t = 0 is the solution (nu = Q c is dual feasible); an interior
 ! point cannot reach that boundary, so return it directly
- if (all(z0 == 0) .and. maxval(abs(matmul(Q, c))) <= lam) then
+ if (maxval(abs(z0)) <= z0_round*zs_ipm .and. maxval(abs(matmul(Q, c))) <= lam) then
     t = 0 ; z = 0 ; gap = 0 ; nit = 0 ; conv = .true.
     if (pg_unit /= 0) then
        write(pg_unit,'(i5,i5,i5,6es12.4,3f12.2)') pg_fold, pg_k, 0, 0d0, 0d0, 0d0, 0d0, 0d0, lam/pg_lmax, &
@@ -204,7 +222,11 @@
  Qt = transpose(Q)
  tr = 0
  do j = 1, n ; tr = tr + G(j,j) ; enddo
- zs = max(maxval(abs(c))/max(tr/n, tiny(1d0)), tiny(1d0))
+ if (zs_ipm > 0) then
+    zs = zs_ipm
+ else
+    zs = max(maxval(abs(c))/max(tr/n, tiny(1d0)), tiny(1d0))
+ endif
  t = 0 ; s = zs + abs(z0) ; al = lam/2 ; be = lam/2
  conv = .false.
  do it = 1, maxit
@@ -225,8 +247,19 @@
        flush(pg_unit)
        tipl = wsec()
     endif
-    if (maxval(abs(rt)) <= tol*maxval(abs(c)) .and. maxval(abs(rs)) <= tol*lam .and. gap <= tol) then
-       conv = .true. ; exit
+! al + be = lam to max(tol, 1e-8) relative: after the gap has converged this residual also ends at a round-off
+! level (ZnO cubic model, 0.003 eV/A noise: 1.5e-10 at a gap of 5e-16, then a non-finite step)
+    if (maxval(abs(rs)) <= max(tol, 1d-8)*lam .and. gap <= tol) then
+       if (maxval(abs(rt)) <= tol*maxval(abs(c))) then
+          conv = .true. ; exit
+       endif
+! 2026-12-09: the stationarity residual rt = G t - c + Q^T (al - be) stops at its round-off level once the
+! gap has converged (AlAs LASSO3: gap 2e-11 at iteration 52, rt 1e-8 max|c| from then on; the iterations
+! went on until the step turned non-finite and the solve was reported "not converged"). Accept when every
+! component is within 100 times its round-off bound eps (|G| |t| + |c| + |Q|^T |al - be|).
+       if (all(abs(rt) <= 100*epsilon(1d0)*(matmul(abs(G), abs(t)) + abs(c) + matmul(abs(al - be), abs(Q))))) then
+          conv = .true. ; exit
+       endif
     endif
     A1 = al/a ; B1 = be/bv ; Dpl = A1 + B1 ; Dm = A1 - B1 ; Dd = 4*A1*B1/Dpl
     call form_gqdq(n, nx, G, Q, Qt, Dd, M)     ! M = G + Q^T diag(Dd) Q
@@ -243,8 +276,15 @@
     call newton
     st = steplen(0.99d0)
 ! beyond what double precision resolves the step turns non-finite: keep the last iterate
+! (AlAs LASSO3, 2026-12-09: gap 1e-16, al+be residual 1e-12 lam, but rt stuck at 2e-10..1e-8 max|c|: the
+! accuracy of the Cholesky solve of M, whose Dd grows as 1/mu, not of evaluating rt). If gap and al+be have
+! converged, that iterate is accepted when rt <= 1e-6 max|c|; otherwise it stays "not converged".
     if (.not. (all(abs(dt) <= huge(1d0)) .and. all(abs(ds) <= huge(1d0)) .and. &
-&       all(abs(dal) <= huge(1d0)) .and. all(abs(dbe) <= huge(1d0)) .and. st == st)) exit
+&       all(abs(dal) <= huge(1d0)) .and. all(abs(dbe) <= huge(1d0)) .and. st == st)) then
+       conv = maxval(abs(rs)) <= max(tol, 1d-8)*lam .and. gap <= tol .and. &
+&             maxval(abs(rt)) <= 1d-6*maxval(abs(c))
+       exit
+    endif
     t = t + st*dt ; s = s + st*ds ; al = al + st*dal ; be = be + st*dbe
     stp = st
  enddo
@@ -426,9 +466,16 @@
     endif
     Tl(:,k) = t
     sel = abs(z) > sel_tol*maxval(abs(z)) ; nsel(k) = count(sel)
+    if (maxval(abs(z)) <= z0_round*zs_ipm) then           ! zero to round-off: no support
+       sel = .false. ; nsel(k) = 0
+    endif
+    if (ldebug()) write(*,'(a,i3,a,i4,a,es10.3,a,es10.3,a,es10.3,a,4i6,a,i4)') ' LASSO debug: fold', pg_fold, ' lam', k, &
+&      ' max|z0|', maxval(abs(z0)), ' max|z|', maxval(abs(z)), ' zs', zs_ipm, &
+&      '  #|z|>1e-8,1e-6,1e-4,1e-2 max', count(abs(z) > 1d-8*maxval(abs(z))), count(abs(z) > 1d-6*maxval(abs(z))), &
+&      count(abs(z) > 1d-4*maxval(abs(z))), count(abs(z) > 1d-2*maxval(abs(z))), ' it', nits(k)
     if (k > 1 .and. all(sel .eqv. selold)) then
        Tr(:,k) = Tr(:,k-1)
-    elseif (nsel(k) == 0 .and. all(z0 == 0)) then
+    elseif (nsel(k) == 0 .and. maxval(abs(z0)) <= z0_round*zs_ipm) then
        Tr(:,k) = 0 ; pk = 0
     else
        if (present(Gd)) then
@@ -584,6 +631,7 @@
  endif
  deallocate(Bm, Vb, sb, Mi)
  s2 = rssf/max(nrow - pfull, 1d0)
+ zs_ipm = maxval(abs(matmul(Q, tfull)))         ! start scale of the interior point (see zs_ipm)
  if (l2fac > 0) then
     xls = (z0 + matmul(Q, tfull))/w
     tau = 0
