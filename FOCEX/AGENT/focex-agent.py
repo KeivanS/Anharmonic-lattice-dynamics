@@ -1213,6 +1213,8 @@ class Agent:
             # VASP-Flow's run.sh: VASP, then lobsterin, LOBSTER, basis scan; the part after VASP as run_lobster.sh
             rs = open(os.path.join(d, 'run.sh')).read()
             k = rs.find('# 2) lobsterin')
+            if k < 0:
+                raise RuntimeError("VASP-Flow's LOBSTER run.sh has no '# 2) lobsterin' part: run_lobster.sh not made")
             write(os.path.join(d, 'run_lobster.sh'),
                   '#!/bin/bash\n# LOBSTER after the VASP run of this folder (from VASP-Flow\'s run.sh); the binary: '
                   '$LOBSTER_BIN, else the path below\nset -e\ncd "$(dirname "$0")"\n' + rs[k:], 0o755)
@@ -1236,6 +1238,10 @@ class Agent:
                   'echo "  WAVECAR, CHGCAR copied from 02_scf; NBANDS = ${NB:-?}"\n', 0o755)
         if os.path.isfile(os.path.join(d, 'run.sh')):
             os.remove(os.path.join(d, 'run.sh'))        # VASP-Flow's job script: the agent or job.sh runs VASP
+        # the cell (and for ELF the mesh) now, not only when copy_from_scf.sh runs: KPAR/NCORE are fitted from them
+        shutil.copy(os.path.join(scf, 'POSCAR'), os.path.join(d, 'POSCAR'))
+        if s == 'elf':
+            shutil.copy(os.path.join(scf, 'KPOINTS'), os.path.join(d, 'KPOINTS'))
         self.link_potcar(d)
         np_ = self.inst.get('mpi_np') or 1
         if np_ > 1:
@@ -1288,7 +1294,7 @@ class Agent:
         if bad:
             return False, '; '.join(bad)
         for s in steps:
-            self.clean(self.d(ELECTRONIC[s]), keep=('PROCAR',))
+            self.clean(self.d(ELECTRONIC[s]), keep=('PROCAR',) if s == 'bands' else ())   # fat bands read it
         self.clean_scf()
         msgs = [self.el_summary(steps), self.el_plots(steps)]
         return True, '; '.join(m for m in msgs + notes if m)

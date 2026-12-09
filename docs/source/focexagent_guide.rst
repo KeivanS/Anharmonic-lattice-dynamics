@@ -80,6 +80,8 @@ Other keywords often used:
    SNAPSHOTS: 30                 # default 50
    MAGMOM: Cr=3.0
    DFPT: auto                    # Born charges: auto (if there is a gap) | on | off
+   ELECTRONIC: bands dos         # optional: VASP-Flow's bands, dos, elf, lobster on the SCF (08_bands ...)
+   STOP_AFTER: electronic        # DFT only: no phonons
 
 Any file the agent writes can be amended (INCAR, tag by tag) or replaced by a block named after it:
 

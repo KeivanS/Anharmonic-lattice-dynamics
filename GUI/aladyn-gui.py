@@ -2332,7 +2332,7 @@ function showFiles(notes){if(!PAR){$('f_none').style.display='';$('f_box').style
 function pickFile(k,first){if(PAR&&PAR[CUR]&&!first)PAR[CUR].edit=$('f_text').value;CUR=k;document.querySelectorAll('#f_tabs .tab').forEach(e=>e.classList.remove('on'));
  $('ft-'+k).classList.add('on');$('f_text').value=PAR[k].edit;$('f_src').textContent=PAR[k].source;}
 function resetFile(){$('f_text').value=PAR[CUR].generated;}
-function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textContent={here:`Runs here: VASP with ${s.ranks} MPI ranks (${s.mpi_launch}), then FOCEX${JOB==='focex_tc'?' and THERMACOND':''}, without stopping.`,
+function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textContent={here:`Runs here: VASP with ${s.ranks} MPI ranks (${s.mpi_launch})${JOB==='dft'?', DFT steps only':', then FOCEX'+(JOB==='focex_tc'?' and THERMACOND':'')}, without stopping.`,
  submit:`Each stage is submitted to SLURM (${h.partition}, ${h.nodes} node × ${h.ntasks_per_node} tasks); the GUI goes on when the jobs are done.`,
  bundle:'Each stage becomes a bundle to run on the cluster and import back.'}[SYS.run_mode]+' (System page)';}
 async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,folder:P?'':$('s_folder').value,start:!!start};

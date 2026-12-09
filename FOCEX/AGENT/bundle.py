@@ -232,6 +232,8 @@ def fit_parallel(d, n, keep=()):
     ibrion = tags.get('IBRION', '').split()
     if true('LEPSILON') or true('LCALCEPS') or (ibrion and ibrion[0] in ('5', '6', '7', '8')):
         new, why = (1, 1), 'DFPT'
+    elif true('LELF'):                                 # ELF needs KPAR = 1; NCORE for the ranks of one group
+        new, why = kpar_ncore(n, 1, natoms_of(d)), 'LELF: KPAR 1'
     else:
         nk = count_kpoints(d)
         if nk is None:
