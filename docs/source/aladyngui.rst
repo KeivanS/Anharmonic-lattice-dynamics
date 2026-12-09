@@ -16,18 +16,20 @@ Starting it
 .. code-block:: bash
 
    ./configure                       # once (--install the first time); checks Flask too
-   make                              # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
-   aladyn-gui --workdir ~/calc       # projects go in ~/calc (any folder; made if missing)
+   make                              # builds ALADYN and puts aladyngui (= aladyn-gui) in ~/ALADYN/bin
+   aladyngui                         # from any folder
 
 The page http://localhost:5070 opens in your browser (if not, open it yourself; ``--no-browser`` to skip);
-the GUI runs in the terminal until Ctrl-C. It needs the agent's Python environment (numpy, spglib, pymatgen,
+the GUI runs in the terminal until Ctrl-C. Typed again while it runs, ``aladyngui`` only opens the page. The
+projects go in ``~/calc`` (made if missing); ``aladyngui --workdir DIR`` chooses another folder, which is
+then remembered for the next starts. The project opened last is opened again. It needs the agent's Python environment (numpy, spglib, pymatgen,
 VASP-Flow) and Flask (``pip install flask`` in that environment).
 
 On a cluster, start it on the login node and reach it from your computer through an ssh tunnel:
 
 .. code-block:: bash
 
-   ssh -L 5070:localhost:5070 you@cluster      # then, on the cluster: cd /scratch/you && aladyn-gui
+   ssh -L 5070:localhost:5070 you@cluster      # then, on the cluster: aladyngui --workdir /scratch/you
                                                # and open http://localhost:5070 on your computer
 
 Three pages
@@ -130,8 +132,12 @@ lines; ``dielectric.params`` gets the DFPT result unless you chose to type it.
 Projects
 --------
 
-The project list at the top of page 2 opens any agent project in the working folder, also one made by hand
-or by aladyn-gui 0.1: its settings are read from the instruction file.
+The project list at the top of page 2 holds the agent projects of the working folder and every project
+opened or made elsewhere; its settings are read from the instruction file (also for one made by hand or by
+aladyn-gui 0.1). **Open a folder…** browses the folders of this computer (projects marked ▶, or type a path)
+and opens a project anywhere; it is listed from then on. **New project with these settings** starts a new
+project from the open one: every setting and the POSCAR are kept, you give a name (and folder) and change
+what differs.
 
 **New project from this one** (Progress page, *More*) keeps the relaxed cell, the SCF and DFPT, and makes the
 snapshots again with another temperature, supercell or number of snapshots. A second supercell

@@ -2,8 +2,9 @@
 """aladyn-gui -- browser interface for the ALADYN suite: from a POSCAR to force constants (FOCEX), phonons
 and the thermal conductivity (THERMACOND). Version 0.2, 2026-12-08.
 
-    aladyn-gui [--workdir DIR] [--port 5070] [--host 127.0.0.1] [--no-browser]
-    opens http://localhost:5070 in the browser (not over ssh; on a cluster: ssh -L 5070:localhost:5070 user@cluster,
+    aladyngui (= aladyn-gui) [--workdir DIR] [--port 5070] [--host 127.0.0.1] [--no-browser]
+    opens http://localhost:5070 in the browser (only that when the GUI is running already); the projects go in
+    DIR (default: the one of the last start, else ~/calc), whatever folder the command is typed in (not over ssh; on a cluster: ssh -L 5070:localhost:5070 user@cluster,
     then open that URL on your computer)
 
 Three pages:
@@ -622,24 +623,42 @@ def registry_file():
     return os.path.join(os.path.dirname(system_file()), 'gui-projects.json')
 
 
-def register_project(proj):
-    f = registry_file()
+def load_registry():
+    """{'projects': [paths outside the work folder], 'last': the project opened last, 'workdir': the work folder of
+    the last start} (an older file: the list of projects)."""
     try:
-        L = json.load(open(f)) if os.path.isfile(f) else []
-    except ValueError:
-        L = []
-    if proj not in L:
-        os.makedirs(os.path.dirname(f), exist_ok=True)
-        with open(f, 'w') as fh:
-            json.dump(L + [proj], fh, indent=1)
+        r = json.load(open(registry_file()))
+    except (OSError, ValueError):
+        r = {}
+    if isinstance(r, list):
+        r = {'projects': r}
+    return {'projects': r.get('projects', []), 'last': r.get('last', ''), 'workdir': r.get('workdir', '')}
+
+
+def save_registry(r):
+    f = registry_file()
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, 'w') as fh:
+        json.dump(r, fh, indent=1)
+
+
+def register_project(proj, last=False):
+    """Remember proj: in the list when it is outside the work folder, and as the project opened last."""
+    r = load_registry()
+    changed = False
+    if os.path.relpath(proj, WORKDIR).startswith('..') and proj not in r['projects']:
+        r['projects'].append(proj)
+        changed = True
+    if last and r['last'] != proj:
+        r['last'] = proj
+        changed = True
+    if changed:
+        save_registry(r)
 
 
 def list_projects():
     found = glob.glob(os.path.join(WORKDIR, '*', 'state.json')) + glob.glob(os.path.join(WORKDIR, '*', '*', 'state.json'))
-    try:
-        found += [os.path.join(p, 'state.json') for p in json.load(open(registry_file()))]
-    except (OSError, ValueError):
-        pass
+    found += [os.path.join(p, 'state.json') for p in load_registry()['projects']]
     out, seen = [], set()
     for f in found:
         d = os.path.realpath(os.path.dirname(f))
@@ -1454,7 +1473,34 @@ def api_system():
 
 @app.route('/api/projects')
 def api_projects():
-    return ok(projects=list_projects(), workdir=WORKDIR)
+    last = load_registry()['last']
+    return ok(projects=list_projects(), workdir=WORKDIR,
+              last=last if last and os.path.isfile(os.path.join(last, 'state.json')) else '')
+
+
+@app.route('/api/browse')
+def api_browse():
+    """The sub-folders of a folder (default the work folder), the projects among them marked, to open a project
+    anywhere on this computer."""
+    try:
+        p = os.path.realpath(os.path.expanduser(request.args.get('path') or WORKDIR))
+        if not os.path.isdir(p):
+            return err(f'{p} is not a folder')
+        dirs = []
+        for n in sorted(os.listdir(p), key=str.lower):
+            q = os.path.join(p, n)
+            if n.startswith('.') or not os.path.isdir(q):
+                continue
+            try:
+                proj = os.path.isfile(os.path.join(q, 'state.json'))
+            except OSError:
+                proj = False
+            dirs.append({'name': n, 'path': q, 'project': proj})
+            if len(dirs) >= 500:
+                break
+        return ok(path=p, parent=os.path.dirname(p), dirs=dirs, project=os.path.isfile(os.path.join(p, 'state.json')))
+    except OSError as e:
+        return err(e)
 
 
 @app.route('/api/inspect', methods=['POST'])
@@ -1476,6 +1522,7 @@ def api_project():
     """Everything page 2 shows for a project."""
     try:
         proj = proj_path(request.args.get('project'))
+        register_project(proj, last=True)      # listed from now on, and opened again when the GUI starts
         st = load_state(proj)
         s = settings_from_instr(read_instr(proj), st.get('done'))
         poscar = open(os.path.join(proj, 'POSCAR.input')).read() if os.path.isfile(os.path.join(proj, 'POSCAR.input')) else ''
@@ -1583,8 +1630,7 @@ def api_save():
                 if not os.listdir(proj):            # made for this project and still empty
                     os.rmdir(proj)
                 raise
-            if os.path.relpath(proj, WORKDIR).startswith('..'):
-                register_project(proj)
+            register_project(proj)
             notes.append(f'project created in {proj}')
             instr_before = None
         else:
@@ -1933,9 +1979,16 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
 <section class="page" id="p-calc">
  <div class="card"><div class="ct">Project</div>
   <div class="grid">
-   <div><label>Open</label><select id="plist" onchange="pickProject()"></select></div>
+   <div><label>Open</label><select id="plist" onchange="pickProject()"></select>
+    <button class="btn" type="button" onclick="browse()">Open a folder…</button><button class="btn" type="button" id="b_newfrom" onclick="newFromThis()" style="display:none">New project with these settings</button></div>
    <div><label>Name of the project</label><input id="s_name" placeholder="e.g. AlAs" oninput="folderUi()"></div>
   </div>
+  <div id="br_box" style="display:none;margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:8px">
+   <div style="display:flex;gap:6px;align-items:center"><button class="btn" type="button" onclick="browse(BR.parent)">↑ up</button>
+    <input id="br_path" style="flex:1" onkeydown="if(event.key==='Enter')browse(this.value)"><button class="btn" type="button" onclick="browse($('br_path').value)">Go</button>
+    <button class="btn" type="button" onclick="$('br_box').style.display='none'">Close</button></div>
+   <div class="muted" id="br_msg" style="margin:4px 0"></div>
+   <div id="br_list" style="max-height:260px;overflow:auto"></div></div>
   <div style="margin-top:8px"><label>Folder of the calculations (full path; made if it does not exist; an existing folder that holds files is not used)</label>
    <input id="s_folder" placeholder="__WORKDIR__/<name>" oninput="this.dataset.user=this.value?1:''"></div><div id="c_notes"></div></div>
 
@@ -2087,17 +2140,29 @@ async function saveSystem(next){$('y_err').textContent='';const j=await post('/a
 // ───── page 2
 async function projects(sel){const j=await api('/api/projects');$('plist').innerHTML='<option value="">— a new project —</option>'+
  j.projects.map(p=>`<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');$('plist').value=sel||P||'';}
+let BR={};
+async function browse(path){$('br_box').style.display='';const j=await api('/api/browse'+(path?'?path='+q(path):''));
+ if(!j.ok){$('br_msg').textContent=j.error;return;}BR=j;$('br_path').value=j.path;
+ $('br_msg').textContent='Projects are marked ▶: click one to open it; click a folder to look inside. You can also type a path.';
+ $('br_list').innerHTML=(j.project?'<div><a href="#" onclick="brPick(-1);return false"><b>▶ open this folder (a project)</b></a></div>':'')+
+  (j.dirs.map((d,i)=>`<div><a href="#" onclick="brPick(${i});return false">${d.project?'<b>▶ '+esc(d.name)+'</b> (project)':'📁 '+esc(d.name)}</a></div>`).join('')||'<span class="muted">no sub-folders</span>');}
+async function brPick(i){const d=i<0?{path:BR.path,project:true}:BR.dirs[i];if(!d.project){browse(d.path);return;}
+ $('br_box').style.display='none';await openProject(d.path);await projects(P);}
+function newFromThis(){const s=getSettings();const pos=$('s_poscar').value;P=null;PAR=null;LOCKS={};s.name='';
+ setSettings(s);$('s_snapshots').value=s.snapshots;$('s_snapshots').dataset.user=1;eqHint();$('s_poscar').value=pos;$('c_notes').innerHTML='<p class="note">A new project with the settings and POSCAR of the one that was open: give it a name (and a folder), change what you need, then Save.</p>';
+ showFiles();applyLocks();$('hdrproj').textContent='';$('s_name').disabled=false;$('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();
+ $('plist').value='';$('b_newfrom').style.display='none';inspect();}
 function pickProject(){const v=$('plist').value;if(v)openProject(v);else newProject();}
 function newProject(){P=null;PAR=null;INFO=null;LOCKS={};setSettings(SYS.defaults);$('s_poscar').value='';$('s_info').textContent='The structure is read as you paste it.';
  $('c_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;
- $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();}
+ $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();$('b_newfrom').style.display='none';}
 function folderUi(){if(P||$('s_folder').dataset.user)return;const n=$('s_name').value.trim().replace(/[^A-Za-z0-9_.-]+/g,'_').replace(/^[._]+|[._]+$/g,'');
  $('s_folder').value=n?WORKDIR+'/'+n:'';}
 async function openProject(path){const j=await api('/api/project?project='+q(path));if(!j.ok){$('c_err').textContent=j.error;return;}
  P=j.project;$('hdrproj').textContent='project: '+j.name;$('plist').value=P;INFO=j.info;LOCKS=j.locks;setSettings(j.settings);$('s_poscar').value=j.poscar;
  $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);fillDefaults();
  $('tc_text').value=j.tc?j.tc.text:'';$('tc_src').textContent=j.tc?j.tc.source:'';
- $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;applyLocks();eqHint();}
+ $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;$('b_newfrom').style.display='';applyLocks();eqHint();}
 function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
  if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
  radio('born',s.born);for(const k of ['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','extra'])$('s_'+k).value=s[k]||'';
@@ -2253,7 +2318,7 @@ async function cloneProj(){const j=await post('/api/clone',{project:P,name:$('k_
 document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();});
 
 (async()=>{const j=await api('/api/system');if(!j.ok){document.body.innerHTML='<p class="err" style="padding:20px">'+esc(j.error)+'</p>';return;}
- fillSystem(j);await projects();newProject();go(j.saved?'calc':'sys');})();
+ fillSystem(j);const pl=await api('/api/projects');await projects(pl.last);if(pl.last)await openProject(pl.last);else newProject();go(j.saved?'calc':'sys');})();
 </script></body></html>
 """
 
@@ -2261,22 +2326,40 @@ document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();}
 def main():
     global WORKDIR
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--workdir', default=os.getcwd(), help='folder of the projects (default: here)')
+    ap.add_argument('--workdir', default=None,
+                    help='folder of the projects (default: the one of the last start, else ~/calc); the same '
+                         'whatever folder the command is typed in')
     ap.add_argument('--port', type=int, default=5070)
     ap.add_argument('--host', default='127.0.0.1', help='127.0.0.1: this computer only (on a cluster use an ssh tunnel)')
     ap.add_argument('--no-browser', action='store_true', help='do not open the page in the browser')
     a = ap.parse_args()
-    WORKDIR = os.path.realpath(os.path.expanduser(a.workdir))
+    url = f'http://localhost:{a.port}'
+    remote = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY'))   # no browser here, use a tunnel
+    try:                                     # a GUI already running on that port: open its page, start no second one
+        import urllib.request
+        with urllib.request.urlopen(f'http://127.0.0.1:{a.port}/api/projects', timeout=2) as r:
+            running = json.load(r).get('ok')
+    except Exception:
+        running = False
+    if running:
+        print(f'aladyn-gui is already running at {url}' + ('' if a.no_browser or remote else ': opening it'))
+        if not (a.no_browser or remote):
+            import webbrowser
+            webbrowser.open(url)
+        return
+    r = load_registry()
+    WORKDIR = os.path.realpath(os.path.expanduser(a.workdir or r.get('workdir') or '~/calc'))
     if not os.path.isdir(WORKDIR):
         os.makedirs(WORKDIR)
         print(f'aladyn-gui: made the folder {WORKDIR} for the projects')
+    if r.get('workdir') != WORKDIR:
+        r['workdir'] = WORKDIR
+        save_registry(r)
     threading.Thread(target=watcher, daemon=True).start()
     import logging
     import flask.cli
     flask.cli.show_server_banner = lambda *x, **k: None             # Flask's "development server" banner
     logging.getLogger('werkzeug').setLevel(logging.ERROR)            # one line per page refresh otherwise
-    url = f'http://localhost:{a.port}'
-    remote = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY'))   # no browser here, use a tunnel
     print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; settings of this computer in {system_file()}')
     if a.no_browser or remote:
         print(f'Open {url} in your browser' + (' (through an ssh tunnel: ssh -L {0}:localhost:{0} ...)'.format(a.port)

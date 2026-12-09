@@ -134,18 +134,18 @@ Python package Flask. Set these up once as described in the FOCEX agent manual.
 \begin{doit}[: once, and after every git pull]
 cd ~/PROJECTS/Anharmonic-lattice-dynamics
 ./configure               # this computer's settings (--install the first time); checks Flask too
-make                         # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
+make                         # builds ALADYN and puts aladyngui (= aladyn-gui) in ~/ALADYN/bin
 pip install flask            # in the agent's Python environment, if it is not there
 \end{doit}
 
 \subsection*{On your computer}
 \begin{doit}
-source ~/myenv/bin/activate              # the agent's Python environment
-aladyn-gui --workdir ~/calc              # projects go in ~/calc (any folder; made if missing)
+aladyngui                                # from any folder
 \end{doit}
 The page \url{http://localhost:5070} opens in your browser (if not, open it yourself); the GUI keeps running in
-the terminal until Ctrl-C. Options: \cmd{--workdir DIR} (folder of the projects, made if missing; default the
-current one), \cmd{--port N} (default 5070), \cmd{--host} (default 127.0.0.1: only this computer can
+the terminal until Ctrl-C. Typed again while it runs, \cmd{aladyngui} only opens the page. The project opened
+last is opened again. Options: \cmd{--workdir DIR} (folder of the projects, made if missing; default the one of
+the last start, else \cmd{\textasciitilde/calc}), \cmd{--port N} (default 5070), \cmd{--host} (default 127.0.0.1: only this computer can
 connect), \cmd{--no-browser}.
 
 \subsection*{On a cluster}
@@ -153,7 +153,7 @@ Start it on the login node and reach it from your computer through an ssh tunnel
 submitted from the page, and nothing has to be copied back and forth.
 \begin{doit}
 ssh -L 5070:localhost:5070 you@cluster       # on your computer; keep this open
-cd /scratch/$USER && aladyn-gui              # on the cluster
+aladyngui --workdir /scratch/$USER          # on the cluster
 \end{doit}
 Open \url{http://localhost:5070} on your computer.
 
@@ -205,8 +205,11 @@ Submit & automatically when \cmd{sbatch} is found, or always make bundles \\
 % ============================================================
 \section{Page 2: Calculation}\label{sec:calc}
 % ============================================================
-At the top, a project list: \emph{new project}, or any agent project of the working folder --- also one made
-by hand or by GUI 0.1; its settings are read from its instruction file. Below it, five sections, each with
+At the top, a project list: \emph{new project}, the agent projects of the working folder and every project
+opened or made elsewhere --- also one made by hand or by GUI 0.1; its settings are read from its instruction
+file. \btn{Open a folder\dots} browses the folders of this computer (projects marked $\triangleright$, or type a
+path) and opens a project anywhere. \btn{New project with these settings} starts a new project from the open
+one: every setting and the POSCAR are kept; give a name (and folder) and change what differs. Below it, five sections, each with
 defaults that work for a first calculation.
 
 \paragraph{Project.} A name, and the folder of the calculations: a full path, by default the working folder
