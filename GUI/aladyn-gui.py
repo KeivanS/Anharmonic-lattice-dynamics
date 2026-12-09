@@ -1,41 +1,52 @@
 #!/usr/bin/env python3
 """aladyn-gui -- browser interface for the ALADYN suite: from a POSCAR to force constants (FOCEX), phonons
-and the thermal conductivity (THERMACOND). 2026-11-07.
+and the thermal conductivity (THERMACOND). Version 0.2, 2026-12-08.
 
     aladyn-gui [--workdir DIR] [--port 5070] [--host 127.0.0.1]
     then open http://localhost:5070  (on a cluster: ssh -L 5070:localhost:5070 user@cluster, same URL)
 
-A project is a focex-agent project folder (FOCEX/AGENT/focex-agent.py; manual FOCEX/AGENT/
-focexagent_manual.pdf): the GUI writes its instruction file, runs its tasks one by one, and stops before
-FOCEX and THERMACOND so that the input files can be reviewed. Each DFT stage (relaxation, SCF + DFPT,
-supercells) and THERMACOND can run
-  * here       -- on this computer (the agent starts VASP / THERMACOND),
-  * as a bundle -- a .tar.gz with job scripts for a SLURM cluster (unpack, ./submit_all.sh,
-                  ./pack_results.sh, import the results here), or
-  * submitted  -- with sbatch from here, when the GUI itself runs on the cluster.
-The bundles are made by FOCEX/AGENT/bundle.py. The SC-SNAPS displacement histograms come from
-SC_SNAPS/sc-snaps-gui.py.
+Three pages:
+  1 System       where the calculations run: this workstation, or a SLURM cluster; VASP, the POTCAR library,
+                 the ALADYN programs, the cluster account. Saved once per computer (~/.aladyn/gui-system.json,
+                 or ALADYN_GUI_SYSTEM).
+  2 Calculation  the POSCAR; VASP settings (functional, k-mesh, INCAR tags of each step, Born charges); FOCEX or
+                 FOCEX + THERMACOND; supercell, snapshots and the five FOCEX input files; THERMACOND options.
+  3 Progress     every step as it runs, the log, the results, the input files as FOCEX reads them.
+
+"Start" runs all steps without stopping. On a workstation the agent runs VASP, FOCEX and THERMACOND here. On a
+SLURM cluster each DFT stage and THERMACOND are jobs: submitted with sbatch when the GUI runs on the cluster (it
+then checks squeue and goes on when they are gone), else packed as a bundle (.tar.gz) to run there and import back.
+structure.params takes the relaxed cell and dielectric.params the DFPT result when they exist.
+
+A project is a focex-agent project folder (FOCEX/AGENT/focex-agent.py; manual FOCEX/AGENT/focexagent_manual.pdf):
+the GUI writes its instruction file and runs its tasks one by one (focex-agent.py run --only TASK). Bundles and
+cluster jobs: FOCEX/AGENT/bundle.py. Snapshot histograms: SC_SNAPS/sc-snaps-gui.py.
 """
 import argparse
 import datetime
+import getpass
 import glob
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
+import numpy as np
 from flask import Flask, Response, jsonify, request, send_file
 
 sys.dont_write_bytecode = True
 GUI_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(GUI_DIR)
 AGENT_PY = os.path.join(REPO, 'FOCEX', 'AGENT', 'focex-agent.py')
-VERSION = '0.1'
+VERSION = '0.2'
 
 
 def _load(path, name):
@@ -57,23 +68,243 @@ app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 ** 3
 WORKDIR = os.getcwd()
 INSTR = fa.INSTR
 TASKS = fa.TASKS
-CHECKPOINTS = ('focex', 'thermacond')     # the GUI stops before these until the user starts them
 PARAMS = ('structure_params', 'latdyn_params', 'kpbs_params', 'dielectric_params', 'default_params')
-JOBS = {}                                 # project path -> job dict
+JOBS = {}                                 # project path -> job dict (the thread running its tasks)
 LOCK = threading.Lock()
+MAX_SUBMIT = 3                            # submissions of one stage before the GUI stops and asks
+WATCH_SECONDS = 30                        # squeue check of submitted jobs
+FUNCTIONALS = ('R2SCAN', 'PBEsol', 'PBE', 'LDA', 'HSE06')
 
-STEPS = [  # (title, tasks, what it is)
-    ('Project', [], 'POSCAR, settings, instruction file'),
-    ('Relaxation', ['relax', 'poscar0'], 'VASP relaxation of the primitive cell; POSCAR0 = the cell of every later step'),
-    ('SCF and DFPT', ['scf', 'dfpt'], 'band gap; Born charges and epsilon_inf for an insulator'),
-    ('Snapshots', ['snaps', 'supercells'], 'SC-SNAPS supercell snapshots and one VASP folder per snapshot'),
-    ('Supercell DFT', ['vasp_snaps', 'collect'], 'the supercell VASP runs; FORCEDISP1 and POSCAR1'),
-    ('FOCEX', ['focex', 'plots'], 'force constants, phonons, Gruneisen, elastic constants; plots'),
-    ('THERMACOND', ['thermacond'], 'linewidths and lattice thermal conductivity'),
+TASK_INFO = [  # (task, title, what it does)
+    ('relax', 'Relaxation', 'VASP relaxation of the primitive cell'),
+    ('poscar0', 'Relaxed cell', 'POSCAR0 = the relaxed cell in the FOCEX frame; the cell of every later step'),
+    ('scf', 'SCF', 'VASP on POSCAR0: band gap'),
+    ('dfpt', 'DFPT', 'Born charges and epsilon_inf (insulators)'),
+    ('snaps', 'Snapshots', 'SC-SNAPS: supercell and thermal displacements'),
+    ('supercells', 'Supercell folders', 'one VASP folder per snapshot'),
+    ('vasp_snaps', 'Supercell VASP runs', 'forces on every snapshot (the expensive step)'),
+    ('collect', 'Forces collected', 'FORCEDISP1, POSCAR1, stress of the reference'),
+    ('focex', 'FOCEX', 'force constants, phonons, Gruneisen, elastic constants'),
+    ('plots', 'Plots', 'band structure, DOS, thermodynamics (PDF)'),
+    ('thermacond', 'THERMACOND', 'phonon linewidths and lattice thermal conductivity'),
 ]
 
+# settings fields -> the first task that uses them; a field is locked once that task is done (or under way)
+FIELD_STAGE = {'poscar': 'relax', 'relaxed': 'relax', 'functional': 'relax', 'accuracy': 'relax', 'kmesh': 'relax',
+               'incar_all': 'relax', 'incar_relax': 'relax', 'incar_scf': 'scf', 'born': 'dfpt', 'incar_dfpt': 'dfpt',
+               'supercell': 'snaps', 'snapshots': 'snaps', 'disp_mode': 'snaps', 'disp_target': 'snaps',
+               'temperature': 'snaps', 'incar_snaps': 'supercells', 'kpoints_snaps': 'supercells'}
+DFT_FIELDS = ('poscar', 'functional', 'accuracy', 'kmesh', 'kmesh_auto', 'incar_all', 'incar_relax')   # used at setup (init)
+KMESH_MARK = '# k-mesh: '                 # comment before a KMESH the GUI chose: '# k-mesh: coarse, made commensurate ...'
+KP_AUTO = 'aladyn-gui:'                   # first line of a KPOINTS_SNAPS block the GUI wrote (not the user's)
+INCAR_BLOCKS = {'incar_all': 'INCAR', 'incar_relax': 'INCAR_RELAX', 'incar_scf': 'INCAR_SCF',
+                'incar_dfpt': 'INCAR_DFPT', 'incar_snaps': 'INCAR_SNAPS', 'kpoints_snaps': 'KPOINTS_SNAPS'}
+KNOWN_KEYS = ('PROJECT', 'MODE', 'PROJECT_DIR', 'FUNCTIONAL', 'ACCURACY', 'DFPT', 'MPI', 'RANKS', 'RANGE', 'FC2RANGE',
+              'SUPERCELL', 'SNAPSHOTS', 'TEMPERATURE', 'DISP_TARGET', 'THERMACOND_JOB', 'THERMACOND_MESH',
+              'THERMACOND_T', 'THERMACOND_SOLVER', 'VASP_RUN', 'THERMACOND_RUN', 'KMESH', 'KMESH_DENSITY',
+              'RELAX_KMESH_DENSITY', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X')
+RELAX_INPUTS = {'INCAR', 'KPOINTS', 'POSCAR', 'POTCAR', 'run.sh', 'job.sh', 'copy_from_scf.sh', 'set_efield.py',
+                'extract_born.py', 'gap_check.py'}
 
-# ── instruction file ───────────────────────────────────────────────────────────
+
+# ── page 1: the system (one file per computer) ────────────────────────────────
+def system_file():
+    return os.path.expanduser(os.environ.get('ALADYN_GUI_SYSTEM', '~/.aladyn/gui-system.json'))
+
+
+def site_env():
+    """KEY=value lines of VASP-Flow's site.env (VASP_STD, VASP_POTCAR_DIR, MPI_LAUNCH, ...); {} without it."""
+    f = os.path.join(os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow')), 'site.env')
+    out = {}
+    if os.path.isfile(f):
+        for line in open(f, errors='replace'):
+            m = re.match(r'\s*([A-Z_0-9]+)\s*=\s*(.*?)\s*$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip('"\'')
+    return out
+
+
+def default_ranks():
+    """MPI ranks on this computer: the cores less about 20 % (as FOCEX's own thread count)."""
+    n = os.cpu_count() or 2
+    return max(1, n - max(1, n // 5))
+
+
+def system_defaults():
+    se = site_env()
+    env = lambda k, d='': os.environ.get(k) or se.get(k) or d
+    first = lambda *p: fa.first_file(*p)
+    h = dict(bd.HPC_DEFAULTS)
+    h.update(bd.profile_hpc())
+    return {
+        'mode': 'slurm' if shutil.which('sbatch') else 'workstation',
+        'potcar_dir': env('VASP_POTCAR_DIR'),
+        'vasp_exec': env('VASP_STD') or shutil.which('vasp_std') or 'vasp_std',
+        'vasp_version': '',                     # '' = read from the VASP binary
+        'mpi_launch': env('MPI_LAUNCH', 'mpirun -np'),
+        'ranks': default_ranks(),
+        'focex_x': fa.newest_focex(),
+        'sc_snaps_x': first('~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'),
+        'read_outcar_x': '~/ALADYN/bin/read_outcar.x',
+        'tcond_x': fa.newest_tcond(),
+        'submit': 'auto',                       # auto: sbatch here when it exists, else bundles; bundle: always
+        'slurm': h,
+    }
+
+
+def load_system():
+    s = system_defaults()
+    f = system_file()
+    if os.path.isfile(f):
+        saved = json.load(open(f))
+        h = dict(s['slurm'])
+        h.update(saved.pop('slurm', {}) or {})
+        s.update(saved)
+        s['slurm'] = h
+    return s
+
+
+def save_system(s):
+    os.makedirs(os.path.dirname(system_file()), exist_ok=True)
+    with open(system_file(), 'w') as fh:
+        json.dump(s, fh, indent=1)
+
+
+def clean_system(d):
+    """The system settings sent by the page, checked; raises ValueError."""
+    s = load_system()
+    for k in ('potcar_dir', 'vasp_exec', 'vasp_version', 'mpi_launch', 'focex_x', 'sc_snaps_x', 'read_outcar_x',
+              'tcond_x', 'submit', 'mode'):
+        if k in d:
+            s[k] = str(d[k]).strip()
+    if s['mode'] not in ('workstation', 'slurm'):
+        raise ValueError('mode must be workstation or slurm')
+    if s['submit'] not in ('auto', 'bundle'):
+        s['submit'] = 'auto'
+    if s['vasp_version'] not in ('', '5', '6'):
+        raise ValueError('VASP version: 5, 6 or empty (read from the binary)')
+    try:
+        s['ranks'] = int(d.get('ranks', s['ranks']))
+        assert s['ranks'] >= 1
+    except (ValueError, AssertionError):
+        raise ValueError('MPI ranks: a whole number >= 1')
+    h = dict(s['slurm'])
+    for k in bd.HPC_DEFAULTS:
+        if k in (d.get('slurm') or {}):
+            h[k] = str(d['slurm'][k]).strip()
+    for k in ('nodes', 'ntasks_per_node'):
+        try:
+            h[k] = int(h[k])
+            assert h[k] >= 1
+        except (ValueError, AssertionError):
+            raise ValueError(f'{k.replace("_", " ")}: a whole number >= 1')
+    s['slurm'] = h
+    return s
+
+
+def vasp_version_of(exe):
+    """'5.4.4', '6.4.2', ... from the VASP binary (its build line 'vasp.X.Y.Z... (build'), or ''."""
+    p = shutil.which(os.path.expanduser(exe or '')) or os.path.expanduser(exe or '')
+    if not p or not os.path.isfile(p):
+        return ''
+    try:
+        with open(os.path.realpath(p), 'rb') as fh:
+            data = fh.read()
+    except OSError:
+        return ''
+    m = re.search(rb'vasp\.(\d+\.\d+\.\d+)\S* \(build', data)
+    return m.group(1).decode() if m else ''
+
+
+def vasp_major(s):
+    """The VASP major version: given on the System page, else read from the workstation's binary; '' unknown."""
+    if s.get('vasp_version'):
+        return s['vasp_version']
+    if s['mode'] == 'workstation':
+        v = vasp_version_of(s['vasp_exec'])
+        return v.split('.')[0] if v else ''
+    return ''
+
+
+def run_mode(s):
+    """here (workstation), submit (sbatch where the GUI runs) or bundle."""
+    if s['mode'] == 'workstation':
+        return 'here'
+    return 'submit' if s.get('submit', 'auto') == 'auto' and shutil.which('sbatch') else 'bundle'
+
+
+def check_system(s):
+    """[{name, ok (True/False/None = not checkable here), detail}] for the System page."""
+    out = []
+    add = lambda name, ok, detail: out.append({'name': name, 'ok': ok, 'detail': detail})
+    exists = lambda p: bool(p) and os.path.isfile(os.path.expanduser(p))
+    mode = run_mode(s)
+    if s['mode'] == 'workstation':
+        exe = shutil.which(os.path.expanduser(s['vasp_exec'])) or os.path.expanduser(s['vasp_exec'])
+        add('VASP', os.path.isfile(exe) and os.access(exe, os.X_OK), exe)
+        v = vasp_version_of(s['vasp_exec'])
+        major = vasp_major(s)
+        detail = (f'{v} (read from the binary)' if v else f"VASP {s['vasp_version']} (given here)" if s['vasp_version']
+                  else 'not found in the binary: choose 5 or 6')
+        if major == '5':
+            detail += ' -- r2SCAN needs VASP 6 (or 5.4.4 with the r2SCAN patch): the default functional is PBEsol'
+        add('VASP version', bool(major), detail)
+        launcher = (s['mpi_launch'].split() or [''])[0]
+        add('MPI launcher', s['ranks'] == 1 or bool(shutil.which(launcher)),
+            f"{s['mpi_launch']} {s['ranks']} vasp_std" if s['ranks'] > 1 else 'one rank: no launcher')
+        add('THERMACOND', exists(s['tcond_x']), os.path.expanduser(s['tcond_x']))
+    else:
+        h = s['slurm']
+        add('Jobs', True, 'submitted with sbatch from here; the GUI continues when they are gone' if mode == 'submit'
+            else 'no sbatch here: each stage becomes a bundle (.tar.gz) to run on the cluster and import back'
+            if shutil.which('sbatch') is None else 'bundles (chosen on this page)')
+        add('Account', bool(h.get('account')), h.get('account') or 'empty: most clusters need one (#SBATCH --account)')
+        add('VASP version', bool(s['vasp_version']), f"VASP {s['vasp_version']} on the cluster" if s['vasp_version']
+            else 'choose 5 or 6 (r2SCAN needs VASP 6)')
+        add('THERMACOND (here)', exists(s['tcond_x']), os.path.expanduser(s['tcond_x']) +
+            ' -- the agent checks it before it writes the THERMACOND job; the job runs ' + str(h['tcond_exec']))
+    add('POTCAR library', bool(s['potcar_dir']) and os.path.isdir(os.path.expanduser(s['potcar_dir'])),
+        os.path.expanduser(s['potcar_dir']) or 'not set (VASP_POTCAR_DIR): the POTCAR is built from it here')
+    for k, name in (('focex_x', 'FOCEX'), ('sc_snaps_x', 'SC-SNAPS'), ('read_outcar_x', 'read_outcar')):
+        add(name, exists(s[k]), os.path.expanduser(s[k]))
+    add('gnuplot (plots)', fa.gnuplot_pdf() is not None, 'found' if fa.gnuplot_pdf() else
+        'no gnuplot with pdfcairo: the plot scripts are written, PDFs made elsewhere')
+    return out
+
+
+def agent_env(s=None):
+    """Environment of every agent run: VASP command, MPI, POTCAR library and VASP version of the System page."""
+    s = s or load_system()
+    e = dict(os.environ)
+    e.setdefault('OPENBLAS_NUM_THREADS', '1')
+    if s['mode'] == 'workstation':
+        e['VASP_STD'] = os.path.expanduser(s['vasp_exec'])
+        e['MPI_LAUNCH'] = s['mpi_launch']
+        e['MPI_NP'] = str(s['ranks'])
+    else:
+        e.setdefault('FOCEX_NUM_THREADS', '4')        # FOCEX runs where the GUI runs (a login node)
+    if s.get('potcar_dir'):
+        e['VASP_POTCAR_DIR'] = os.path.expanduser(s['potcar_dir'])
+    v = vasp_major(s)
+    if v:
+        e['VASP_VERSION'] = v
+    return e
+
+
+def current_run_keys(proj, s):
+    """The run keys of the project's instruction file (as its last run set them), else those of the System page."""
+    rest = fa.split_blocks(read_instr(proj))[1]
+    return {k: fa.keyword(rest, k) or v for k, v in run_keys(s).items()}
+
+
+def run_keys(s):
+    """VASP_RUN, THERMACOND_RUN and MPI of the instruction file for the run mode of the System page."""
+    if run_mode(s) == 'here':
+        return {'VASP_RUN': 'here', 'THERMACOND_RUN': 'here', 'MPI': s['ranks']}
+    return {'VASP_RUN': 'external', 'THERMACOND_RUN': 'external', 'MPI': bd.ranks(s['slurm'])}
+
+
+# ── instruction file ──────────────────────────────────────────────────────────
 def instr_path(proj):
     return os.path.join(proj, INSTR)
 
@@ -98,10 +329,6 @@ def set_keyword(text, key, value):
     return text.rstrip('\n') + '\n' + line + '\n'
 
 
-def get_keyword(text, key, default=''):
-    return fa.keyword(fa.split_blocks(text)[1], key, default)
-
-
 def set_block(text, name, body):
     """Block NAME ... NAME_END (replaced, appended, or removed with body None)."""
     rx = re.compile(r'^[ \t]*' + name + r'[ \t]*:?[ \t]*\n.*?^[ \t]*(?:' + name + r'_END|END_' + name + r')[ \t]*\n?',
@@ -114,6 +341,213 @@ def set_block(text, name, body):
 
 def get_blocks(proj):
     return fa.split_blocks(read_instr(proj))[0]
+
+
+def settings_defaults(s=None):
+    s = s or load_system()
+    return {'name': '', 'relaxed': False, 'functional': 'PBEsol' if vasp_major(s) == '5' else 'R2SCAN',
+            'accuracy': 'Accurate', 'kmesh': 'coarse', 'kmesh_auto': '', 'born': 'auto',
+            'incar_all': '', 'incar_relax': '', 'incar_scf': '', 'incar_dfpt': '', 'incar_snaps': '', 'kpoints_snaps': '',
+            'job': 'focex_tc', 'supercell': 'SMALL', 'snapshots': 50, 'disp_mode': 'target', 'disp_target': 0.02,
+            'temperature': 300, 'ranks': '1 1 1 0 0 0 0 0', 'range': '6 2 1 0 0 0 0', 'fc2range': 0,
+            'tc_job': 3, 'tc_mesh': '', 'tc_T': '', 'tc_solver': '', 'extra': ''}
+
+
+def settings_from_instr(text, done=None):
+    """The page-2 settings of an instruction file (any project, also one not made by this GUI)."""
+    blocks, rest = fa.split_blocks(text)
+    kw = lambda k, d=None: fa.keyword(rest, k, d)
+    s = settings_defaults()
+    s['name'] = kw('Project', '')
+    s['functional'] = kw('FUNCTIONAL', 'R2SCAN')
+    s['accuracy'] = (kw('ACCURACY') or 'Accurate').capitalize()
+    s['kmesh'] = ' '.join((kw('KMESH') or '').replace('x', ' ').split()) or kw('KMESH_DENSITY') or 'coarse'
+    m = re.search(KMESH_MARK + r'(coarse|fine)\b', rest)
+    if m and kw('KMESH'):                         # a density mesh the GUI made commensurate with the supercell
+        s['kmesh'], s['kmesh_auto'] = m.group(1), ' '.join(kw('KMESH').split())
+    dfpt = (kw('DFPT') or 'auto').lower()
+    s['born'] = dfpt if dfpt in ('auto', 'on') else ('typed' if 'dielectric_params' in blocks else 'none')
+    for k, b in INCAR_BLOCKS.items():
+        s[k] = blocks.get(b.lower(), '').strip()
+    if s['kpoints_snaps'].startswith(KP_AUTO):    # the GUI's own (supercell_kpoints), made again when needed
+        s['kpoints_snaps'] = ''
+    sc = kw('SUPERCELL', 'SMALL')
+    s['supercell'] = sc.upper() if sc.upper() in ('SMALL', 'LARGE') else ' '.join(sc.split())
+    s['snapshots'] = int(kw('SNAPSHOTS', 50))
+    s['disp_mode'] = 'temperature' if kw('TEMPERATURE') else 'target'
+    s['temperature'] = float(kw('TEMPERATURE', 300))
+    s['disp_target'] = float(kw('DISP_TARGET', 0.02))
+    s['ranks'] = kw('RANKS', '1 1 1 0 0 0 0 0')
+    s['range'] = kw('RANGE', '6 2 1 0 0 0 0')
+    s['fc2range'] = int(kw('FC2RANGE', 0))
+    job = kw('THERMACOND_JOB')
+    tcp = blocks.get('thermacond_params', '').splitlines()
+    if job is None and len(tcp) > 7 and tcp[7].split():
+        job = tcp[7].split()[0]
+    job = int(job or 0)
+    s['job'] = 'focex_tc' if job else 'focex'
+    s['tc_job'] = job or 3
+    s['tc_mesh'] = kw('THERMACOND_MESH', '')
+    s['tc_T'] = kw('THERMACOND_T', '')
+    s['tc_solver'] = kw('THERMACOND_SOLVER', '')
+    s['relaxed'] = 'relaxed POSCAR given' in str((done or {}).get('relax', ''))
+    extra = []
+    for line in rest.splitlines():
+        t = line.strip()
+        if not t or t.startswith('#'):
+            continue
+        key = re.split(r'[:=]', t, 1)[0].strip().upper()
+        if key not in KNOWN_KEYS:
+            extra.append(line)
+    s['extra'] = '\n'.join(extra)
+    return s
+
+
+def clean_settings(d):
+    """The page-2 settings, checked and normalized; raises ValueError. Returns (settings, notes)."""
+    s = settings_defaults()
+    s.update({k: v for k, v in d.items() if k in s})
+    notes = []
+    ints = lambda v, n, what: _ints(v, n, what)
+    s['name'] = str(s['name']).strip()
+    s['relaxed'] = bool(s['relaxed'])
+    if s['functional'] not in FUNCTIONALS:
+        raise ValueError(f'functional: one of {", ".join(FUNCTIONALS)}')
+    if s['accuracy'] not in ('Accurate', 'Normal'):
+        raise ValueError('accuracy: Accurate or Normal')
+    km = str(s['kmesh']).strip()
+    if km.lower() in ('coarse', 'fine'):
+        s['kmesh'] = km.lower()
+    else:
+        s['kmesh'] = ' '.join(map(str, ints(km.replace('x', ' '), 3, 'k-mesh (n1 n2 n3)')))
+    if s['born'] not in ('auto', 'on', 'typed', 'none'):
+        raise ValueError('Born charges: auto, on, typed or none')
+    for k in INCAR_BLOCKS:
+        s[k] = str(s[k] or '').strip()
+        for line in s[k].splitlines():
+            if k != 'kpoints_snaps' and line.strip() and not line.strip().startswith(('#', '!')) and '=' not in line:
+                raise ValueError(f'INCAR tags ({k[6:] or "all steps"}): "{line.strip()}" is not TAG = value')
+    if s['job'] not in ('focex', 'focex_tc'):
+        raise ValueError('what to compute: focex or focex_tc')
+    sc = str(s['supercell']).strip()
+    if sc.upper() in ('SMALL', 'LARGE'):
+        s['supercell'] = sc.upper()
+    else:
+        s['supercell'] = ' '.join(map(str, ints(sc, 9, 'supercell (9 integers, rows in primitive units)')))
+    s['snapshots'] = ints(s['snapshots'], 1, 'snapshots')[0]
+    if not 1 <= s['snapshots'] <= 5000:
+        raise ValueError('snapshots: 1 to 5000')
+    if s['disp_mode'] not in ('target', 'temperature'):
+        raise ValueError('displacements: target or temperature')
+    s['disp_target'] = _pos(s['disp_target'], 'rms displacement (A)')
+    s['temperature'] = _pos(s['temperature'], 'temperature (K)')
+    r = ints(s['ranks'], 8, 'force-constant ranks (8 numbers 0 or 1)')
+    if r[0] != 1 or r[1] != 1 or any(x not in (0, 1) for x in r):
+        raise ValueError('force-constant ranks: 8 numbers 0 or 1, ranks 1 and 2 always 1')
+    if s['job'] == 'focex_tc' and r[2] != 1:
+        r[2] = 1
+        notes.append('THERMACOND needs the cubic force constants: rank 3 switched on')
+    s['ranks'] = ' '.join(map(str, r))
+    s['range'] = ' '.join(map(str, ints(s['range'], 7, 'shells for ranks 2..8 (7 integers)')))
+    s['fc2range'] = ints(s['fc2range'], 1, 'FC2 range')[0]
+    s['tc_job'] = ints(s['tc_job'], 1, 'THERMACOND job')[0]
+    if s['tc_job'] not in (1, 2, 3):
+        raise ValueError('THERMACOND job: 1, 2 or 3')
+    s['tc_mesh'] = ' '.join(map(str, ints(s['tc_mesh'], 3, 'THERMACOND q mesh (3 integers)'))) if str(s['tc_mesh']).strip() else ''
+    if str(s['tc_T']).strip():
+        try:
+            t = [float(x) for x in str(s['tc_T']).split()]
+            assert len(t) == 3 and t[1] >= t[0] >= 0 and t[2] >= 1 and t[2] == int(t[2])
+        except (ValueError, AssertionError):
+            raise ValueError('THERMACOND temperatures: Tmin Tmax number (e.g. 100 900 9)')
+        s['tc_T'] = f'{t[0]:g} {t[1]:g} {int(t[2])}'
+    else:
+        s['tc_T'] = ''
+    s['tc_solver'] = str(ints(s['tc_solver'], 1, 'THERMACOND solver')[0]) if str(s['tc_solver']).strip() else ''
+    s['extra'] = str(s['extra'] or '').strip()
+    return s, notes
+
+
+def _ints(v, n, what):
+    try:
+        x = [int(t) for t in str(v).split()]
+        assert len(x) == n
+        return x
+    except (ValueError, AssertionError):
+        raise ValueError(f'{what}: {n} integer{"s" if n > 1 else ""}, not {str(v)!r}')
+
+
+def _pos(v, what):
+    try:
+        x = float(v)
+        assert x > 0
+        return x
+    except (ValueError, AssertionError, TypeError):
+        raise ValueError(f'{what}: a positive number, not {v!r}')
+
+
+def instruction_text(s, keys, pdir, sysd):
+    """The instruction file from the settings s and the run keys. Each comment is on its own line above its
+    keyword: VASP-Flow reads a keyword's whole line, so a comment after FUNCTIONAL: R2SCAN naming other
+    functionals chose one of those (seen 2026-11-07: PBEsol)."""
+    L = [f"Project: {s['name'] or os.path.basename(pdir)}", 'MODE: from_scratch', f'PROJECT_DIR: {pdir}',
+         '# written by aladyn-gui; every keyword is explained in FOCEX/AGENT/focexagent_manual.pdf']
+
+    def kv(comment, key, value):
+        L.extend([f'# {comment}', f'{key}: {value}'])
+    kv('exchange-correlation functional', 'FUNCTIONAL', s['functional'])
+    kv('Accurate (ENCUT 600 eV, EDIFF 1E-7) or Normal', 'ACCURACY', s['accuracy'])
+    if s['kmesh'] in ('coarse', 'fine') and s.get('kmesh_auto'):
+        L.append(f"{KMESH_MARK}{s['kmesh']}, made commensurate with the supercell (aladyn-gui)")
+        L.append(f"KMESH: {s['kmesh_auto']}")
+    elif s['kmesh'] in ('coarse', 'fine'):
+        kv('k-mesh of the relaxation and the SCF: coarse (1000 k-points per atom) or fine (6000)',
+           'RELAX_KMESH_DENSITY', s['kmesh'])
+        L.append(f"KMESH_DENSITY: {s['kmesh']}")
+    else:
+        kv('k-mesh of the relaxation and the SCF (n1 n2 n3, Gamma-centred)', 'KMESH', s['kmesh'])
+    kv('Born charges and epsilon_inf from DFPT: auto (when the SCF shows a band gap), on, off',
+       'DFPT', {'auto': 'auto', 'on': 'on'}.get(s['born'], 'off'))
+    kv('MPI ranks of the VASP runs (from the System page)', 'MPI', keys['MPI'])
+    kv('force-constant ranks 1..8 fitted', 'RANKS', s['ranks'])
+    kv('neighbour shells for ranks 2..8', 'RANGE', s['range'])
+    kv('0: FC2 range from the supercell', 'FC2RANGE', s['fc2range'])
+    kv('SMALL, LARGE or 9 integers (supercell vectors as rows, primitive units)', 'SUPERCELL', s['supercell'])
+    kv('number of supercell snapshots', 'SNAPSHOTS', s['snapshots'])
+    if s['disp_mode'] == 'temperature':
+        kv('temperature of the snapshots (K), used as given', 'TEMPERATURE', f"{s['temperature']:g}")
+    kv('rms displacement (A) aimed at when TEMPERATURE is not given', 'DISP_TARGET', f"{s['disp_target']:g}")
+    kv('THERMACOND: 0 none, 1 linewidths, 2 kappa direct, 3 kappa iterative', 'THERMACOND_JOB',
+       s['tc_job'] if s['job'] == 'focex_tc' else 0)
+    if s['tc_mesh']:
+        kv('q mesh of THERMACOND', 'THERMACOND_MESH', s['tc_mesh'])
+    if s['tc_T']:
+        kv('THERMACOND temperatures: Tmin Tmax number', 'THERMACOND_T', s['tc_T'])
+    if s['tc_solver']:
+        kv('THERMACOND solver (latdyn.params line 9)', 'THERMACOND_SOLVER', s['tc_solver'])
+    kv('where VASP / THERMACOND run: here, or external (cluster jobs or bundles); set from the System page',
+       'VASP_RUN', keys['VASP_RUN'])
+    L.append(f"THERMACOND_RUN: {keys['THERMACOND_RUN']}")
+    kv('programs (System page)', 'FOCEX_X', sysd['focex_x'])
+    L += [f"SC_SNAPS_X: {sysd['sc_snaps_x']}", f"READ_OUTCAR_X: {sysd['read_outcar_x']}",
+          f"THERMACOND_X: {sysd['tcond_x']}"]
+    if s['extra']:
+        L += ['# your own lines (VASP-Flow keywords such as MAGMOM, GGA_U, ...)', s['extra']]
+    text = '\n'.join(L) + '\n'
+    for k, b in INCAR_BLOCKS.items():
+        if s[k]:
+            text = set_block(text, b, s[k])
+    return text
+
+
+def full_instruction(s, keys, pdir, sysd, keep_blocks):
+    """instruction_text plus the blocks the settings do not cover (the FOCEX files saved on the page, ...)."""
+    text = instruction_text(s, keys, pdir, sysd)
+    managed = {b.lower() for b in INCAR_BLOCKS.values()}
+    for name, body in keep_blocks.items():
+        if name not in managed:
+            text = set_block(text, name.upper(), body)
+    return text
 
 
 # ── projects ──────────────────────────────────────────────────────────────────
@@ -137,7 +571,7 @@ def save_state(proj, st):
 
 def gui_cfg(proj):
     f = os.path.join(proj, 'gui.json')
-    c = {'local_mpi': max(1, (os.cpu_count() or 2) - 2), 'dft_code': 'vasp'}
+    c = {}
     if os.path.isfile(f):
         c.update(json.load(open(f)))
     return c
@@ -148,58 +582,227 @@ def save_gui_cfg(proj, c):
         json.dump(c, fh, indent=1)
 
 
+def update_cfg(proj, **kw):
+    with LOCK:
+        c = gui_cfg(proj)
+        c.update(kw)
+        save_gui_cfg(proj, c)
+        return c
+
+
 def list_projects():
     out = []
     for f in sorted(glob.glob(os.path.join(WORKDIR, '*', 'state.json')) + glob.glob(os.path.join(WORKDIR, '*', '*', 'state.json'))):
         d = os.path.dirname(f)
+        if os.path.basename(d).startswith('.'):
+            continue
         out.append({'path': d, 'name': os.path.relpath(d, WORKDIR), 'mtime': os.path.getmtime(f)})
     return sorted(out, key=lambda x: -x['mtime'])
-
-
-def instruction_text(s):
-    """The instruction file from the setup form (dict s). Each comment is on its own line above its keyword:
-    VASP-Flow reads a keyword's whole line, so a comment after FUNCTIONAL: R2SCAN naming other functionals
-    chose one of those (seen 2026-11-07: PBEsol)."""
-    def kv(comment, key, value):
-        return [f'# {comment}', f'{key}: {value}']
-    L = [f"Project: {s['name']}", 'MODE: from_scratch', f"PROJECT_DIR: {s['slug']}",
-         '# written by aladyn-gui; every keyword is explained in FOCEX/AGENT/focexagent_manual.pdf']
-    L += kv('exchange-correlation functional: PBE, PBEsol, LDA, R2SCAN or HSE06', 'FUNCTIONAL', s.get('functional', 'R2SCAN'))
-    L += kv('Accurate (ENCUT 600 eV, EDIFF 1E-7) or Normal', 'ACCURACY', s.get('accuracy', 'Accurate'))
-    L += kv('Born charges: auto = when the SCF shows a band gap; on; off', 'DFPT', s.get('dfpt', 'auto'))
-    L += kv('MPI ranks of the VASP runs (the GUI sets it for each stage: here or on the cluster)', 'MPI', s.get('mpi', 1))
-    L += kv('force-constant ranks 1..8 fitted', 'RANKS', s.get('ranks', '1 1 1 0 0 0 0 0'))
-    L += kv('neighbour shells for ranks 2..8', 'RANGE', s.get('range', '6 2 1 0 0 0 0'))
-    L += kv('0: FC2 range from the supercell', 'FC2RANGE', s.get('fc2range', 0))
-    L += kv('SMALL, LARGE or 9 integers (supercell vectors as rows, primitive units)', 'SUPERCELL', s.get('supercell', 'SMALL'))
-    L += kv('number of supercell snapshots', 'SNAPSHOTS', s.get('snapshots', 50))
-    if str(s.get('temperature', '')).strip():
-        L += kv('temperature of the snapshots (K); without it 30 K tuned to DISP_TARGET', 'TEMPERATURE', s['temperature'])
-    L += kv('rms displacement (A) aimed at when TEMPERATURE is not given', 'DISP_TARGET', s.get('disp_target', 0.02))
-    L += kv('THERMACOND: 0 none, 1 linewidths, 2 kappa direct, 3 kappa iterative', 'THERMACOND_JOB', s.get('tc_job', 0))
-    if str(s.get('tc_mesh', '')).strip():
-        L += kv('q mesh of THERMACOND', 'THERMACOND_MESH', s['tc_mesh'])
-    if str(s.get('tc_T', '')).strip():
-        L += kv('THERMACOND temperatures: Tmin Tmax number', 'THERMACOND_T', s['tc_T'])
-    L += kv('where VASP / THERMACOND run: here, or external (bundle or submitted); set by the GUI',
-            'VASP_RUN', 'here') + ['THERMACOND_RUN: here']
-    extra = s.get('extra', '').strip()
-    if extra:
-        L += ['# your own lines (VASP-Flow keywords, INCAR blocks, ...)', extra]
-    return '\n'.join(L) + '\n'
 
 
 def agent_cmd(*args):
     return [sys.executable, AGENT_PY] + list(args)
 
 
-def env():
-    e = dict(os.environ)
-    e.setdefault('OPENBLAS_NUM_THREADS', '1')
-    return e
+def set_aside(d, keep=RELAX_INPUTS):
+    """Every file of d but its inputs into d/previous_<k>/ (a stage done again starts from its inputs; an OUTCAR
+    left there would be read as the result: AlAs-test failed six times on one OUTCAR). Returns the folder or ''."""
+    if not os.path.isdir(d):
+        return ''
+    files = [f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f)) and f not in keep
+             and not os.path.islink(os.path.join(d, f))]
+    if not files:
+        return ''
+    k = 1
+    while os.path.exists(os.path.join(d, f'previous_{k}')):
+        k += 1
+    dst = os.path.join(d, f'previous_{k}')
+    os.makedirs(dst)
+    for f in files:
+        shutil.move(os.path.join(d, f), os.path.join(dst, f))
+    return dst
 
 
-# ── params drafts ─────────────────────────────────────────────────────────────
+def setup_project(proj, s, poscar, keep_blocks, force):
+    """focex-agent init of proj (its folder name is the slug) from the settings, the POSCAR text and the blocks
+    to keep. force: set up again (the relaxation has not run: its old outputs are set aside first)."""
+    sysd = load_system()
+    slug = os.path.basename(proj)
+    keys = run_keys(sysd)
+    setup = os.path.join(WORKDIR, '.aladyn_setup_' + slug)
+    shutil.rmtree(setup, ignore_errors=True)
+    os.makedirs(setup)
+    try:
+        with open(os.path.join(setup, INSTR), 'w') as fh:
+            fh.write(full_instruction(s, keys, f'../{slug}', sysd, keep_blocks))
+        with open(os.path.join(setup, 'POSCAR'), 'w') as fh:
+            fh.write(poscar.rstrip('\n') + '\n')
+        if force:
+            set_aside(os.path.join(proj, '01_relax'))
+        r = subprocess.run(agent_cmd('--instr', INSTR, '--coord', 'POSCAR') + (['--force'] if force else []),
+                           cwd=setup, capture_output=True, text=True, env=agent_env(sysd))
+    finally:
+        shutil.rmtree(setup, ignore_errors=True)
+    if r.returncode != 0 or not os.path.isfile(os.path.join(proj, 'state.json')):
+        raise RuntimeError('focex-agent could not set up the project:\n' + (r.stdout + r.stderr)[-2000:])
+    write_instr(proj, read_instr(proj).replace(f'PROJECT_DIR: ../{slug}', 'PROJECT_DIR: .'))
+    return (r.stdout + r.stderr)[-3000:]
+
+
+def skip_relax(proj):
+    """The POSCAR is relaxed: 01_relax/CONTCAR = POSCAR.init, task relax provided."""
+    shutil.copy(os.path.join(proj, 'POSCAR.init'), os.path.join(proj, '01_relax', 'CONTCAR'))
+    st = load_state(proj)
+    st.setdefault('done', {})['relax'] = 'provided (relaxed POSCAR given)'
+    save_state(proj, st)
+
+
+def busy(proj):
+    """True while the GUI runs a task of proj, or its jobs / its bundle for the waiting stage are out (a stage
+    waiting with nothing sent, e.g. after Stop, does not count: its settings may still change)."""
+    if JOBS.get(proj, {}).get('running'):
+        return True
+    w = load_state(proj).get('waiting')
+    cfg = gui_cfg(proj)
+    return bool(w and (cfg.get('jobs') or (cfg.get('bundle_task') == w['task'] and cfg.get('auto'))))
+
+
+def current_task(proj):
+    st = load_state(proj)
+    if st.get('waiting'):
+        return st['waiting']['task']
+    return next((t for t in TASKS if t not in st.get('done', {})), None)
+
+
+def locks(proj):
+    """{field: reason} of the settings that can no longer change: their step is done or under way."""
+    st = load_state(proj)
+    done = st.get('done', {})
+    cur = current_task(proj) if busy(proj) else None
+    out = {}
+    for f, t in FIELD_STAGE.items():
+        if t in done:
+            out[f] = f'{t} is done'
+        elif cur and TASKS.index(t) <= TASKS.index(cur):
+            out[f] = f'{cur} is running'
+    return out
+
+
+# ── POSCAR inspection, supercell, snapshots ──────────────────────────────────
+def suggest_snapshots(natoms, ranks):
+    """Snapshots for about 3000 (harmonic), 15000 (cubic) or 30000 (quartic) force components, 10 to 100: a
+    starting point; FOCEX reports equations/unknowns and the agent adds a LASSO run when that ratio is small."""
+    r = [int(x) for x in str(ranks).split()] + [0] * 8
+    target = 30000 if r[3] else 15000 if r[2] else 3000
+    return max(10 if r[2] else 5, min(100, math.ceil(target / (3 * max(1, natoms)))))
+
+
+def inspect_poscar(text):
+    """What the agent will do with this POSCAR: primitive cell, space group, conventional cell, SMALL/LARGE supercells."""
+    with tempfile.TemporaryDirectory() as t:
+        f = os.path.join(t, 'POSCAR')
+        with open(f, 'w') as fh:
+            fh.write(text.rstrip('\n') + '\n')
+        try:
+            p = fa.read_vasp_cell(f)
+            n_in = len(p['F'])
+            p, note = fa.primitive_input(p)
+            c = fa.canonical_cell(p)
+        except SystemExit as e:
+            raise ValueError(str(e))
+        except Exception as e:
+            raise ValueError(f'not a POSCAR this can read ({e})')
+    n = len(p['F'])
+    formula = ''.join(f'{s}{k if k > 1 else ""}' for s, k in zip(p['species'], p['counts']))
+    sc = {}
+    for kind in ('small', 'large'):
+        try:
+            S, info = fa.choose_supercell(c, n, kind)
+            sc[kind.upper()] = {'m': 'x'.join(map(str, info['m'])), 'natoms': info['natoms'], 'face': round(info['face'], 2),
+                                'target': info['D'], 'reached': bool(info['reached'])}
+        except SystemExit as e:
+            sc[kind.upper()] = {'error': str(e)}
+    nconv = int(round(abs(np.linalg.det(np.linalg.inv(c['prim_in_conv']))))) * n
+    for kind, v in sc.items():                    # the relax/SCF mesh with that supercell, per density
+        if 'natoms' in v:
+            S = fa.choose_supercell(c, n, kind.lower())[0]
+            v['kmesh'] = {}
+            for dens in ('coarse', 'fine'):
+                N0 = density_mesh(c['V'], n, dens)
+                N = commensurate_mesh(S, c['V'], N0)
+                v['kmesh'][dens] = {'N0': 'x'.join(map(str, N0)), 'N': 'x'.join(map(str, N)) if N else None}
+    return {'formula': formula, 'natoms_input': n_in, 'natoms': n, 'species': p['species'], 'sg': c['sg'],
+            'latp': [round(x, 4) for x in c['latp']], 'nconv': nconv, 'note': note.lstrip('; '),
+            'metal_guess': all(s.split('_')[0] in fa.METALS for s in p['species']), 'supercells': sc}
+
+
+def canonical_of(text):
+    """(primitive cell p, cell_data c) of a POSCAR text, as focex-agent init makes POSCAR.init."""
+    with tempfile.TemporaryDirectory() as t:
+        f = os.path.join(t, 'POSCAR')
+        with open(f, 'w') as fh:
+            fh.write(text.rstrip('\n') + '\n')
+        p, _ = fa.primitive_input(fa.read_vasp_cell(f))
+        return p, fa.canonical_cell(p)
+
+
+def supercell_matrix(c, n, supercell):
+    """S (rows, primitive units) the snaps task will use for SUPERCELL (SMALL, LARGE or 9 integers)."""
+    if str(supercell).upper() in ('SMALL', 'LARGE'):
+        return fa.choose_supercell(c, n, str(supercell).lower())[0]
+    return np.array([int(x) for x in str(supercell).split()]).reshape(3, 3)
+
+
+def mesh_fits(S, V, N):
+    """True if the agent's supercell mesh sc_kmesh(S, V, N) unfolds exactly onto the primitive Gamma mesh N (the
+    test of fa.kmesh_equivalent, as lattices: the supercell mesh steps lie on the primitive mesh and both have the
+    same number of points per primitive reciprocal cell)."""
+    S = np.asarray(S, float)
+    M = fa.sc_kmesh(S, V, N)
+    n = int(round(abs(np.linalg.det(S))))
+    if int(np.prod(M)) * n != int(np.prod(N)):
+        return False
+    X = np.diag(1.0 / np.array(M, float)) @ np.linalg.inv(S).T @ np.diag(np.array(N, float))
+    return bool(np.allclose(X, np.rint(X), atol=1e-6))
+
+
+def density_mesh(V, nat, density):
+    """The Gamma mesh the agent writes for RELAX_KMESH_DENSITY / KMESH_DENSITY (kmesh_from_kpra on POSCAR.init)."""
+    with tempfile.TemporaryDirectory() as t:
+        f = os.path.join(t, 'POSCAR')
+        with open(f, 'w') as fh:
+            fh.write('mesh\n1.0\n' + ''.join('%.12f %.12f %.12f\n' % tuple(v) for v in V) + f'X\n{nat}\nDirect\n' +
+                     '0 0 0\n' * nat)
+        g = fa.VASPInputGenerator(f, {}, profile={})
+        return tuple(int(x) for x in fa.kmesh_from_kpra(g, g._kpra_of(density)))
+
+
+def commensurate_mesh(S, V, N0):
+    """N0 if the supercell mesh unfolds onto it, else the nearest mesh (same proportions, denser first) that does;
+    None if none up to 3 x N0 does."""
+    if mesh_fits(S, V, N0):
+        return tuple(N0)
+    cands = {tuple(max(1, int(round(x * f))) for x in N0) for f in np.arange(0.6, 3.001, 0.005)}
+    p0 = float(np.prod(N0))
+    for N in sorted(cands, key=lambda N: (np.prod(N) < p0, abs(math.log(np.prod(N) / p0)))):
+        if mesh_fits(S, V, N):
+            return N
+    return None
+
+
+def kmesh_plan(poscar, s):
+    """The relax/SCF mesh for the settings: {'N0': density mesh, 'N': mesh used, 'S': supercell rows} or None when
+    the user gives the mesh (KMESH or KPOINTS of the supercells). N differs from N0 when N0 does not fit the
+    supercell (fcc argon: coarse 10x10x10 with the 2x2x2 conventional supercell; the supercells task stops then)."""
+    if s['kmesh'] not in ('coarse', 'fine') or s.get('kpoints_snaps'):
+        return None
+    p, c = canonical_of(poscar)
+    S = supercell_matrix(c, len(p['F']), s['supercell'])
+    N0 = density_mesh(c['V'], len(p['F']), s['kmesh'])
+    return {'N0': N0, 'N': commensurate_mesh(S, c['V'], N0), 'S': S.tolist()}
+
+
+# ── the five FOCEX files ──────────────────────────────────────────────────────
 def agent_for(proj):
     """An Agent on proj whose POSCAR0 is POSCAR.init until the relaxation made POSCAR0."""
     a = fa.Agent(proj)
@@ -219,20 +822,24 @@ def generated_params(proj):
     out = {}
     s = a.structure_params('1 1 1 1').splitlines()
     if unrelaxed:
-        s[0] = s[0].split('#')[0].rstrip() + '   # a b c alpha beta gamma -- PLACEHOLDER: unrelaxed POSCAR, refreshed after the relaxation'
-        notes.append('structure.params: lattice and positions from the unrelaxed POSCAR; refreshed from POSCAR0 after the relaxation (your other lines are kept)')
+        s[0] = s[0].split('#')[0].rstrip() + '   # a b c alpha beta gamma -- unrelaxed POSCAR for now: replaced by the relaxed cell'
+        notes.append('structure.params: cell and positions of the unrelaxed POSCAR for now; the relaxed cell replaces '
+                     'them after the relaxation (your other lines are kept)')
     s[6] = s[6].split('#')[0].rstrip() + '   # number of POSCARi/FORCEDISPi pairs (1: one supercell data set), verbosity'
     out['structure_params'] = '\n'.join(s) + '\n'
     out['latdyn_params'] = a.latdyn_params()
     k = a.kpbs_params().splitlines()
     out['kpbs_params'] = '\n'.join(k[:3] + [l + '   # high-symmetry point: label, reduced coordinates' for l in k[3:]]) + '\n'
     st = load_state(proj)
-    born = 1 if st.get('Z') else 0
-    d = a.dielectric_params(born).splitlines()
+    d = a.dielectric_params(1 if st.get('Z') else 0).splitlines()
     if not st.get('Z'):
-        d[0] = '0   # born_flag: PLACEHOLDER -- no Born charges yet (DFPT in step 3, or type eps_inf and Z* here and set 1)'
-        d = [d[0]] + [l if '#' in l else l + '   # PLACEHOLDER' for l in d[1:]]
-        notes.append('dielectric.params: placeholders (zeros, born_flag 0) until DFPT gives the Born charges, or you type them')
+        d[0] = '0   # born_flag: 0 = no Born charges yet (DFPT fills them in, or type eps_inf and Z* and set 1)'
+        d = [d[0]] + [l if '#' in l else l + '   # placeholder' for l in d[1:]]
+        if 'dfpt' not in st.get('done', {}):
+            notes.append('dielectric.params: placeholders until DFPT gives epsilon_inf and the Born charges '
+                         '(or choose "I give them" and type them here)')
+    else:
+        notes.append('dielectric.params: epsilon_inf and the Born charges of the DFPT run')
     out['dielectric_params'] = '\n'.join(d) + '\n'
     out['default_params'] = open(os.path.join(REPO, 'FOCEX', 'default.params')).read()
     return out, notes
@@ -264,14 +871,14 @@ def params_now(proj):
             text, src = blocks[n], 'yours (saved)'
             if n == 'structure_params' and os.path.isfile(os.path.join(proj, 'POSCAR0')) and \
                     cfg.get('params_saved', 0) < os.path.getmtime(os.path.join(proj, 'POSCAR0')):
-                text, ok = merge_structure(text, gen[n])
+                text, ok_ = merge_structure(text, gen[n])
                 write_instr(proj, set_block(read_instr(proj), n, text))
-                cfg['params_saved'] = time.time()
-                save_gui_cfg(proj, cfg)
-                notes.append('structure.params: geometry refreshed from the relaxed POSCAR0' +
-                             (', your other lines kept' if ok else ' (atom count changed: regenerated)'))
+                update_cfg(proj, params_saved=time.time())
+                notes.append('structure.params: cell and positions now those of the relaxed POSCAR0' +
+                             (', your other lines kept' if ok_ else ' (atom count changed: regenerated)'))
             if n == 'dielectric_params' and load_state(proj).get('Z'):
-                notes.append('dielectric.params: your saved file is used, not the DFPT result')
+                notes.append('dielectric.params: your saved file is used, not the DFPT result ("Back to generated" '
+                             'to use DFPT)')
             out[n] = {'text': text, 'source': src, 'generated': gen[n]}
         else:
             out[n] = {'text': gen[n], 'source': 'generated', 'generated': gen[n]}
@@ -279,182 +886,347 @@ def params_now(proj):
 
 
 def tc_params_now(proj):
+    """latdyn.params of the THERMACOND run as the agent writes it now (read-only on the page)."""
     blocks = get_blocks(proj)
-    a = fa.Agent(proj)
-    if os.path.isfile(os.path.join(proj, '05_focex', 'latdyn.params')):
-        a.fx['blocks'].pop('thermacond_params', None)
-        gen = '\n'.join(a.tc_latdyn()) + '\n'
-    else:                                   # before FOCEX: its latdyn.params draft with the THERMACOND_* lines
-        b = agent_for(proj)
-        b.fx['blocks'].pop('thermacond_params', None)
-        gen = '\n'.join(b.tc_latdyn(b.latdyn_params())) + '\n'
     if 'thermacond_params' in blocks:
-        return {'text': blocks['thermacond_params'], 'source': 'yours (saved)', 'generated': gen}
-    return {'text': gen, 'source': 'generated' + ('' if os.path.isfile(os.path.join(proj, '05_focex', 'latdyn.params'))
-                                                  else ' (template; FOCEX not run yet)'), 'generated': gen}
+        return {'text': blocks['thermacond_params'], 'source': 'thermacond_params block of the instruction file'}
+    if os.path.isfile(os.path.join(proj, '05_focex', 'latdyn.params')):
+        return {'text': '\n'.join(fa.Agent(proj).tc_latdyn()) + '\n', 'source': 'from 05_focex/latdyn.params'}
+    b = agent_for(proj)
+    return {'text': '\n'.join(b.tc_latdyn(b.latdyn_params())) + '\n', 'source': 'template (FOCEX not run yet)'}
 
 
-# ── guide ─────────────────────────────────────────────────────────────────────
-def guide(proj):
-    st = load_state(proj)
-    done, w, failed = st.get('done', {}), st.get('waiting') or {}, st.get('failed')
-    steps, nxt = [], None
-    for title, tasks, what in STEPS:
-        if not tasks:
-            steps.append({'title': title, 'status': 'done', 'what': what, 'detail': ''})
+def save_params(proj, params):
+    """Files changed from the generated ones are kept as blocks of the instruction file (the agent writes
+    them as they are); a file equal to the generated one removes its block. Returns the names kept."""
+    t = read_instr(proj)
+    gen, _ = generated_params(proj)
+    saved = []
+    for n, text in params.items():
+        if n not in PARAMS:
             continue
-        if all(t in done for t in tasks):
-            prov = [t for t in tasks if str(done[t]).startswith('provided')]
-            steps.append({'title': title, 'status': 'done', 'what': what,
-                          'detail': ('provided: ' + str(done[prov[0]])[9:].strip('() ')) if prov else ''})
-            continue
-        if w.get('task') in tasks:
-            steps.append({'title': title, 'status': 'waiting', 'what': what,
-                          'detail': f"inputs ready in {len(w['dirs'])} folder(s) since {w.get('since', '')}"})
-        elif failed in tasks:
-            steps.append({'title': title, 'status': 'failed', 'what': what, 'detail': f'task {failed} failed'})
-        elif nxt is None:
-            steps.append({'title': title, 'status': 'next', 'what': what, 'detail': ''})
-        else:
-            steps.append({'title': title, 'status': 'later', 'what': what, 'detail': ''})
-        if nxt is None:
-            nxt = (title, tasks)
-    tc_job = fa.parse_instructions(instr_path(proj))[1]['tc_job']
-    advice = next_advice(proj, st, steps, tc_job)
-    return {'steps': steps, 'advice': advice}
+        same = text.strip() == gen[n].strip()
+        t = set_block(t, n, None if same else text)
+        if not same:
+            saved.append(n)
+    check_instr(proj, t)
+    write_instr(proj, t)
+    update_cfg(proj, params_saved=time.time())
+    return saved
 
 
-def next_advice(proj, st, steps, tc_job):
-    done, w, failed = st.get('done', {}), st.get('waiting') or {}, st.get('failed')
-    sbatch = shutil.which('sbatch') is not None
-    if JOBS.get(proj, {}).get('running'):
-        return ['A job is running (see the Log tab). The guide updates when it ends.']
-    if failed:
-        last = [l for l in tail(os.path.join(proj, 'report.log'), 60) if f'=== {failed} -- FAILED' in l]
-        return [f'Task {failed} failed: ' + (last[-1].split('FAILED', 1)[1][:400] if last else 'see the Log tab'),
-                'Fix the cause (Setup: instruction file, or the folder\'s INCAR), then press "Continue".',
-                f'diagnose.py writes an explanation and a fix script: {os.path.join(REPO, "FOCEX", "AGENT", "diagnose.py")} {proj}']
-    if w:
-        kind = 'THERMACOND' if w.get('kind') == 'thermacond' else 'VASP'
-        L = [f"{kind} inputs of task {w['task']} are ready in {len(w['dirs'])} folder(s).",
-             '1. Run them: "Make bundle" (download, copy to the cluster, tar xzf, ./submit_all.sh)' +
-             (', or "Submit here" (sbatch on this machine)' if sbatch else '') + ', or "Run here".',
-             '2. When the jobs are done: on the cluster ./pack_results.sh, copy results_*.tar.gz back and "Import results"' +
-             (' -- or, when the GUI runs on the cluster, just "Continue"' if sbatch else '') + '.']
-        if w['task'] == 'vasp_snaps':
-            L.append('The last cluster job runs collect.py: FORCEDISP1, POSCAR1 and stress.params come back, not the OUTCARs.')
-        return L
-    for s in steps:
-        if s['status'] == 'next':
-            t = s['title']
-            if t == 'Relaxation' and 'relax' in done:
-                return ['Next: press "Continue": the relaxed cell becomes POSCAR0, the cell of every later step.']
-            if t == 'Relaxation':
-                return ['Next: relax the structure. Choose where VASP runs (Run here / Make bundle / Submit here) on the Run tab.',
-                        'If your POSCAR is already relaxed with these same settings, use "Skip: POSCAR is relaxed" instead.']
-            if t == 'SCF and DFPT':
-                return ['Next: SCF (band gap) and, for an insulator, DFPT (Born charges, epsilon_inf). Choose where they run on the Run tab.']
-            if t == 'Snapshots':
-                return ['Next: make the snapshots and the supercell VASP folders (fast, runs here): press "Continue".',
-                        'Check SUPERCELL, SNAPSHOTS and TEMPERATURE on the Setup tab first.']
-            if t == 'Supercell DFT':
-                return ['Next: the supercell VASP runs -- the expensive step. Usually "Make bundle" (or "Submit here" on the cluster).']
-            if t == 'FOCEX':
-                return ['Next: FOCEX. Review the five input files on the Params tab (placeholders are marked PLACEHOLDER), save,',
-                        'then press "Run FOCEX" (runs here, minutes). The plots follow; see the Results tab.']
-            if t == 'THERMACOND':
-                if tc_job == 0:
-                    return ['FOCEX is done. For the thermal conductivity set line 8 of the THERMACOND latdyn.params to 2 or 3',
-                            '(THERMACOND tab), save, then "Run THERMACOND here", or make a bundle for the cluster.']
-                return ['Next: THERMACOND. Review its latdyn.params (THERMACOND tab), then run it here (a workstation is enough',
-                        'for moderate meshes) or make a bundle / submit it on the cluster.']
-    return ['All steps are done. Results: Results tab (plots) and the Log tab (report.log).',
-            'To redo with another temperature or supercell: "New project from this one" on the Projects tab.']
+def check_instr(proj, text):
+    tmp = instr_path(proj) + '.check'
+    with open(tmp, 'w') as fh:
+        fh.write(text)
+    try:
+        fa.parse_instructions(tmp)
+    except SystemExit as e:
+        raise ValueError(f'not saved: {e}')
+    finally:
+        os.remove(tmp)
 
 
+def dft_previews(proj):
+    """The relaxation's INCAR and KPOINTS as written, and a note on how the later steps differ."""
+    out = {}
+    for f in ('INCAR', 'KPOINTS'):
+        p = os.path.join(proj, '01_relax', f)
+        out['relax_' + f] = open(p).read() if os.path.isfile(p) else ''
+    out['later'] = ('SCF: the relaxation INCAR with IBRION = -1, NSW = 0, ISIF = 1 (and your SCF tags), same KPOINTS. '
+                    'DFPT: LEPSILON / LCALCEPS on the SCF charge density (and your DFPT tags). '
+                    'Supercells: the SCF INCAR with ISYM = 0, LWAVE/LCHARG off (ISIF = 2 for the undistorted snap_000), '
+                    'a Gamma mesh commensurate with the primitive one (and your supercell tags).')
+    return out
+
+
+# ── running ───────────────────────────────────────────────────────────────────
 def tail(path, n):
     if not os.path.isfile(path):
         return []
     return open(path, errors='replace').read().splitlines()[-n:]
 
 
-# ── jobs ──────────────────────────────────────────────────────────────────────
 def start_job(proj, kind, target):
     with LOCK:
         if JOBS.get(proj, {}).get('running'):
-            raise RuntimeError('a job is already running for this project')
-        job = {'running': True, 'kind': kind, 'lines': [], 'result': '', 'started': time.time()}
+            raise RuntimeError('a run of this project is already going on')
+        job = {'running': True, 'kind': kind, 'lines': [], 'result': '', 'started': time.time(), 'task': None}
         JOBS[proj] = job
     threading.Thread(target=target, args=(proj, job), daemon=True).start()
     return job
 
 
-def run_logged(job, cmd, cwd):
+def run_logged(job, cmd, cwd, env):
     job['lines'].append('$ ' + ' '.join(cmd))
-    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env())
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                         start_new_session=True)
+    job['proc'] = p
     for line in p.stdout:
         job['lines'].append(line.rstrip())
         del job['lines'][:-2000]
-    return p.wait()
+    rc = p.wait()
+    job['proc'] = None
+    return rc
 
 
-def drive(proj, job, allow=(), post=None):
-    """Run the next tasks one by one (focex-agent run --only), stopping at a waiting stage (then post:
-    'bundle' or 'submit'), at a failure, or before a checkpoint task not in allow."""
+def apply_run_mode(proj):
+    """VASP_RUN, THERMACOND_RUN and MPI of the System page into the instruction file, hpc.json for the cluster,
+    KPAR/NCORE of the inputs already written fitted to this computer's ranks. Returns the run mode."""
+    s = load_system()
+    mode = run_mode(s)
+    t = read_instr(proj)
+    for k, v in run_keys(s).items():
+        t = set_keyword(t, k, v)
+    write_instr(proj, t)
+    if mode != 'here':
+        bd.save_hpc(proj, s['slurm'])
+    else:
+        st = load_state(proj)
+        dirs = (st.get('waiting') or {}).get('dirs', [])
+        if 'relax' not in st.get('done', {}):
+            dirs = dirs + ['01_relax']
+        for rel in dirs:
+            bd.fit_kpar(os.path.join(proj, rel), s['ranks'])
+        if st.pop('waiting', None):                       # inputs written for the cluster: run them here
+            save_state(proj, st)
+    update_cfg(proj, run=mode)
+    return mode
+
+
+def drive(proj, job, retry=False):
+    """Run the tasks that are not done, one by one (focex-agent run --only), until all are done, one fails, or a
+    stage waits for cluster jobs (then submitted, or packed as a bundle)."""
+    env = agent_env()
     try:
+        mode = gui_cfg(proj).get('run', 'here')
         while True:
+            if job.get('stop'):
+                job['result'] = 'stopped'
+                return
             msg = bd.absorb(proj)
             if msg:
                 job['lines'].append(msg)
             st = load_state(proj)
-            done = st.get('done', {})
-            nxt = next((t for t in TASKS if t not in done), None)
+            nxt = next((t for t in TASKS if t not in st.get('done', {})), None)
             if nxt is None:
-                job['result'] = 'all tasks done'
+                job['result'] = 'all steps done'
+                update_cfg(proj, auto=False)
                 return
-            # a checkpoint waits for the user, unless it is the waiting stage (its results may be back)
-            if nxt in CHECKPOINTS and nxt not in allow and (st.get('waiting') or {}).get('task') != nxt:
-                job['result'] = f'stopped before {nxt}: review its input files, then start it'
-                return
+            job['task'] = nxt
             if nxt == 'focex':
-                params_now(proj)                     # refresh a saved structure.params from POSCAR0
-            rc = run_logged(job, agent_cmd('run', proj, '--only', nxt), proj)
+                params_now(proj)                        # structure.params block: geometry of POSCAR0
+            if nxt == 'supercells':
+                note = supercell_kpoints(proj)
+                if note:
+                    job['lines'].append(note)
+                    with open(os.path.join(proj, 'report.log'), 'a') as fh:
+                        fh.write(f'[{fa.now()}] {note}\n')
+            extra = ['--retry-failed'] if retry and nxt == 'vasp_snaps' else []
+            rc = run_logged(job, agent_cmd('run', proj, '--only', nxt, *extra), proj, env)
+            if job.get('stop'):
+                job['result'] = f'stopped during {nxt}'
+                return
             if rc == 3:
-                job['result'] = f'{nxt}: inputs ready, waiting for the runs'
-                if post == 'bundle':
-                    out = bd.make_bundle(proj)
-                    job['bundle'] = os.path.relpath(out, proj)
-                    job['result'] += f'; bundle {os.path.basename(out)}'
-                elif post == 'submit':
-                    ok, out = bd.submit_here(proj)
+                w = load_state(proj).get('waiting') or {}
+                cfg = gui_cfg(proj)
+                subs = cfg.get('submissions', {})
+                subs[nxt] = subs.get(nxt, 0) + 1
+                if subs[nxt] > MAX_SUBMIT:
+                    job['result'] = (f'{nxt}: its runs were sent {MAX_SUBMIT} times without finishing (see the VASP '
+                                     'output in its folders): stopped; Retry sends them again')
+                    update_cfg(proj, auto=False, submissions={**subs, nxt: 0})
+                    return
+                if mode == 'submit':
+                    ok_, out = bd.submit_here(proj)
                     job['lines'] += out.splitlines()
-                    job['result'] += '; submitted' if ok else '; sbatch FAILED (see the log)'
+                    ids = re.findall(r'job (\d+)', out)
+                    if not ok_ or not ids:
+                        job['result'] = f'{nxt}: sbatch FAILED (see the output above)'
+                        update_cfg(proj, auto=False, submissions=subs)
+                        return
+                    update_cfg(proj, submissions=subs, jobs=ids, jobs_task=nxt, jobs_since=fa.now())
+                    job['result'] = f'{nxt}: {len(ids)} job(s) submitted; the GUI goes on when they are done'
+                else:
+                    out = bd.make_bundle(proj)
+                    update_cfg(proj, submissions=subs, bundle=os.path.relpath(out, proj), bundle_task=nxt)
+                    job['result'] = f'{nxt}: bundle {os.path.basename(out)} ready: run it on the cluster, import the results'
                 return
             if rc != 0:
-                job['result'] = f'{nxt} failed (see the log and the guide)'
+                job['result'] = f'{nxt} failed'
+                update_cfg(proj, auto=False)
                 return
-            if nxt in allow and nxt == 'thermacond':
-                job['result'] = 'THERMACOND done'
-                return
-    except Exception as e:                       # shown in the GUI
+            cfg = gui_cfg(proj)
+            if cfg.get('submissions', {}).get(nxt):
+                update_cfg(proj, submissions={**cfg['submissions'], nxt: 0})
+            retry = False
+    except Exception as e:                           # shown on the page
         job['result'] = f'error: {e}'
         job['lines'].append(f'ERROR: {e}')
+        update_cfg(proj, auto=False)
     finally:
         job['running'] = False
+        job['task'] = None
 
 
-def set_mode(proj, vasp=None, tc=None):
-    """VASP_RUN / THERMACOND_RUN and the MPI ranks for the next generated inputs (KPAR follows MPI)."""
-    t = read_instr(proj)
-    if vasp:
-        t = set_keyword(t, 'VASP_RUN', vasp)
-        n = bd.ranks(bd.load_hpc(proj)) if vasp == 'external' else gui_cfg(proj)['local_mpi']
-        t = set_keyword(t, 'MPI', n)
-    if tc:
-        t = set_keyword(t, 'THERMACOND_RUN', tc)
-        if tc == 'here':                         # the agent starts THERMACOND with MPI ranks
-            t = set_keyword(t, 'MPI', gui_cfg(proj)['local_mpi'])
-    write_instr(proj, t)
+def start_run(proj, retry=False):
+    """Start (or continue) the automatic run of proj."""
+    if JOBS.get(proj, {}).get('running'):
+        raise RuntimeError('already running')
+    cfg = gui_cfg(proj)
+    if cfg.get('jobs') and jobs_alive(cfg['jobs']):
+        raise RuntimeError(f"jobs {' '.join(cfg['jobs'])} are still in the queue: the GUI goes on when they are done")
+    st = load_state(proj)
+    failed = st.get('failed')
+    if retry and failed in ('relax',):
+        set_aside(os.path.join(proj, '01_relax'))     # else its OUTCAR is read again as the result
+    if retry and failed:
+        st.pop('failed', None)
+        save_state(proj, st)
+        if cfg.get('submissions', {}).get(failed):
+            cfg['submissions'][failed] = 0
+    apply_run_mode(proj)
+    update_cfg(proj, auto=True, jobs=[], submissions=cfg.get('submissions', {}))
+    start_job(proj, 'run', lambda p, j: drive(p, j, retry=retry))
+
+
+def jobs_alive(ids):
+    """True if any of the SLURM job ids is still queued or running, False if none is, None if squeue fails."""
+    if not ids or shutil.which('squeue') is None:
+        return None if ids else False
+    r = subprocess.run(['squeue', '-h', '-u', getpass.getuser(), '-o', '%i'], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    queued = {x.split('_')[0] for x in r.stdout.split()}
+    return any(i in queued for i in ids)
+
+
+def check_jobs_once():
+    """Projects whose submitted jobs are gone go on (the watcher thread calls this every WATCH_SECONDS)."""
+    started = []
+    for p in list_projects():
+        proj = p['path']
+        try:
+            cfg = gui_cfg(proj)
+            if not cfg.get('auto') or cfg.get('run') != 'submit' or not cfg.get('jobs') or \
+                    JOBS.get(proj, {}).get('running'):
+                continue
+            if jobs_alive(cfg['jobs']) is False:
+                update_cfg(proj, jobs=[])
+                start_job(proj, 'run', lambda pp, j: drive(pp, j))
+                started.append(proj)
+        except Exception:
+            continue
+    return started
+
+
+def watcher():
+    while True:
+        time.sleep(WATCH_SECONDS)
+        check_jobs_once()
+
+
+def stop_run(proj, cancel=False):
+    update_cfg(proj, auto=False)
+    job = JOBS.get(proj, {})
+    out = []
+    if job.get('running'):
+        job['stop'] = True
+        p = job.get('proc')
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                out.append('the running step was stopped')
+            except OSError:
+                pass
+    cfg = gui_cfg(proj)
+    if cancel and cfg.get('jobs') and shutil.which('scancel'):
+        r = subprocess.run(['scancel'] + cfg['jobs'], capture_output=True, text=True)
+        out.append(f"scancel {' '.join(cfg['jobs'])}: " + ((r.stdout + r.stderr).strip() or 'ok'))
+        update_cfg(proj, jobs=[])
+    return '; '.join(out) or 'automatic run off'
+
+
+def last_messages(proj):
+    """{task: (status, message)} from report.log: the last '=== task -- OK/FAILED/WAITING' line of each task."""
+    out = {}
+    lines = tail(os.path.join(proj, 'report.log'), 4000)
+    for i, l in enumerate(lines):
+        m = re.search(r'=== (\w+) -- (OK|FAILED|WAITING|started)\b(.*)$', l)
+        if m and m.group(1) in TASKS:
+            body = [m.group(3).lstrip(' :')]
+            for l2 in lines[i + 1:i + 12]:
+                if l2.startswith('  ') or not l2.startswith('['):
+                    body.append(l2.strip())
+                else:
+                    break
+            out[m.group(1)] = (m.group(2), '\n'.join(x for x in body if x))
+    return out
+
+
+def status(proj):
+    st = load_state(proj)
+    cfg = gui_cfg(proj)
+    job = JOBS.get(proj, {})
+    done, w, failed = st.get('done', {}), st.get('waiting') or {}, st.get('failed')
+    tc_job = fa.parse_instructions(instr_path(proj))[1]['tc_job']
+    msgs = last_messages(proj)
+    steps = []
+    for t, title, what in TASK_INFO:
+        if t in done:
+            s_ = 'skipped' if (t == 'thermacond' and tc_job == 0) or \
+                (t == 'dfpt' and 'skipped' in msgs.get(t, ('', ''))[1]) else 'done'
+            if str(done[t]).startswith('provided'):
+                s_ = 'provided'
+        elif job.get('running') and job.get('task') == t:
+            s_ = 'running'
+        elif w.get('task') == t:
+            s_ = 'waiting'
+        elif failed == t:
+            s_ = 'failed'
+        elif t == 'thermacond' and tc_job == 0:
+            s_ = 'skipped'
+        else:
+            s_ = 'todo'
+        steps.append({'task': t, 'title': title, 'what': what, 'status': s_,
+                      'message': msgs.get(t, ('', ''))[1] if s_ in ('done', 'failed', 'waiting', 'skipped', 'provided') else ''})
+    # the banner: what is going on and what the user can do
+    mode = cfg.get('run') or run_mode(load_system())
+    if job.get('running'):
+        phase, text = 'running', f"Running: {dict((a, b) for a, b, _ in TASK_INFO).get(job.get('task'), job.get('task') or '')}"
+    elif w and cfg.get('jobs'):
+        phase, text = 'jobs', (f"{len(cfg['jobs'])} cluster job(s) of {w['task']} submitted {cfg.get('jobs_since', '')}: "
+                               f"{' '.join(cfg['jobs'][:8])}{' ...' if len(cfg['jobs']) > 8 else ''}. The GUI checks squeue "
+                               f'every {WATCH_SECONDS} s and goes on when they are done.')
+    elif w and mode == 'bundle':
+        phase, text = 'bundle', (f"The {w['task']} runs ({len(w['dirs'])} folder(s)) are packed in a bundle: download it, run it "
+                                 'on the cluster (tar xzf ..., ./submit_all.sh, then ./pack_results.sh when the jobs are '
+                                 'done), and import the results_*.tar.gz here. The run then goes on by itself.')
+    elif w:
+        phase, text = 'waiting', f"Inputs of {w['task']} are ready ({len(w['dirs'])} folder(s)): press Continue."
+    elif failed:
+        m = msgs.get(failed, ('', ''))[1]
+        phase, text = 'failed', f'{failed} failed: {m[:1200]}'
+    elif all(t in done for t in TASKS):
+        phase, text = 'done', 'All steps are done: results below.'
+    elif done:
+        phase, text = 'stopped', 'Stopped: press Continue to go on.' + (f' ({job["result"]})' if job.get('result') else '')
+    else:
+        phase, text = 'new', 'Not started: press Start.'
+    pdfs = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, '05_focex', '**', '*.pdf'), recursive=True) +
+                  glob.glob(os.path.join(proj, '07_thermacond', '*.pdf')) + glob.glob(os.path.join(proj, '06_thermacond', '*.pdf')))
+    bundles = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, 'bundles', '*.tar.gz'))
+                     if not os.path.basename(f).startswith('imported_'))
+    fx = (st.get('focex') or {}).get('main') or {}
+    return {'project': proj, 'name': os.path.basename(proj), 'steps': steps, 'phase': phase, 'text': text, 'mode': mode,
+            'auto': bool(cfg.get('auto')), 'jobs': cfg.get('jobs', []), 'bundle': cfg.get('bundle') if w else None,
+            'job': {'running': bool(job.get('running')), 'result': job.get('result', ''), 'lines': job.get('lines', [])[-400:]},
+            'report': tail(os.path.join(proj, 'report.log'), 200), 'pdfs': pdfs, 'bundles': bundles,
+            'focex': {k: fx.get(k) for k in ('err', 'eq', 'unk', 'wmax', 'w2min')} if fx else None,
+            'sg': st.get('sg'), 'gap': st.get('gap'), 'born': bool(st.get('Z')),
+            'snaps': os.path.isfile(os.path.join(proj, '03_snaps', 'snapshots.xyz')),
+            'potcar': os.path.exists(os.path.join(proj, 'POTCAR')), 'instr': read_instr(proj),
+            'diagnose': f'{sys.executable} {os.path.join(REPO, "FOCEX", "AGENT", "diagnose.py")} {proj}'}
 
 
 # ── API ───────────────────────────────────────────────────────────────────────
@@ -471,62 +1243,289 @@ def index():
     return Response(HTML.replace('__WORKDIR__', WORKDIR).replace('__VERSION__', VERSION), mimetype='text/html')
 
 
+@app.route('/api/system', methods=['GET', 'POST'])
+def api_system():
+    try:
+        if request.method == 'POST':
+            s = clean_system(request.json or {})
+            save_system(s)
+        else:
+            s = load_system()
+        v = vasp_version_of(s['vasp_exec']) if s['mode'] == 'workstation' else ''
+        return ok(system=s, checks=check_system(s), run_mode=run_mode(s), sbatch=shutil.which('sbatch') is not None,
+                  cores=os.cpu_count(), vasp_found=v, vasp_major=vasp_major(s), saved=os.path.isfile(system_file()),
+                  file=system_file(), defaults=settings_defaults(s))
+    except Exception as e:
+        return err(e)
+
+
 @app.route('/api/projects')
 def api_projects():
-    return ok(projects=list_projects(), workdir=WORKDIR, sbatch=shutil.which('sbatch') is not None)
+    return ok(projects=list_projects(), workdir=WORKDIR)
 
 
-@app.route('/api/new_project', methods=['POST'])
-def api_new_project():
-    s = request.json or {}
+@app.route('/api/inspect', methods=['POST'])
+def api_inspect():
+    d = request.json or {}
     try:
-        name = (s.get('name') or '').strip()
-        if not name or not (s.get('poscar') or '').strip():
-            return err('a project name and a POSCAR are needed')
-        s['name'], s['slug'] = name, re.sub(r'[^A-Za-z0-9_.-]+', '_', name)
-        proj = os.path.join(WORKDIR, s['slug'])
-        if os.path.exists(os.path.join(proj, 'state.json')):
-            return err(f'{proj} exists: choose another name, or open it')
-        setup = os.path.join(WORKDIR, '.aladyn_setup_' + s['slug'])
-        os.makedirs(setup, exist_ok=True)
-        s['mpi'] = s.get('local_mpi') or 1
-        with open(os.path.join(setup, INSTR), 'w') as fh:
-            fh.write(instruction_text(s))
-        with open(os.path.join(setup, 'POSCAR'), 'w') as fh:
-            fh.write(s['poscar'].rstrip('\n') + '\n')
-        # PROJECT_DIR is relative to the instruction file: ../<slug>
-        t = open(os.path.join(setup, INSTR)).read().replace(f"PROJECT_DIR: {s['slug']}", f"PROJECT_DIR: ../{s['slug']}")
-        open(os.path.join(setup, INSTR), 'w').write(t)
-        r = subprocess.run(agent_cmd('--instr', INSTR, '--coord', 'POSCAR'), cwd=setup, capture_output=True,
-                           text=True, env=env())
-        shutil.rmtree(setup, ignore_errors=True)
-        if r.returncode != 0 or not os.path.isfile(os.path.join(proj, 'state.json')):
-            return err('focex-agent could not set up the project:\n' + (r.stdout + r.stderr)[-2000:])
-        write_instr(proj, read_instr(proj).replace(f"PROJECT_DIR: ../{s['slug']}", 'PROJECT_DIR: .'))
-        cfg = gui_cfg(proj)
-        cfg['local_mpi'] = int(s.get('local_mpi') or cfg['local_mpi'])
-        save_gui_cfg(proj, cfg)
-        if s.get('relaxed'):
-            skip_relax(proj)
-        return ok(project=proj, log=(r.stdout + r.stderr)[-3000:])
+        info = inspect_poscar(d.get('poscar', ''))
+        ranks = d.get('ranks', '1 1 1 0 0 0 0 0')
+        for k, v in info['supercells'].items():
+            if 'natoms' in v:
+                v['snapshots'] = suggest_snapshots(v['natoms'], ranks)
+        return ok(info=info)
     except Exception as e:
-        return err(e, 500)
+        return err(e)
 
 
-def skip_relax(proj):
-    """The POSCAR is relaxed: 01_relax/CONTCAR = POSCAR.init, task relax provided."""
-    shutil.copy(os.path.join(proj, 'POSCAR.init'), os.path.join(proj, '01_relax', 'CONTCAR'))
-    st = load_state(proj)
-    st.setdefault('done', {})['relax'] = 'provided (relaxed POSCAR given)'
-    save_state(proj, st)
-
-
-@app.route('/api/skip_relax', methods=['POST'])
-def api_skip_relax():
+@app.route('/api/project')
+def api_project():
+    """Everything page 2 shows for a project."""
     try:
-        proj = proj_path((request.json or {}).get('project'))
-        skip_relax(proj)
-        return ok()
+        proj = proj_path(request.args.get('project'))
+        st = load_state(proj)
+        s = settings_from_instr(read_instr(proj), st.get('done'))
+        poscar = open(os.path.join(proj, 'POSCAR.input')).read() if os.path.isfile(os.path.join(proj, 'POSCAR.input')) else ''
+        try:
+            info = inspect_poscar(poscar) if poscar else None
+            for k, v in (info or {}).get('supercells', {}).items():
+                if 'natoms' in v:
+                    v['snapshots'] = suggest_snapshots(v['natoms'], s['ranks'])
+        except Exception:
+            info = None
+        try:
+            p, notes = params_now(proj)
+            tc = tc_params_now(proj)
+        except (Exception, SystemExit) as e:
+            p, notes, tc = None, [f'input files: {e}'], None
+        return ok(project=proj, name=os.path.basename(proj), settings=s, poscar=poscar, info=info, locks=locks(proj),
+                  params=p, notes=notes, tc=tc, previews=dft_previews(proj), started=bool(st.get('done') or st.get('waiting')
+                                                                                            or st.get('failed')))
+    except Exception as e:
+        return err(e)
+
+
+def plan_kmesh(poscar, s):
+    """s['kmesh_auto'] for the settings (the density mesh made commensurate with the supercell, or ''); notes."""
+    s['kmesh_auto'] = ''
+    try:
+        plan = kmesh_plan(poscar, s)
+    except SystemExit as e:
+        raise ValueError(str(e))
+    if plan is None:
+        return []
+    N0, N = plan['N0'], plan['N']
+    if N is None:
+        return [f"k-mesh {'x'.join(map(str, N0))} ({s['kmesh']}): no Gamma mesh of the primitive cell unfolds exactly onto a "
+                'mesh of this supercell (fcc/bcc lattice, supercell of the cubic cell); the supercells get a Gamma mesh of the '
+                'same k-spacing (written before the supercell runs, noted in report.log)']
+    if tuple(N) != tuple(N0):
+        s['kmesh_auto'] = ' '.join(map(str, N))
+        return [f"k-mesh: the {s['kmesh']} mesh {'x'.join(map(str, N0))} does not fit the supercell; "
+                f"{'x'.join(map(str, N))} does (the supercell runs need a mesh that unfolds onto it)"]
+    return []
+
+
+def check_supercell_fits(proj, supercell):
+    """After the relaxation: a new supercell must fit the relax/SCF mesh (01_relax/KPOINTS); raises ValueError."""
+    kp = os.path.join(proj, '01_relax', 'KPOINTS')
+    if not os.path.isfile(kp) or not os.path.isfile(os.path.join(proj, 'POSCAR0')):
+        return
+    kind, N = fa.VASPInputGenerator._parse_kpoints_text(open(kp).read())
+    if kind != 'mesh':
+        return
+    p, c = fa.frame_of(os.path.join(proj, 'POSCAR0'))
+    S = supercell_matrix(c, len(p['F']), supercell)
+    if not mesh_fits(S, c['V'], N):
+        return [f"the supercell {supercell} does not fit the k-mesh {'x'.join(map(str, N))} of the relaxation and SCF: its "
+                'runs get a Gamma mesh of the same k-spacing (or give the KPOINTS of the supercells)']
+    return []
+
+
+def supercell_kpoints(proj):
+    """Before the supercells task: when the SCF mesh (02_scf/KPOINTS) does not unfold onto any mesh of the supercell
+    (state S) and the user gave no KPOINTS_snaps, a KPOINTS_SNAPS block with the agent's own equal-spacing mesh
+    (sc_kmesh), marked as the GUI's; removed again when the mesh fits. Returns a note for report.log or ''."""
+    blocks = get_blocks(proj)
+    user = blocks.get('kpoints_snaps')
+    if user and not user.startswith(KP_AUTO):
+        return ''
+    st = load_state(proj)
+    kp = os.path.join(proj, '02_scf', 'KPOINTS')
+    if 'S' not in st or not os.path.isfile(kp):
+        return ''
+    kind, N = fa.VASPInputGenerator._parse_kpoints_text(open(kp).read())
+    if kind != 'mesh':
+        return ''
+    S = np.array(st['S'])
+    V = fa.read_vasp_cell(os.path.join(proj, 'POSCAR0'))['A']
+    t = read_instr(proj)
+    if mesh_fits(S, V, N):
+        if user:
+            write_instr(proj, set_block(t, 'KPOINTS_SNAPS', None))
+        return ''
+    M = fa.sc_kmesh(S, V, N)
+    body = (f"{KP_AUTO} Gamma {M[0]} {M[1]} {M[2]}, the k-spacing of the primitive {tuple(N)}: no supercell mesh unfolds "
+            f"exactly onto it\n0\nGamma\n{M[0]} {M[1]} {M[2]}\n0 0 0\n")
+    write_instr(proj, set_block(t, 'KPOINTS_SNAPS', body))
+    return (f'aladyn-gui: the primitive mesh {tuple(N)} does not unfold onto any mesh of the supercell {S.tolist()} '
+            f'(fcc/bcc with a supercell of the cubic cell): KPOINTS_SNAPS = Gamma {M[0]} {M[1]} {M[2]}, the same k-spacing')
+
+
+@app.route('/api/save', methods=['POST'])
+def api_save():
+    """Create the project, or save its settings (and the edited FOCEX files); start it with start=true."""
+    d = request.json or {}
+    try:
+        s, notes = clean_settings(d.get('settings') or {})
+        poscar = (d.get('poscar') or '').strip()
+        sysd = load_system()
+        if not d.get('project'):
+            if not s['name'] or not poscar:
+                return err('a project name and a POSCAR are needed')
+            slug = re.sub(r'[^A-Za-z0-9_.-]+', '_', s['name']).strip('._') or 'project'
+            proj = os.path.join(WORKDIR, slug)
+            if os.path.exists(os.path.join(proj, 'state.json')):
+                return err(f'{proj} exists: choose another name, or open it (Project list above)')
+            inspect_poscar(poscar)
+            notes += plan_kmesh(poscar, s)
+            setup_project(proj, s, poscar, {}, force=False)
+            notes.append(f'project created in {proj}')
+        else:
+            proj = proj_path(d['project'])
+            st = load_state(proj)
+            cur = settings_from_instr(read_instr(proj), st.get('done'))
+            cur_poscar = open(os.path.join(proj, 'POSCAR.input')).read().strip() \
+                if os.path.isfile(os.path.join(proj, 'POSCAR.input')) else ''
+            lk = locks(proj)
+            for f in FIELD_STAGE:
+                if f == 'poscar':
+                    if f in lk and poscar and poscar != cur_poscar:
+                        notes.append(f'POSCAR not changed ({lk[f]})')
+                    continue
+                if f in lk and s[f] != cur[f]:
+                    notes.append(f'{f} not changed ({lk[f]}); kept {cur[f]!r}')
+                    s[f] = cur[f]
+            new_poscar = poscar and poscar != cur_poscar and 'poscar' not in lk
+            if 'kmesh' in lk:                          # the relaxation's mesh is fixed: the supercell must fit it
+                s['kmesh_auto'] = cur['kmesh_auto']
+                if 'supercell' not in lk and s['supercell'] != cur['supercell'] and not s['kpoints_snaps']:
+                    notes += check_supercell_fits(proj, s['supercell'])
+            else:
+                notes += plan_kmesh(poscar if new_poscar else cur_poscar, s)
+            blocks = get_blocks(proj)
+            if new_poscar:
+                inspect_poscar(poscar)
+                for b in ('structure_params', 'dielectric_params'):
+                    if blocks.pop(b, None) is not None:
+                        notes.append(f'{b.replace("_params", ".params")}: your edited file was for the old POSCAR: removed')
+            if 'relax' not in lk and (new_poscar or any(s[f] != cur[f] for f in DFT_FIELDS if f != 'poscar')):
+                setup_project(proj, s, poscar if new_poscar else cur_poscar, blocks, force=True)
+                notes.append('relaxation inputs written again with the new settings' +
+                             ('' if not st.get('failed') else '; the failed run is in 01_relax/previous_*'))
+            else:
+                text = full_instruction(s, current_run_keys(proj, sysd), '.', sysd, blocks)
+                check_instr(proj, text)
+                write_instr(proj, text)
+        st = load_state(proj)
+        if s['relaxed'] and 'relax' not in st.get('done', {}):
+            skip_relax(proj)
+            notes.append('relaxation skipped: the POSCAR is used as the relaxed cell')
+        if s['born'] in ('auto', 'on') and 'dfpt' not in st.get('done', {}) and 'dielectric_params' in get_blocks(proj):
+            write_instr(proj, set_block(read_instr(proj), 'dielectric_params', None))
+            notes.append('dielectric.params: your edited file removed (DFPT will compute it)')
+        if d.get('params'):
+            p = dict(d['params'])
+            if s['born'] in ('auto', 'on') and 'dfpt' not in st.get('done', {}):
+                p.pop('dielectric_params', None)
+            saved = save_params(proj, p)
+            if saved:
+                notes.append('your edited files kept: ' + ', '.join(x.replace('_params', '.params') for x in saved))
+        if s['born'] == 'typed':
+            b = get_blocks(proj).get('dielectric_params', '')
+            if not b or not b.split() or b.split()[0] == '0':
+                notes.append('Born charges "I give them": type epsilon_inf and the Born charges in dielectric.params '
+                             '(input files below) and set its first number (born_flag) to 1')
+        if d.get('start'):
+            if busy(proj):
+                notes.append('it is already running')
+            else:
+                start_run(proj)
+                notes.append('started')
+        return ok(project=proj, notes=notes)
+    except (ValueError, RuntimeError) as e:
+        return err(e)
+    except SystemExit as e:
+        return err(e)
+    except Exception as e:
+        return err(f'{type(e).__name__}: {e}', 500)
+
+
+@app.route('/api/status')
+def api_status():
+    try:
+        return ok(**status(proj_path(request.args.get('project'))))
+    except (Exception, SystemExit) as e:
+        return err(e)
+
+
+@app.route('/api/action', methods=['POST'])
+def api_action():
+    """start | retry | stop | cancel | rerun_focex | rerun_thermacond | check_jobs"""
+    d = request.json or {}
+    try:
+        proj = proj_path(d.get('project'))
+        a = d.get('action')
+        if a in ('start', 'retry'):
+            start_run(proj, retry=a == 'retry')
+            return ok(message='running')
+        if a in ('stop', 'cancel'):
+            return ok(message=stop_run(proj, cancel=a == 'cancel'))
+        if a in ('rerun_focex', 'rerun_thermacond'):
+            if busy(proj):
+                return err('wait until the current run is over')
+            st = load_state(proj)
+            redo = ('focex', 'plots', 'thermacond') if a == 'rerun_focex' else ('thermacond',)
+            if not all(t in st.get('done', {}) for t in ('collect',)):
+                return err('FOCEX needs the supercell forces first (step "Forces collected")')
+            for t in redo:
+                st.get('done', {}).pop(t, None)
+            st.pop('failed', None)
+            save_state(proj, st)
+            tc = fa.Agent(proj).tc_dir()
+            if os.path.isfile(os.path.join(tc, 'thermacond.out')):     # an old result must not count as the new one
+                os.replace(os.path.join(tc, 'thermacond.out'), os.path.join(tc, 'thermacond.out.prev'))
+            start_run(proj)
+            return ok(message='running')
+        if a == 'check_jobs':
+            cfg = gui_cfg(proj)
+            alive = jobs_alive(cfg.get('jobs', []))
+            started = check_jobs_once()
+            return ok(message='going on' if proj in started else
+                      'jobs still in the queue' if alive else 'squeue not available' if alive is None and cfg.get('jobs')
+                      else 'no jobs out')
+        return err(f'unknown action {a}')
+    except (Exception, SystemExit) as e:
+        return err(e)
+
+
+@app.route('/api/import', methods=['POST'])
+def api_import():
+    try:
+        proj = proj_path(request.form.get('project'))
+        f = request.files['file']
+        os.makedirs(os.path.join(proj, 'bundles'), exist_ok=True)
+        path = os.path.join(proj, 'bundles', 'imported_' + os.path.basename(f.filename))
+        f.save(path)
+        files = bd.import_results(proj, path)
+        msg = bd.absorb(proj)
+        open(os.path.join(proj, 'report.log'), 'a').write(
+            f'[{fa.now()}] aladyn-gui: imported {len(files)} files from {os.path.basename(f.filename)}' + (f'; {msg}' if msg else '') + '\n')
+        go = ''
+        if gui_cfg(proj).get('auto') and not JOBS.get(proj, {}).get('running'):
+            start_job(proj, 'run', lambda p, j: drive(p, j))
+            go = '; the run goes on'
+        return ok(files=files, message=(msg or f'{len(files)} files imported') + go)
     except Exception as e:
         return err(e)
 
@@ -545,7 +1544,7 @@ def api_clone():
         if os.path.exists(dst):
             return err(f'{dst} exists')
         os.makedirs(dst)
-        for f in (INSTR, 'POSCAR.input', 'POSCAR.init', 'POSCAR0', 'hpc.json', 'gui.json'):
+        for f in (INSTR, 'POSCAR.input', 'POSCAR.init', 'POSCAR0', 'hpc.json'):
             if os.path.isfile(os.path.join(src, f)):
                 shutil.copy(os.path.join(src, f), dst)
         if os.path.exists(os.path.join(src, 'POTCAR')):
@@ -577,187 +1576,6 @@ def api_clone():
         return ok(project=dst)
     except Exception as e:
         return err(e, 500)
-
-
-@app.route('/api/status')
-def api_status():
-    try:
-        proj = proj_path(request.args.get('project'))
-    except Exception as e:
-        return err(e)
-    st = load_state(proj)
-    job = JOBS.get(proj, {})
-    pdfs = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, '05_focex', '**', '*.pdf'), recursive=True) +
-                  glob.glob(os.path.join(proj, '07_thermacond', '*.pdf')) + glob.glob(os.path.join(proj, '06_thermacond', '*.pdf')))
-    bundles = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, 'bundles', '*.tar.gz')))
-    try:
-        g = guide(proj)
-    except SystemExit as e:                      # the instruction file does not parse
-        g = {'steps': [], 'advice': [f'instruction file: {e}']}
-    return ok(project=proj, name=os.path.basename(proj), state=st, guide=g, report=tail(os.path.join(proj, 'report.log'), 150),
-              job={k: job.get(k) for k in ('running', 'kind', 'result', 'bundle')} | {'lines': job.get('lines', [])[-300:]},
-              pdfs=pdfs, bundles=bundles, hpc=bd.load_hpc(proj), cfg=gui_cfg(proj), sbatch=shutil.which('sbatch') is not None,
-              instr=read_instr(proj), potcar=os.path.exists(os.path.join(proj, 'POTCAR')),
-              snaps=os.path.isfile(os.path.join(proj, '03_snaps', 'snapshots.xyz')))
-
-
-@app.route('/api/action', methods=['POST'])
-def api_action():
-    """continue | run_here | bundle | submit | focex | tc_here | tc_bundle | tc_submit | make_bundle_now"""
-    d = request.json or {}
-    try:
-        proj = proj_path(d.get('project'))
-        a = d.get('action')
-        st = load_state(proj)
-        if a in ('bundle', 'submit') and st.get('waiting'):          # already prepared: just pack / submit
-            if a == 'bundle':
-                return ok(bundle=os.path.relpath(bd.make_bundle(proj), proj))
-            r, out = bd.submit_here(proj)
-            return ok(output=out) if r else err(out)
-        if a == 'run_here':
-            set_mode(proj, vasp='here')
-            n = gui_cfg(proj)['local_mpi']
-            for rel in (st.get('waiting') or {}).get('dirs', []):     # inputs written for the cluster
-                bd.fit_kpar(os.path.join(proj, rel), n)
-            st.pop('waiting', None)
-            save_state(proj, st)
-            start_job(proj, a, lambda p, j: drive(p, j))
-        elif a in ('bundle', 'submit'):
-            set_mode(proj, vasp='external')
-            start_job(proj, a, lambda p, j: drive(p, j, post=a))
-        elif a == 'continue':
-            # never starts VASP here: external mode only writes inputs or reads results that are back
-            set_mode(proj, vasp='external')
-            start_job(proj, a, lambda p, j: drive(p, j))
-        elif a == 'focex':
-            start_job(proj, a, lambda p, j: drive(p, j, allow=('focex',)))
-        elif a in ('tc_here', 'tc_bundle', 'tc_submit'):
-            set_mode(proj, tc='here' if a == 'tc_here' else 'external')
-            st.get('done', {}).pop('thermacond', None)
-            if a == 'tc_here':
-                st.pop('waiting', None)
-            else:                                # outputs of an earlier run would be taken as the result
-                tc = fa.Agent(proj).tc_dir()
-                if os.path.isfile(os.path.join(tc, 'thermacond.out')):
-                    os.replace(os.path.join(tc, 'thermacond.out'), os.path.join(tc, 'thermacond.out.prev'))
-            save_state(proj, st)
-            post = {'tc_bundle': 'bundle', 'tc_submit': 'submit'}.get(a)
-            start_job(proj, a, lambda p, j: drive(p, j, allow=('focex', 'thermacond'), post=post))
-        else:
-            return err(f'unknown action {a}')
-        return ok()
-    except Exception as e:
-        return err(e)
-
-
-@app.route('/api/import', methods=['POST'])
-def api_import():
-    try:
-        proj = proj_path(request.form.get('project'))
-        f = request.files['file']
-        os.makedirs(os.path.join(proj, 'bundles'), exist_ok=True)
-        path = os.path.join(proj, 'bundles', 'imported_' + os.path.basename(f.filename))
-        f.save(path)
-        files = bd.import_results(proj, path)
-        msg = bd.absorb(proj)
-        open(os.path.join(proj, 'report.log'), 'a').write(
-            f'[{fa.now()}] aladyn-gui: imported {len(files)} files from {os.path.basename(f.filename)}' + (f'; {msg}' if msg else '') + '\n')
-        return ok(files=files, message=msg)
-    except Exception as e:
-        return err(e)
-
-
-@app.route('/api/hpc', methods=['POST'])
-def api_hpc():
-    d = request.json or {}
-    try:
-        proj = proj_path(d.get('project'))
-        h = bd.load_hpc(proj)
-        h.update({k: v for k, v in (d.get('hpc') or {}).items() if k in bd.HPC_DEFAULTS})
-        bd.save_hpc(proj, h)
-        cfg = gui_cfg(proj)
-        if d.get('local_mpi'):
-            cfg['local_mpi'] = int(d['local_mpi'])
-        save_gui_cfg(proj, cfg)
-        return ok()
-    except Exception as e:
-        return err(e)
-
-
-@app.route('/api/instr', methods=['POST'])
-def api_instr():
-    d = request.json or {}
-    try:
-        proj = proj_path(d.get('project'))
-        new = d.get('text', '')
-        tmp = instr_path(proj) + '.check'
-        open(tmp, 'w').write(new)
-        try:
-            fa.parse_instructions(tmp)
-        except SystemExit as e:
-            return err(f'not saved: {e}')
-        finally:
-            os.remove(tmp)
-        write_instr(proj, new)
-        return ok()
-    except Exception as e:
-        return err(e)
-
-
-@app.route('/api/params')
-def api_params():
-    try:
-        proj = proj_path(request.args.get('project'))
-        p, notes = params_now(proj)
-        return ok(params=p, notes=notes, tc=tc_params_now(proj))
-    except SystemExit as e:
-        return err(f'{e}')
-    except Exception as e:
-        return err(e, 500)
-
-
-@app.route('/api/save_params', methods=['POST'])
-def api_save_params():
-    """Files changed from the generated ones are kept as blocks of the instruction file (the agent writes
-    them as they are); a file equal to the generated one removes its block."""
-    d = request.json or {}
-    try:
-        proj = proj_path(d.get('project'))
-        t = read_instr(proj)
-        saved = []
-        if 'params' in d:
-            gen, _ = generated_params(proj)
-            for n, text in d['params'].items():
-                if n not in PARAMS:
-                    continue
-                same = text.strip() == gen[n].strip()
-                t = set_block(t, n, None if same else text)
-                if not same:
-                    saved.append(n)
-        if 'tc' in d:
-            gen = tc_params_now(proj)['generated']
-            text = d['tc']
-            same = text.strip() == gen.strip()
-            t = set_block(t, 'thermacond_params', None if same else text)
-            job = text.splitlines()[7].split()[0] if len(text.splitlines()) > 7 else '0'
-            t = set_keyword(t, 'THERMACOND_JOB', job)       # line 8 decides; the keyword would win otherwise
-            if not same:
-                saved.append('thermacond_params')
-        tmp = instr_path(proj) + '.check'
-        open(tmp, 'w').write(t)
-        try:
-            fa.parse_instructions(tmp)
-        except SystemExit as e:
-            return err(f'not saved: {e}')
-        finally:
-            os.remove(tmp)
-        write_instr(proj, t)
-        cfg = gui_cfg(proj)
-        cfg['params_saved'] = time.time()
-        save_gui_cfg(proj, cfg)
-        return ok(saved=saved)
-    except Exception as e:
-        return err(e)
 
 
 @app.route('/api/file')
@@ -795,204 +1613,382 @@ HTML = r"""<!DOCTYPE html>
 --term-bg:#0f172a;--term-fg:#e2e8f0;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--accent);color:#fff;padding:12px 24px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-header h1{font-size:20px}header span{font-size:13px;opacity:.8}
-.wrap{display:flex;gap:18px;padding:18px;max-width:1500px;margin:0 auto;align-items:flex-start}
-.guide{width:330px;flex:none;position:sticky;top:12px}
-.mainp{flex:1;min-width:0}
-.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:16px}
-.ct{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--sub);margin-bottom:10px}
-.step{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--border)}
-.step:last-child{border:none}.dot{width:22px;height:22px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:700}
-.done .dot{background:var(--ok)}.waiting .dot{background:var(--warn)}.failed .dot{background:var(--bad)}.next .dot{background:var(--accent)}.later .dot{background:#cbd5e1}
-.step b{font-size:13.5px}.step small{display:block;color:var(--sub);font-size:12px}
-.advice{background:var(--accent-light);border-radius:8px;padding:10px;font-size:13px}.advice p{margin:4px 0}
-.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:12px}
-.tab{padding:7px 14px;border:1px solid var(--border);border-radius:8px;background:#fff;cursor:pointer;font-weight:600;color:var(--sub)}
-.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
-.pane{display:none}.pane.on{display:block}
+header{background:var(--accent);color:#fff;padding:10px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header h1{font-size:19px}header .v{font-size:12.5px;opacity:.8}
+nav{display:flex;gap:6px;margin-left:12px}
+nav a{color:#fff;text-decoration:none;padding:6px 14px;border-radius:18px;background:rgba(255,255,255,.12);font-weight:600;font-size:13.5px;cursor:pointer}
+nav a.on{background:#fff;color:var(--accent)}nav a b{display:inline-block;width:20px;height:20px;border-radius:50%;background:rgba(255,255,255,.25);text-align:center;line-height:20px;margin-right:6px;font-size:12px}
+nav a.on b{background:var(--accent);color:#fff}
+#hdrproj{margin-left:auto;font-size:13px;opacity:.9}
+.page{display:none;max-width:1180px;margin:0 auto;padding:18px 18px 90px}.page.on{display:block}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:14px}
+.ct{font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--accent);margin-bottom:8px}
+.ct small{font-weight:400;color:var(--sub);margin-left:8px}
 label{font-size:12.5px;color:var(--sub);display:block;margin-bottom:2px}
-input,select,textarea{font:13px system-ui;border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%;background:#fff}
+input,select,textarea{font:13px system-ui;border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%;background:#fff;color:var(--text)}
+input:disabled,select:disabled,textarea:disabled{background:#f1f5f9;color:#64748b}
+input[type=radio],input[type=checkbox]{width:auto;margin-right:6px;vertical-align:-1px}
 textarea{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.45}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 14px}
-.btn{padding:7px 16px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;margin:4px 6px 4px 0}
-.btn.p{background:var(--accent);color:#fff;border-color:var(--accent)}.btn:disabled{opacity:.45;cursor:default}
-.term{background:var(--term-bg);color:var(--term-fg);font:12px ui-monospace,Menlo,monospace;padding:10px;border-radius:8px;max-height:460px;overflow:auto;white-space:pre-wrap}
-.note{font-size:12.5px;color:var(--warn);margin:6px 0}.muted{color:var(--sub);font-size:12.5px}
-.ptabs .tab{font-size:12.5px;padding:5px 10px}
-iframe{width:100%;height:640px;border:1px solid var(--border);border-radius:8px}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px}
+.btn{padding:7px 16px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;margin:4px 6px 4px 0;color:var(--text)}
+.btn.p{background:var(--accent);color:#fff;border-color:var(--accent)}.btn.big{padding:10px 22px;font-size:15px}
+.btn.danger{color:var(--bad);border-color:#fecaca}.btn:disabled{opacity:.45;cursor:default}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.opt{border:2px solid var(--border);border-radius:10px;padding:12px 14px;cursor:pointer;background:#fff}
+.opt.on{border-color:var(--accent);background:var(--accent-light)}.opt b{font-size:15px}.opt p{color:var(--sub);font-size:12.5px;margin-top:4px}
+.radios label{display:block;color:var(--text);font-size:13px;margin:3px 0;cursor:pointer}
+.radios label small{color:var(--sub)}
+.muted{color:var(--sub);font-size:12.5px}.note{font-size:12.5px;color:var(--warn);margin:4px 0}
+.err{color:var(--bad);font-size:13px;margin:4px 0;white-space:pre-wrap}
+.lock{font-size:11.5px;color:var(--warn)}
+.checks div{padding:3px 0;font-size:13px}.checks .y{color:var(--ok)}.checks .n{color:var(--bad)}.checks .q{color:var(--sub)}
+details{margin-top:8px}summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}
+.summary{background:var(--accent-light);border-radius:8px;padding:8px 12px;font-size:13px;margin-top:8px}
+.foot{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--border);padding:10px 24px;display:flex;gap:10px;align-items:center;z-index:5}
+.foot .info{flex:1;font-size:13px;color:var(--sub)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
+.tab{padding:4px 10px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;color:var(--sub);font-size:12.5px}
+.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.term{background:var(--term-bg);color:var(--term-fg);font:12px ui-monospace,Menlo,monospace;padding:10px;border-radius:8px;height:380px;overflow:auto;white-space:pre-wrap}
+.banner{border-radius:10px;padding:14px 18px;margin-bottom:14px;border:1px solid var(--border);background:#fff}
+.banner h2{font-size:17px;margin-bottom:4px}.banner p{white-space:pre-wrap;font-size:13.5px}
+.banner.running,.banner.jobs{border-left:6px solid var(--accent)}.banner.bundle,.banner.waiting,.banner.stopped{border-left:6px solid var(--warn)}
+.banner.failed{border-left:6px solid var(--bad)}.banner.done{border-left:6px solid var(--ok)}.banner.new{border-left:6px solid #94a3b8}
+.two{display:grid;grid-template-columns:340px 1fr;gap:14px}
+.step{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--border)}.step:last-child{border:none}
+.dot{width:20px;height:20px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;background:#cbd5e1}
+.done .dot,.provided .dot{background:var(--ok)}.running .dot{background:var(--accent)}.waiting .dot{background:var(--warn)}.failed .dot{background:var(--bad)}.skipped .dot{background:#94a3b8}
+.step b{font-size:13px}.step small{display:block;color:var(--sub);font-size:11.5px;white-space:pre-wrap;max-height:90px;overflow:auto}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;background:var(--accent-light);color:var(--accent);font-size:12px;font-weight:600}
-@media(max-width:900px){.wrap{flex-direction:column}.guide{width:100%;position:static}}
+iframe{width:100%;height:640px;border:1px solid var(--border);border-radius:8px;margin-top:8px}
+table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 0}
+@media(max-width:900px){.two{grid-template-columns:1fr}}
 </style></head><body>
-<header><h1>ALADYN GUI</h1><span>FOCEX · SC-SNAPS · THERMACOND — v__VERSION__</span><span id="hdrproj"></span></header>
-<div class="wrap">
-<aside class="guide">
- <div class="card"><div class="ct">Guide: steps in order</div><div id="steps"><p class="muted">Open or create a project.</p></div></div>
- <div class="card"><div class="ct">What to do next</div><div class="advice" id="advice"><p>Create a project from a POSCAR (Projects tab), or open one.</p></div></div>
-</aside>
-<main class="mainp">
-<div class="tabs" id="tabs"></div>
+<header><h1>ALADYN GUI</h1><span class="v">FOCEX · SC-SNAPS · THERMACOND — v__VERSION__</span>
+<nav><a id="n-sys" onclick="go('sys')"><b>1</b>System</a><a id="n-calc" onclick="go('calc')"><b>2</b>Calculation</a><a id="n-prog" onclick="go('prog')"><b>3</b>Progress and results</a></nav>
+<span id="hdrproj"></span></header>
 
-<section class="pane" id="p-projects">
- <div class="card"><div class="ct">Open a project</div>
-  <p class="muted">Working folder: __WORKDIR__</p>
-  <div class="row"><div style="flex:1"><select id="plist"></select></div><button class="btn p" onclick="openProj()">Open</button></div>
- </div>
- <div class="card"><div class="ct">New project from a POSCAR</div>
+<!-- ───────────────────────── page 1: system ───────────────────────── -->
+<section class="page" id="p-sys">
+ <div class="card"><div class="ct">Where do the calculations run?</div>
+  <div class="opts">
+   <div class="opt" id="o-workstation" onclick="setMode('workstation')"><b>This workstation</b>
+    <p>VASP, FOCEX and THERMACOND run on this computer, one step after the other, until the end.</p></div>
+   <div class="opt" id="o-slurm" onclick="setMode('slurm')"><b>HPC cluster (SLURM)</b>
+    <p>Every DFT stage and THERMACOND run as SLURM jobs. When this GUI runs on the cluster (login node, through an ssh
+    tunnel) it submits them and goes on by itself when they are done; elsewhere it makes bundles to run there.</p></div>
+  </div></div>
+
+ <div class="card" id="c-ws"><div class="ct">This workstation</div>
   <div class="grid">
-   <div><label>Project name</label><input id="n_name" placeholder="e.g. Cu2O"></div>
-   <div><label>Functional</label><select id="n_functional"><option>R2SCAN</option><option>PBE</option><option>PBEsol</option><option>LDA</option><option>HSE06</option></select></div>
-   <div><label>Accuracy</label><select id="n_accuracy"><option>Accurate</option><option>Normal</option></select></div>
-   <div><label>DFPT (Born charges)</label><select id="n_dfpt"><option>auto</option><option>on</option><option>off</option></select></div>
-   <div><label>DFT code</label><select id="n_code"><option value="vasp">VASP</option><option disabled>Quantum ESPRESSO (later)</option><option disabled>SIESTA (later)</option></select></div>
-   <div><label>Force-constant ranks</label><select id="n_ranks"><option value="1 1 1 0 0 0 0 0">harmonic + cubic (THERMACOND)</option><option value="1 1 0 0 0 0 0 0">harmonic only</option><option value="1 1 1 1 0 0 0 0">harmonic + cubic + quartic</option></select></div>
-   <div><label>Shells for ranks 2..8 (RANGE)</label><input id="n_range" value="6 2 1 0 0 0 0"></div>
-   <div><label>Supercell</label><input id="n_supercell" value="SMALL" title="SMALL, LARGE or 9 integers"></div>
-   <div><label>Snapshots</label><input id="n_snapshots" value="50"></div>
-   <div><label>Temperature (K, empty: tuned)</label><input id="n_temperature"></div>
-   <div><label>THERMACOND job</label><select id="n_tc"><option value="0">0 none</option><option value="1">1 linewidths</option><option value="2">2 kappa, direct</option><option value="3">3 kappa, iterative</option></select></div>
-   <div><label>MPI ranks here (this computer)</label><input id="n_mpi" value="8"></div>
+   <div><label>VASP command (vasp_std)</label><input id="y_vasp_exec"></div>
+   <div><label>VASP version</label><select id="y_vasp_version"><option value="">read from the binary</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
+   <div><label>MPI launcher (the rank count follows it)</label><input id="y_mpi_launch"></div>
+   <div><label>MPI ranks (cores: <span id="y_cores"></span>)</label><input id="y_ranks"></div>
+   <div><label>THERMACOND binary</label><input id="y_tcond_x"></div>
+  </div></div>
+
+ <div class="card" id="c-slurm"><div class="ct">The cluster</div>
+  <p class="muted" id="y_sbatch"></p>
+  <div class="grid">
+   <div><label>Account (allocation)</label><input id="h_account"></div>
+   <div><label>Partition</label><input id="h_partition"></div>
+   <div><label>Nodes per VASP job</label><input id="h_nodes"></div>
+   <div><label>Tasks (MPI ranks) per node</label><input id="h_ntasks_per_node"></div>
+   <div><label>Walltime of a VASP job</label><input id="h_time"></div>
+   <div><label>Walltime of THERMACOND</label><input id="h_time_thermacond"></div>
+   <div><label>Memory (optional, e.g. 64G)</label><input id="h_mem"></div>
+   <div><label>MPI launcher (srun or mpirun)</label><input id="h_mpi_cmd"></div>
+   <div><label>VASP command on the cluster</label><input id="h_vasp_exec"></div>
+   <div><label>VASP version on the cluster</label><select id="y_vasp_version2"><option value="">unknown</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
+   <div><label>THERMACOND binary on the cluster</label><input id="h_tcond_exec"></div>
+   <div><label>python3 on the cluster</label><input id="h_python"></div>
+   <div><label>Jobs</label><select id="y_submit"><option value="auto">submit from here when sbatch is here, else bundles</option><option value="bundle">always bundles</option></select></div>
   </div>
-  <div style="margin-top:10px"><label>POSCAR (paste, or choose a file)</label><input type="file" id="n_file" onchange="readPos()"><textarea id="n_poscar" rows="10" placeholder="POSCAR"></textarea></div>
-  <div style="margin-top:8px"><label><input type="checkbox" id="n_relaxed" style="width:auto"> This POSCAR is already relaxed with these same DFT settings (skip the relaxation)</label></div>
-  <div style="margin-top:8px"><label>More instruction lines (VASP-Flow keywords such as MAGMOM, GGA_U, ENCUT; INCAR blocks) — optional</label><textarea id="n_extra" rows="3"></textarea></div>
-  <button class="btn p" onclick="newProj()">Create project</button><span id="n_msg" class="muted"></span>
+  <div class="grid" style="margin-top:8px;grid-template-columns:1fr 1fr">
+   <div><label>Lines run before VASP / THERMACOND in every job (module load ...)</label><textarea id="h_modules" rows="3"></textarea></div>
+   <div><label>More #SBATCH lines (optional)</label><textarea id="h_extra_sbatch" rows="3"></textarea></div>
+  </div></div>
+
+ <div class="card"><div class="ct">Here (where this GUI runs)</div>
+  <div class="grid">
+   <div><label>POTCAR library (VASP_POTCAR_DIR)</label><input id="y_potcar_dir"></div>
+   <div><label>FOCEX</label><input id="y_focex_x"></div>
+   <div><label>SC-SNAPS</label><input id="y_sc_snaps_x"></div>
+   <div><label>read_outcar</label><input id="y_read_outcar_x"></div>
+  </div>
+  <p class="muted" style="margin-top:6px">The POTCAR is built here and FOCEX runs here (on a cluster: on the login node, 4 threads).</p></div>
+
+ <div class="card"><div class="ct">Check <small id="y_file"></small></div><div class="checks" id="y_checks"></div><div class="err" id="y_err"></div></div>
+ <div class="foot"><span class="info" id="y_info"></span>
+  <button class="btn" onclick="saveSystem(false)">Save</button><button class="btn p big" onclick="saveSystem(true)">Save and go on →</button></div>
+</section>
+
+<!-- ───────────────────────── page 2: calculation ───────────────────────── -->
+<section class="page" id="p-calc">
+ <div class="card"><div class="ct">Project</div>
+  <div class="grid">
+   <div><label>Open</label><select id="plist" onchange="pickProject()"></select></div>
+   <div><label>Name (the folder in __WORKDIR__)</label><input id="s_name" placeholder="e.g. AlAs"></div>
+  </div><div id="c_notes"></div></div>
+
+ <div class="card"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
+  <div class="grid" style="grid-template-columns:2fr 1fr">
+   <div><label>POSCAR (choose a file or paste)</label><input type="file" id="s_file" onchange="readPos()" data-f="poscar">
+    <textarea id="s_poscar" rows="9" placeholder="POSCAR" oninput="poscarChanged()" data-f="poscar"></textarea></div>
+   <div><div id="s_info" class="muted">The structure is read as you paste it.</div>
+    <label style="margin-top:10px"><input type="checkbox" id="s_relaxed" data-f="relaxed">Already relaxed with these same settings (skip the relaxation)</label></div>
+  </div></div>
+
+ <div class="card"><div class="ct">2 · VASP: relaxation, SCF, DFPT</div>
+  <div class="grid">
+   <div><label>Functional <span class="lock" id="lk_functional"></span></label><select id="s_functional" data-f="functional"><option>R2SCAN</option><option>PBEsol</option><option>PBE</option><option>LDA</option><option>HSE06</option></select><div class="note" id="s_fnote"></div></div>
+   <div><label>Accuracy</label><select id="s_accuracy" data-f="accuracy"><option value="Accurate">Accurate (ENCUT 600 eV, EDIFF 1E-7)</option><option value="Normal">Normal (450 eV, 1E-6)</option></select></div>
+   <div><label>k-mesh of relaxation and SCF</label><select id="s_kmesh" data-f="kmesh" onchange="kmeshUi()"><option value="coarse">coarse (1000 k-points per atom)</option><option value="fine">fine (6000; metals)</option><option value="custom">n1 n2 n3 ...</option></select>
+    <input id="s_kmesh_c" placeholder="8 8 8" style="display:none;margin-top:4px" data-f="kmesh"><div class="muted" id="s_khint"></div></div>
+  </div>
+  <div style="margin-top:10px"><label>Born charges and ε∞ (LO-TO splitting of polar crystals) <span class="lock" id="lk_born"></span></label>
+   <div class="radios" id="s_born">
+    <label><input type="radio" name="born" value="auto" data-f="born">from DFPT when the SCF shows a band gap <small>(default)</small></label>
+    <label><input type="radio" name="born" value="on" data-f="born">from DFPT always</label>
+    <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
+    <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
+   </div></div>
+  <details id="d_incar"><summary>INCAR tags and KPOINTS of each step (optional)</summary>
+   <p class="muted" style="margin:6px 0">TAG = value lines added to (or replacing) the generated INCAR. Tags such as MAGMOM, ISPIN, LDAU* given in any box apply to every step.</p>
+   <div class="grid" style="grid-template-columns:1fr 1fr">
+    <div><label>every step <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="3" data-f="incar_all" placeholder="e.g. ISPIN = 2"></textarea></div>
+    <div><label>relaxation <span class="lock" id="lk_incar_relax"></span></label><textarea id="s_incar_relax" rows="3" data-f="incar_relax" placeholder="e.g. ISIF = 3"></textarea></div>
+    <div><label>SCF <span class="lock" id="lk_incar_scf"></span></label><textarea id="s_incar_scf" rows="3" data-f="incar_scf"></textarea></div>
+    <div><label>DFPT <span class="lock" id="lk_incar_dfpt"></span></label><textarea id="s_incar_dfpt" rows="3" data-f="incar_dfpt"></textarea></div>
+    <div><label>supercell snapshots <span class="lock" id="lk_incar_snaps"></span></label><textarea id="s_incar_snaps" rows="3" data-f="incar_snaps"></textarea></div>
+    <div><label>KPOINTS of the supercells (whole file; empty: commensurate with the primitive mesh)</label><textarea id="s_kpoints_snaps" rows="3" data-f="kpoints_snaps"></textarea></div>
+   </div>
+   <details><summary>the relaxation's INCAR and KPOINTS as generated</summary><p class="muted" id="pv_later" style="margin:6px 0"></p>
+    <div class="grid" style="grid-template-columns:1fr 1fr"><textarea id="pv_incar" rows="14" readonly></textarea><textarea id="pv_kpoints" rows="14" readonly></textarea></div></details>
+  </details></div>
+
+ <div class="card"><div class="ct">3 · What to compute</div>
+  <div class="opts">
+   <div class="opt" id="o-focex" onclick="setJob('focex')"><b>FOCEX</b><p>Force constants, phonon bands and DOS, Grüneisen parameters, elastic constants, thermodynamics.</p></div>
+   <div class="opt" id="o-focex_tc" onclick="setJob('focex_tc')"><b>FOCEX + THERMACOND</b><p>All of FOCEX, then the phonon linewidths and the lattice thermal conductivity (needs the cubic force constants).</p></div>
+  </div></div>
+
+ <div class="card"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
+  <div class="grid">
+   <div><label>Supercell <span class="lock" id="lk_supercell"></span></label><select id="s_supercell" data-f="supercell" onchange="scUi()"></select>
+    <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell"></div>
+   <div><label>Snapshots <span class="lock" id="lk_snapshots"></span></label><input id="s_snapshots" data-f="snapshots" oninput="this.dataset.user=1;eqHint()"><div class="muted" id="s_snhint"></div></div>
+   <div><label>Force constants</label><select id="s_ranks" data-f="ranks" onchange="eqHint()"><option value="1 1 0 0 0 0 0 0">harmonic</option><option value="1 1 1 0 0 0 0 0">harmonic + cubic</option><option value="1 1 1 1 0 0 0 0">harmonic + cubic + quartic</option></select></div>
+   <div><label>Neighbour shells for ranks 2..8</label><input id="s_range" data-f="range"></div>
+  </div>
+  <div style="margin-top:8px"><label>Displacements of the snapshots <span class="lock" id="lk_disp_mode"></span></label>
+   <div class="radios"><label><input type="radio" name="disp_mode" value="target" data-f="disp_mode">rms displacement <input id="s_disp_target" data-f="disp_target" style="width:80px"> Å <small>(the temperature is tuned to it; default 0.02 Å)</small></label>
+   <label><input type="radio" name="disp_mode" value="temperature" data-f="disp_mode">temperature <input id="s_temperature" data-f="temperature" style="width:80px"> K <small>(effective phonons at that temperature)</small></label></div></div>
+  <details><summary>more: FC2 range</summary><div class="grid" style="margin-top:6px"><div><label>FC2 range (0: from the supercell)</label><input id="s_fc2range" data-f="fc2range"></div></div></details>
+  <div style="margin-top:10px"><div class="ct" style="margin-bottom:2px">The five FOCEX input files <small>as FOCEX will read them; edit what you need</small></div>
+   <div id="f_none" class="muted">They appear once the project exists: <button class="btn" onclick="save(false)">Create the project and show them</button></div>
+   <div id="f_box" style="display:none"><div id="f_notes"></div><div class="tabs" id="f_tabs"></div>
+    <textarea id="f_text" rows="20" spellcheck="false"></textarea>
+    <div><span class="pill" id="f_src"></span> <button class="btn" onclick="resetFile()">Back to the generated file</button>
+    <span class="muted">structure.params takes the relaxed cell after the relaxation and dielectric.params the DFPT result; your other lines stay.</span></div></div>
+  </div></div>
+
+ <div class="card" id="c-tc"><div class="ct">5 · THERMACOND</div>
+  <div class="radios"><label><input type="radio" name="tc_job" value="3">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
+   <label><input type="radio" name="tc_job" value="2">thermal conductivity: RTA and full (direct) solution</label>
+   <label><input type="radio" name="tc_job" value="1">phonon linewidths on the band path only</label></div>
+  <div class="grid" style="margin-top:8px">
+   <div><label>q mesh (empty: that of FOCEX's latdyn.params)</label><input id="s_tc_mesh" placeholder="e.g. 8 8 8"></div>
+   <div><label>Temperatures Tmin Tmax number (empty: line 6 of latdyn.params)</label><input id="s_tc_T" placeholder="e.g. 100 900 9"></div>
+   <div><label>Solver (latdyn line 9; empty = 0)</label><input id="s_tc_solver" placeholder="job 3: 0 iteration, 2 GMRES"></div>
+  </div>
+  <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>
  </div>
- <div class="card"><div class="ct">New project from the open one</div>
-  <p class="muted">Keeps the relaxed cell, SCF and DFPT; the snapshots are made again. Another supercell (a FORCEDISP2) is a separate project.</p>
-  <div class="grid"><div><label>New name</label><input id="c_name"></div><div><label>Temperature</label><input id="c_temperature"></div>
-  <div><label>Supercell</label><input id="c_supercell"></div><div><label>Snapshots</label><input id="c_snapshots"></div></div>
-  <button class="btn" onclick="cloneProj()">Create</button><span id="c_msg" class="muted"></span>
+
+ <div class="card"><details><summary>Advanced: your own instruction lines</summary>
+  <p class="muted" style="margin:6px 0">Any keyword of the FOCEX agent or VASP-Flow (MAGMOM, GGA_U, ENCUT, LASSO_RATIO, ...), one per line.</p>
+  <textarea id="s_extra" rows="4" data-f="extra"></textarea></details></div>
+
+ <div class="foot"><span class="info" id="c_run"></span><span class="err" id="c_err"></span>
+  <button class="btn" onclick="save(false)">Save</button><button class="btn p big" onclick="save(true)">Save and start ▶</button></div>
+</section>
+
+<!-- ───────────────────────── page 3: progress ───────────────────────── -->
+<section class="page" id="p-prog">
+ <div id="g_none" class="card muted">No project open: choose one on the Calculation page.</div>
+ <div id="g_box" style="display:none">
+ <div class="banner" id="g_banner"><h2 id="g_title"></h2><p id="g_text"></p><div id="g_btns" style="margin-top:8px"></div>
+  <div id="g_imp" style="display:none;margin-top:8px"><label>results_*.tar.gz made by ./pack_results.sh on the cluster</label>
+   <div style="display:flex;gap:8px"><input type="file" id="g_file" style="flex:1"><button class="btn p" onclick="imp()">Import results</button></div></div>
+  <div class="muted" id="g_msg" style="margin-top:6px"></div></div>
+ <div class="two">
+  <div class="card"><div class="ct">Steps</div><div id="g_steps"></div></div>
+  <div class="card"><div class="tabs"><div class="tab on" id="lt-job" onclick="logTab('job')">Output of the run</div><div class="tab" id="lt-rep" onclick="logTab('rep')">report.log</div><div class="tab" id="lt-ins" onclick="logTab('ins')">Instruction file</div></div>
+   <div class="term" id="g_log">—</div></div>
+ </div>
+ <div class="card"><div class="ct">Results</div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none"></iframe><div id="g_hist"></div></div>
+ <div class="card"><details id="g_files"><summary>The input files as FOCEX reads them now</summary><div id="gf_notes"></div><div class="tabs" id="gf_tabs"></div><textarea id="gf_text" rows="18" readonly></textarea></details>
+  <details><summary>More</summary>
+   <p style="margin-top:6px"><button class="btn" onclick="act('rerun_focex')">Run FOCEX again (and THERMACOND)</button><button class="btn" onclick="act('rerun_thermacond')">Run THERMACOND again</button>
+   <span class="muted">after changing the FOCEX files or THERMACOND options on the Calculation page</span></p>
+   <div class="grid" style="margin-top:8px"><div><label>New project from this one (keeps relaxation, SCF, DFPT): name</label><input id="k_name"></div>
+    <div><label>Supercell</label><input id="k_supercell" placeholder="SMALL, LARGE or 9 integers"></div><div><label>Snapshots</label><input id="k_snapshots"></div>
+    <div><label>Temperature (K)</label><input id="k_temperature"></div></div>
+   <button class="btn" onclick="cloneProj()">Create it</button><span class="muted" id="k_msg"></span>
+   <p class="muted" style="margin-top:8px">Explanation of a failure and a fix script: <code id="g_diag"></code></p></details></div>
  </div>
 </section>
 
-<section class="pane" id="p-run">
- <div class="card"><div class="ct">Run the next step</div>
-  <p id="runinfo" class="muted"></p>
-  <button class="btn p" onclick="act('continue')" title="runs the next steps that are quick here (POSCAR0, snapshots, folders, collect after import), stops at DFT runs and before FOCEX">Continue</button>
-  <button class="btn" onclick="act('run_here')" title="the next DFT stage runs on this computer">Run here</button>
-  <button class="btn" onclick="act('bundle')" title="the next DFT stage as a .tar.gz with SLURM scripts">Make bundle</button>
-  <button class="btn" id="b_submit" onclick="act('submit')" title="sbatch on this machine (the GUI runs on the cluster)">Submit here</button>
-  <button class="btn" id="b_skip" onclick="skipRelax()">Skip: POSCAR is relaxed</button>
-  <div style="margin-top:8px"><label>Import results (results_*.tar.gz made by pack_results.sh on the cluster)</label>
-   <div class="row"><input type="file" id="imp" style="flex:1"><button class="btn" onclick="imp()">Import results</button></div></div>
-  <div id="bundles" style="margin-top:8px"></div>
- </div>
- <div class="card"><div class="ct">Cluster (SLURM) settings for bundles and "Submit here"</div>
-  <div class="grid" id="hpcgrid"></div>
-  <div style="margin-top:8px"><label>Lines run before VASP / THERMACOND in every job (module load ...)</label><textarea id="h_modules" rows="2"></textarea></div>
-  <div style="margin-top:8px"><label>More #SBATCH lines</label><textarea id="h_extra_sbatch" rows="2"></textarea></div>
-  <button class="btn" onclick="saveHpc()">Save settings</button><span id="h_msg" class="muted"></span>
-  <p class="muted">The POTCAR is built here (VASP_POTCAR_DIR) and goes into the bundle. VASP ranks for KPAR: nodes × tasks per node for bundles, "MPI ranks here" for runs here.</p>
- </div>
-</section>
-
-<section class="pane" id="p-snaps">
- <div class="card"><div class="ct">Snapshots (SC-SNAPS)</div><div id="snapinfo" class="muted">Not made yet.</div>
-  <div class="row" id="hists"></div></div>
-</section>
-
-<section class="pane" id="p-params">
- <div class="card"><div class="ct">FOCEX input files</div>
-  <p class="muted">Generated from the structure; every line has a comment after the values. Lines marked PLACEHOLDER need your input or are filled in by a later step. Changed files are kept in the instruction file and used as they are.</p>
-  <div id="pnotes"></div>
-  <div class="tabs ptabs" id="ptabs"></div>
-  <textarea id="ptext" rows="24" spellcheck="false"></textarea>
-  <div><span class="pill" id="psrc"></span>
-  <button class="btn" onclick="resetParam()">Back to the generated file</button>
-  <button class="btn p" onclick="saveParams()">Save all</button>
-  <button class="btn p" onclick="saveParams(true)">Save and run FOCEX</button><span id="p_msg" class="muted"></span></div>
- </div>
-</section>
-
-<section class="pane" id="p-results">
- <div class="card"><div class="ct">FOCEX and THERMACOND results</div><div id="pdflist" class="muted">No plots yet.</div><iframe id="pdfview" style="display:none"></iframe></div>
-</section>
-
-<section class="pane" id="p-tc">
- <div class="card"><div class="ct">THERMACOND: latdyn.params of 07_thermacond</div>
-  <p class="muted">Line 8 chooses the job (0 none, 1 linewidths, 2 kappa direct, 3 kappa iterative); line 1 the q mesh; line 6 the temperatures.</p>
-  <textarea id="tctext" rows="16" spellcheck="false"></textarea><span class="pill" id="tcsrc"></span>
-  <div><button class="btn" onclick="saveTc()">Save</button>
-  <button class="btn p" onclick="saveTc('tc_here')">Save and run here</button>
-  <button class="btn" onclick="saveTc('tc_bundle')">Save and make bundle</button>
-  <button class="btn" id="b_tcsub" onclick="saveTc('tc_submit')">Save and submit here</button><span id="tc_msg" class="muted"></span></div>
- </div>
-</section>
-
-<section class="pane" id="p-setup">
- <div class="card"><div class="ct">Instruction file (advanced)</div>
-  <p class="muted">All settings of the project; the keywords are explained in the focex-agent manual.</p>
-  <textarea id="instr" rows="26" spellcheck="false"></textarea>
-  <button class="btn p" onclick="saveInstr()">Save</button><span id="i_msg" class="muted"></span></div>
-</section>
-
-<section class="pane" id="p-log">
- <div class="card"><div class="ct">Job output</div><div class="term" id="joblog">—</div></div>
- <div class="card"><div class="ct">report.log (one entry per task)</div><div class="term" id="report">—</div></div>
-</section>
-</main></div>
 <script>
-const TABS=[['projects','Projects'],['run','Run'],['snaps','Snapshots'],['params','Params'],['results','Results'],['tc','THERMACOND'],['setup','Setup'],['log','Log']];
-const HPCF=[['partition','Partition'],['account','Account'],['nodes','Nodes'],['ntasks_per_node','Tasks per node'],['time','Walltime (VASP)'],
- ['time_thermacond','Walltime (THERMACOND)'],['mem','Memory (optional)'],['mpi_cmd','MPI launcher (srun or mpirun)'],['vasp_exec','VASP binary on the cluster'],
- ['tcond_exec','THERMACOND binary on the cluster'],['python','python3 on the cluster']];
-let P=null,S=null,PAR=null,cur='structure_params',timer=null;
 const $=id=>document.getElementById(id);
-function tabs(){ $('tabs').innerHTML=TABS.map(([k,t])=>`<div class="tab" id="t-${k}" onclick="show('${k}')">${t}</div>`).join('');
- $('hpcgrid').innerHTML=HPCF.map(([k,t])=>`<div><label>${t}</label><input id="h_${k}"></div>`).join('')+`<div><label>MPI ranks here (this computer)</label><input id="h_local_mpi"></div>`; }
-function show(k){document.querySelectorAll('.pane').forEach(e=>e.classList.remove('on'));document.querySelectorAll('.tab').forEach(e=>e.classList.remove('on'));
- $('p-'+k).classList.add('on');$('t-'+k).classList.add('on'); if(k==='params'||k==='tc') loadParams();}
-async function api(u,o){const r=await fetch(u,o);let j;try{j=await r.json()}catch(e){j={ok:false,error:'HTTP '+r.status}} return j;}
+let SYS=null,P=null,INFO=null,PAR=null,CUR='structure_params',LOCKS={},PAGE='sys',timer=null,STAT=null,LOGTAB='job',GF=null,GCUR='structure_params',inspT=null;
+async function api(u,o){try{const r=await fetch(u,o);try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}}}catch(e){return {ok:false,error:'no answer from the GUI ('+e+')'}}}
 const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
-async function projects(){const j=await api('/api/projects');$('plist').innerHTML=j.projects.map(p=>`<option value="${p.path}">${p.name}</option>`).join('');}
-function readPos(){const f=$('n_file').files[0];if(!f)return;f.text().then(t=>{$('n_poscar').value=t;if(!$('n_name').value)$('n_name').value=f.name.replace(/\.(vasp|poscar)$/i,'');});}
-async function newProj(){$('n_msg').textContent=' setting up (POTCAR, k-mesh, relaxation inputs) ...';
- const b={name:$('n_name').value,poscar:$('n_poscar').value,functional:$('n_functional').value,accuracy:$('n_accuracy').value,dfpt:$('n_dfpt').value,
- ranks:$('n_ranks').value,range:$('n_range').value,supercell:$('n_supercell').value,snapshots:$('n_snapshots').value,temperature:$('n_temperature').value,
- tc_job:$('n_tc').value,local_mpi:$('n_mpi').value,relaxed:$('n_relaxed').checked,extra:$('n_extra').value};
- const j=await post('/api/new_project',b); if(!j.ok){$('n_msg').textContent=' '+j.error;return;}
- $('n_msg').textContent=' created '+j.project; await projects(); P=j.project; refresh(); show('run');}
-async function cloneProj(){if(!P)return;const j=await post('/api/clone',{project:P,name:$('c_name').value,temperature:$('c_temperature').value,supercell:$('c_supercell').value,snapshots:$('c_snapshots').value});
- $('c_msg').textContent=j.ok?' created '+j.project:' '+j.error; if(j.ok){await projects();P=j.project;refresh();}}
-function openProj(){P=$('plist').value;PAR=null;refresh();show('run');}
-async function refresh(){ if(!P) return; const j=await api('/api/status?project='+encodeURIComponent(P)); if(!j.ok){$('advice').innerHTML='<p>'+j.error+'</p>';return;}
- S=j; $('hdrproj').textContent='project: '+j.project;
- $('steps').innerHTML=j.guide.steps.map((s,i)=>`<div class="step ${s.status}"><div class="dot">${s.status==='done'?'✓':i+1}</div><div><b>${s.title}</b> <span class="muted">${s.status}</span><small>${s.what}${s.detail?' — '+s.detail:''}</small></div></div>`).join('');
- $('advice').innerHTML=j.guide.advice.map(a=>`<p>${esc(a)}</p>`).join('');
- $('joblog').textContent=(j.job.lines||[]).join('\n')+(j.job.result?'\n=> '+j.job.result:'')||'—'; $('report').textContent=j.report.join('\n');
- const t=$('report');t.scrollTop=t.scrollHeight; const jl=$('joblog'); jl.scrollTop=jl.scrollHeight;
- $('b_submit').disabled=!j.sbatch; $('b_tcsub').disabled=!j.sbatch; $('b_skip').disabled=!!(j.state.done||{}).relax;
- const w=j.state.waiting; $('runinfo').textContent=(j.job.running?'Running: '+j.job.kind+' ... ':'')+(w?`Waiting: ${w.task}, ${w.dirs.length} folder(s) ready (${w.dirs.slice(0,3).join(', ')}${w.dirs.length>3?' ...':''}).`:'')+(j.potcar?'':' No POTCAR in the project: put one there.');
- $('bundles').innerHTML=j.bundles.length?'Bundles: '+j.bundles.map(b=>`<a href="/api/file?download=1&project=${encodeURIComponent(P)}&path=${encodeURIComponent(b)}">${b.split('/').pop()}</a>`).join(' · '):'';
- for(const [k] of HPCF){ if(document.activeElement!==$('h_'+k)) $('h_'+k).value=j.hpc[k]??''; }
- if(document.activeElement!==$('h_modules')) $('h_modules').value=j.hpc.modules||''; if(document.activeElement!==$('h_extra_sbatch')) $('h_extra_sbatch').value=j.hpc.extra_sbatch||'';
- if(document.activeElement!==$('h_local_mpi')) $('h_local_mpi').value=j.cfg.local_mpi;
- if(document.activeElement!==$('instr')) $('instr').value=j.instr;
- $('pdflist').innerHTML=j.pdfs.length?j.pdfs.map(f=>`<a href="#" onclick="pdf('${f}');return false">${f}</a>`).join(' · '):'No plots yet.';
- const sn=j.report.filter(l=>l.includes('=== snaps -- OK')); $('snapinfo').textContent=sn.length?sn[sn.length-1].split('OK')[1]:'Not made yet.';
- $('hists').innerHTML=j.snaps?['disp','comp'].map(k=>`<img style="max-width:48%" src="/api/histogram/${k}?project=${encodeURIComponent(P)}&t=${Date.now()}">`).join(''):'';
- clearTimeout(timer); timer=setTimeout(refresh, j.job.running?2500:15000); }
-function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function pdf(f){const v=$('pdfview');v.style.display='block';v.src='/api/file?project='+encodeURIComponent(P)+'&path='+encodeURIComponent(f);}
-async function act(a){if(!P)return;const j=await post('/api/action',{project:P,action:a});if(!j.ok)alert(j.error);else if(j.bundle)alert('bundle: '+j.bundle);else if(j.output)alert(j.output);show('log');refresh();}
-async function skipRelax(){if(!confirm('Use the POSCAR as the relaxed structure (no relaxation)?'))return;const j=await post('/api/skip_relax',{project:P});if(!j.ok)alert(j.error);refresh();}
-async function imp(){const f=$('imp').files[0];if(!f||!P)return;const fd=new FormData();fd.append('project',P);fd.append('file',f);
- const j=await api('/api/import',{method:'POST',body:fd}); alert(j.ok?`imported ${j.files.length} files. ${j.message||''}\nNow press Continue.`:j.error); refresh();}
-async function saveHpc(){const h={};for(const [k] of HPCF)h[k]=$('h_'+k).value;h.modules=$('h_modules').value;h.extra_sbatch=$('h_extra_sbatch').value;
- const j=await post('/api/hpc',{project:P,hpc:h,local_mpi:$('h_local_mpi').value});$('h_msg').textContent=j.ok?' saved':' '+j.error;}
-async function saveInstr(){const j=await post('/api/instr',{project:P,text:$('instr').value});$('i_msg').textContent=j.ok?' saved':' '+j.error;}
-async function loadParams(){if(!P)return;const j=await api('/api/params?project='+encodeURIComponent(P));if(!j.ok){$('pnotes').innerHTML='<p class="note">'+esc(j.error)+'</p>';return;}
- PAR=j.params; for(const k in PAR) PAR[k].edit=PAR[k].text; $('pnotes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');
- $('ptabs').innerHTML=Object.keys(PAR).map(k=>`<div class="tab" id="pt-${k}" onclick="pick('${k}')">${k.replace('_params','.params')}</div>`).join(''); pick(cur);
- $('tctext').value=j.tc.text; $('tcsrc').textContent=j.tc.source;}
-function pick(k){if(PAR&&PAR[cur])PAR[cur].edit=$('ptext').value;cur=k;document.querySelectorAll('.ptabs .tab').forEach(e=>e.classList.remove('on'));$('pt-'+k).classList.add('on');$('ptext').value=PAR[k].edit;$('psrc').textContent=PAR[k].source;}
-function resetParam(){$('ptext').value=PAR[cur].generated;}
-async function saveParams(run){PAR[cur].edit=$('ptext').value;const p={};for(const k in PAR)p[k]=PAR[k].edit;const j=await post('/api/save_params',{project:P,params:p});
- $('p_msg').textContent=j.ok?(' saved'+(j.saved.length?' (yours: '+j.saved.join(', ')+')':' (all as generated)')):' '+j.error; if(j.ok&&run){act('focex');} else loadParams();}
-async function saveTc(a){const j=await post('/api/save_params',{project:P,tc:$('tctext').value});$('tc_msg').textContent=j.ok?' saved':' '+j.error;if(j.ok&&a)act(a);}
-tabs();projects();show('projects');
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const q=encodeURIComponent;
+function radio(name,v){const e=document.querySelector(`input[name="${name}"][value="${v}"]`);if(e)e.checked=true;}
+function radioVal(name){const e=document.querySelector(`input[name="${name}"]:checked`);return e?e.value:'';}
+
+function go(p){PAGE=p;for(const k of ['sys','calc','prog']){$('p-'+k).classList.toggle('on',k===p);$('n-'+k).classList.toggle('on',k===p);}
+ if(p==='prog')refresh(); if(p==='calc')runInfo(); window.scrollTo(0,0);}
+
+// ───── page 1
+const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','python','modules','extra_sbatch'];
+const YF=['vasp_exec','mpi_launch','ranks','tcond_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','submit'];
+function setMode(m){SYS.system.mode=m;$('o-workstation').classList.toggle('on',m==='workstation');$('o-slurm').classList.toggle('on',m==='slurm');
+ $('c-ws').style.display=m==='workstation'?'':'none';$('c-slurm').style.display=m==='slurm'?'':'none';}
+function fillSystem(j){SYS=j;const s=j.system;setMode(s.mode);
+ for(const k of YF)$('y_'+k).value=s[k]??'';for(const k of HF)$('h_'+k).value=s.slurm[k]??'';
+ $('y_vasp_version').value=s.vasp_version||'';$('y_vasp_version2').value=s.vasp_version||'';$('y_cores').textContent=j.cores;
+ $('y_sbatch').textContent=j.sbatch?'sbatch is here: this GUI runs on the cluster, so it submits the jobs itself and goes on when they are done.':
+  'No sbatch here: each stage becomes a bundle (.tar.gz) to copy to the cluster, run with ./submit_all.sh, and import back. To have the GUI submit and follow the jobs itself, start it on the cluster (ssh -L 5070:localhost:5070 you@cluster, then aladyn-gui there).';
+ $('y_checks').innerHTML=j.checks.map(c=>`<div class="${c.ok===true?'y':c.ok===false?'n':'q'}">${c.ok===true?'✓':c.ok===false?'✗':'·'} <b>${esc(c.name)}</b> — ${esc(c.detail)}</div>`).join('');
+ $('y_file').textContent=(j.saved?'saved in ':'not saved yet; will be saved in ')+j.file;
+ $('y_info').textContent={here:'Runs on this computer.',submit:'Jobs are submitted from here.',bundle:'Bundles for the cluster.'}[j.run_mode];}
+function sysPayload(){const s={mode:SYS.system.mode,slurm:{}};for(const k of YF)s[k]=$('y_'+k).value;for(const k of HF)s.slurm[k]=$('h_'+k).value;
+ s.vasp_version=s.mode==='workstation'?$('y_vasp_version').value:$('y_vasp_version2').value;return s;}
+async function saveSystem(next){$('y_err').textContent='';const j=await post('/api/system',sysPayload());if(!j.ok){$('y_err').textContent=j.error;return;}
+ fillSystem(j);if(next)go('calc');}
+
+// ───── page 2
+async function projects(sel){const j=await api('/api/projects');$('plist').innerHTML='<option value="">— a new project —</option>'+
+ j.projects.map(p=>`<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');$('plist').value=sel||P||'';}
+function pickProject(){const v=$('plist').value;if(v)openProject(v);else newProject();}
+function newProject(){P=null;PAR=null;INFO=null;LOCKS={};setSettings(SYS.defaults);$('s_poscar').value='';$('s_info').textContent='The structure is read as you paste it.';
+ $('c_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;}
+async function openProject(path){const j=await api('/api/project?project='+q(path));if(!j.ok){$('c_err').textContent=j.error;return;}
+ P=j.project;$('hdrproj').textContent='project: '+j.name;$('plist').value=P;INFO=j.info;LOCKS=j.locks;setSettings(j.settings);$('s_poscar').value=j.poscar;
+ $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);
+ $('tc_text').value=j.tc?j.tc.text:'';$('tc_src').textContent=j.tc?j.tc.source:'';
+ $('pv_incar').value=j.previews.relax_INCAR;$('pv_kpoints').value=j.previews.relax_KPOINTS;$('pv_later').textContent=j.previews.later;
+ $('s_name').disabled=true;applyLocks();eqHint();}
+function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
+ if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
+ radio('born',s.born);for(const k of ['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','extra'])$('s_'+k).value=s[k]||'';
+ if(['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps'].some(k=>s[k]))$('d_incar').open=true;
+ setJob(s.job);$('s_snapshots').value=s.snapshots;delete $('s_snapshots').dataset.user;$('s_ranks').value=s.ranks;$('s_range').value=s.range;$('s_fc2range').value=s.fc2range;
+ radio('disp_mode',s.disp_mode);$('s_disp_target').value=s.disp_target;$('s_temperature').value=s.temperature;
+ radio('tc_job',String(s.tc_job));$('s_tc_mesh').value=s.tc_mesh||'';$('s_tc_T').value=s.tc_T||'';$('s_tc_solver').value=s.tc_solver||'';
+ scOptions(s.supercell);fnote();}
+function getSettings(){const km=$('s_kmesh').value==='custom'?$('s_kmesh_c').value:$('s_kmesh').value;
+ const sc=$('s_supercell').value==='custom'?$('s_supercell_c').value:$('s_supercell').value;
+ return {name:$('s_name').value,relaxed:$('s_relaxed').checked,functional:$('s_functional').value,accuracy:$('s_accuracy').value,kmesh:km,born:radioVal('born'),
+  incar_all:$('s_incar_all').value,incar_relax:$('s_incar_relax').value,incar_scf:$('s_incar_scf').value,incar_dfpt:$('s_incar_dfpt').value,
+  incar_snaps:$('s_incar_snaps').value,kpoints_snaps:$('s_kpoints_snaps').value,job:JOB,supercell:sc,snapshots:$('s_snapshots').value,
+  disp_mode:radioVal('disp_mode'),disp_target:$('s_disp_target').value,temperature:$('s_temperature').value,ranks:$('s_ranks').value,range:$('s_range').value,
+  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:$('s_tc_mesh').value,tc_T:$('s_tc_T').value,tc_solver:$('s_tc_solver').value,extra:$('s_extra').value};}
+let JOB='focex_tc';
+function setJob(j){JOB=j;$('o-focex').classList.toggle('on',j==='focex');$('o-focex_tc').classList.toggle('on',j==='focex_tc');$('c-tc').style.display=j==='focex_tc'?'':'none';
+ if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();}
+function kmeshUi(){$('s_kmesh_c').style.display=$('s_kmesh').value==='custom'?'':'none';khint();}
+function khint(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.supercells[$('s_supercell').value];let t='';
+ if(LOCKS.kmesh&&P)t='as used by the relaxation (01_relax/KPOINTS)';
+ else if(v&&v.kmesh&&v.kmesh[d]){const k=v.kmesh[d];t=k.N===k.N0?`${k.N0} for this cell`:k.N?`${k.N0} for this cell; ${k.N} used: it fits the supercell`:`${k.N0} for this cell; no Γ mesh of it unfolds onto a supercell mesh (fcc/bcc): the supercells get the same k-spacing`;}
+ $('s_khint').textContent=t;}
+function fnote(){const v=SYS&&SYS.vasp_major;$('s_fnote').textContent=$('s_functional').value==='R2SCAN'&&v==='5'?'r2SCAN needs VASP 6 (or 5.4.4 with the r2SCAN patch): VASP 5 runs PBE instead':
+ ($('s_functional').value==='R2SCAN'&&!v?'r2SCAN needs VASP 6: give the VASP version on the System page':'');}
+function readPos(){const f=$('s_file').files[0];if(!f)return;f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value)$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');poscarChanged();});}
+function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
+async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
+ const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}
+ INFO=j.info;showInfo();scOptions($('s_supercell').value);}
+function showInfo(){if(!INFO){return;}const i=INFO,l=i.latp;
+ $('s_info').innerHTML=`<div class="summary"><b>${esc(i.formula)}</b>, space group <b>${esc(i.sg)}</b><br>${i.natoms} atoms in the primitive cell`+
+  (i.natoms!==i.natoms_input?` (your cell: ${i.natoms_input})`:'')+`, ${i.nconv} in the conventional cell<br>a b c = ${l.slice(0,3).join(' ')} Å; ${l.slice(3).join(' ')}°`+
+  (i.metal_guess?'<br><span class="note">all elements metallic: choose the fine k-mesh</span>':'')+`</div>`;}
+function scOptions(cur){const sel=$('s_supercell'),o=[];const S=INFO?INFO.supercells:{};
+ for(const k of ['SMALL','LARGE']){const v=S[k];o.push(`<option value="${k}">${k==='SMALL'?'small':'large'}`+(v&&v.natoms?`: ${v.m} conventional, ${v.natoms} atoms, faces ${v.face} Å apart${v.reached?'':' (target '+v.target+' Å not reached)'}`:
+  (k==='SMALL'?' (faces ≥ 10 Å, ≤ 100 atoms)':' (faces ≥ 14 Å, ≤ 300 atoms)'))+'</option>');}
+ o.push('<option value="custom">my own (9 integers)</option>');sel.innerHTML=o.join('');
+ cur=cur||'SMALL';if(cur==='SMALL'||cur==='LARGE')sel.value=cur;else{sel.value='custom';$('s_supercell_c').value=cur;}scUi();}
+function scUi(){$('s_supercell_c').style.display=$('s_supercell').value==='custom'?'':'none';const v=INFO&&INFO.supercells[$('s_supercell').value];
+ if(v&&v.snapshots&&!$('s_snapshots').dataset.user&&!LOCKS.snapshots)$('s_snapshots').value=suggest(v.natoms);eqHint();khint();}
+function suggest(n){const r=$('s_ranks').value.split(' ').map(Number);const t=r[3]?30000:r[2]?15000:3000;return Math.max(r[2]?10:5,Math.min(100,Math.ceil(t/(3*n))));}
+function eqHint(){const v=INFO&&INFO.supercells[$('s_supercell').value];const n=v&&v.natoms,m=parseInt($('s_snapshots').value)||0;
+ if(v&&!$('s_snapshots').dataset.user&&!LOCKS.snapshots){$('s_snapshots').value=suggest(n);}
+ $('s_snhint').textContent=n?`${parseInt($('s_snapshots').value)||0} × ${n} atoms × 3 = ${(3*n*(parseInt($('s_snapshots').value)||0)).toLocaleString()} force components (suggested: ${suggest(n)})`:'';}
+function applyLocks(){document.querySelectorAll('[data-f]').forEach(e=>{const f=e.dataset.f;e.disabled=!!LOCKS[f];});
+ for(const f of ['poscar','functional','born','incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','supercell','snapshots','disp_mode']){const e=$('lk_'+f);if(e)e.textContent=LOCKS[f]?'🔒 '+LOCKS[f]:'';}
+ const dft=!!LOCKS.functional;for(const id of ['s_accuracy','s_kmesh','s_kmesh_c'])$(id).disabled=dft;}
+function showFiles(notes){if(!PAR){$('f_none').style.display='';$('f_box').style.display='none';return;}$('f_none').style.display='none';$('f_box').style.display='';
+ for(const k in PAR)PAR[k].edit=PAR[k].text;$('f_notes').innerHTML=(notes||[]).map(n=>`<p class="note">${esc(n)}</p>`).join('');
+ $('f_tabs').innerHTML=Object.keys(PAR).map(k=>`<div class="tab" id="ft-${k}" onclick="pickFile('${k}')">${k.replace('_params','.params')}</div>`).join('');pickFile(CUR,true);}
+function pickFile(k,first){if(PAR&&PAR[CUR]&&!first)PAR[CUR].edit=$('f_text').value;CUR=k;document.querySelectorAll('#f_tabs .tab').forEach(e=>e.classList.remove('on'));
+ $('ft-'+k).classList.add('on');$('f_text').value=PAR[k].edit;$('f_src').textContent=PAR[k].source;}
+function resetFile(){$('f_text').value=PAR[CUR].generated;}
+function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textContent={here:`Runs here: VASP with ${s.ranks} MPI ranks (${s.mpi_launch}), then FOCEX${JOB==='focex_tc'?' and THERMACOND':''}, without stopping.`,
+ submit:`Each stage is submitted to SLURM (${h.partition}, ${h.nodes} node × ${h.ntasks_per_node} tasks); the GUI goes on when the jobs are done.`,
+ bundle:'Each stage becomes a bundle to run on the cluster and import back.'}[SYS.run_mode]+' (System page)';}
+async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,start:!!start};
+ if(PAR){PAR[CUR].edit=$('f_text').value;b.params={};for(const k in PAR)b.params[k]=PAR[k].edit;}
+ if(!P&&(!b.settings.name||!b.poscar.trim())){$('c_err').textContent='Give a name and a POSCAR first.';return;}
+ $('c_run').textContent=P?'saving ...':'setting up the project (POTCAR, k-mesh, relaxation inputs) ...';
+ const j=await post('/api/save',b);if(!j.ok){$('c_err').textContent=j.error;runInfo();return;}
+ await projects(j.project);await openProject(j.project);$('c_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');runInfo();
+ if(start)go('prog');}
+
+// ───── page 3
+function logTab(k){LOGTAB=k;for(const t of ['job','rep','ins'])$('lt-'+t).classList.toggle('on',t===k);showLog();}
+function showLog(){if(!STAT)return;const el=$('g_log');const atEnd=el.scrollTop+el.clientHeight>=el.scrollHeight-20;
+ el.textContent=LOGTAB==='job'?((STAT.job.lines||[]).join('\n')+(STAT.job.result?'\n=> '+STAT.job.result:'')||'—'):LOGTAB==='rep'?STAT.report.join('\n'):STAT.instr;
+ if(atEnd)el.scrollTop=el.scrollHeight;}
+const TITLES={new:'Ready to start',running:'Running',jobs:'Waiting for the cluster jobs',bundle:'Run the bundle on the cluster',waiting:'Inputs ready',failed:'A step failed',stopped:'Stopped',done:'Done'};
+async function refresh(){clearTimeout(timer);if(!P){$('g_none').style.display='';$('g_box').style.display='none';return;}
+ const j=await api('/api/status?project='+q(P));if(!j.ok){$('g_msg').textContent=j.error;timer=setTimeout(refresh,15000);return;}
+ STAT=j;$('g_none').style.display='none';$('g_box').style.display='';$('g_banner').className='banner '+j.phase;$('g_title').textContent=TITLES[j.phase]+' — '+j.name;$('g_text').textContent=j.text;
+ const B=[];const b=(a,t,c)=>B.push(`<button class="btn ${c||''}" onclick="act('${a}')">${t}</button>`);
+ if(j.phase==='new')b('start','Start ▶','p big');
+ if(['stopped','waiting'].includes(j.phase))b('start','Continue ▶','p big');
+ if(j.phase==='failed'){b('retry','Retry ▶','p big');B.push(`<button class="btn" onclick="go('calc')">Change the settings</button>`);}
+ if(j.phase==='running')b('stop','Stop','danger');
+ if(j.phase==='jobs'){b('check_jobs','Check now');b('stop','Stop following');b('cancel','Cancel the jobs','danger');}
+ if(j.phase==='bundle'&&j.bundle){B.push(`<a class="btn p" href="/api/file?download=1&project=${q(P)}&path=${q(j.bundle)}">Download ${esc(j.bundle.split('/').pop())}</a>`);b('stop','Stop (to change the settings)');}
+ if(['new','stopped','done'].includes(j.phase))B.push(`<button class="btn" onclick="go('calc')">Settings</button>`);
+ $('g_btns').innerHTML=B.join('');$('g_imp').style.display=j.phase==='bundle'?'':'none';
+ $('g_steps').innerHTML=j.steps.map((s,i)=>`<div class="step ${s.status}"><div class="dot">${['done','provided'].includes(s.status)?'✓':s.status==='failed'?'!':s.status==='skipped'?'–':i+1}</div><div><b>${esc(s.title)}</b> <span class="muted">${s.status==='todo'?'':s.status}</span><small>${esc(s.message||s.what)}</small></div></div>`).join('');
+ showLog();$('g_diag').textContent=j.diagnose;
+ const R=[];if(j.sg)R.push(`<tr><td>space group</td><td>${esc(j.sg)}</td></tr>`);if(j.gap!=null)R.push(`<tr><td>band gap (SCF)</td><td>${j.gap.toFixed(3)} eV</td></tr>`);
+ R.push(`<tr><td>Born charges</td><td>${j.born?'from DFPT, in dielectric.params':'none'}</td></tr>`);
+ if(j.focex){const f=j.focex;R.push(`<tr><td>FOCEX fit error</td><td>${f.err!=null?f.err.toFixed(3)+' %':'—'}</td></tr><tr><td>equations / unknowns</td><td>${f.eq??'—'} / ${f.unk??'—'}</td></tr><tr><td>highest frequency</td><td>${f.wmax!=null?f.wmax.toFixed(1)+' 1/cm':'—'}</td></tr><tr><td>lowest ω²</td><td>${f.w2min!=null?f.w2min.toFixed(1)+' (1/cm)²'+(f.w2min<-10?' — imaginary modes':''):'—'}</td></tr>`);}
+ $('g_res').innerHTML=`<table class="k">${R.join('')}</table>`+(j.pdfs.length?'<p style="margin-top:8px">Plots: '+j.pdfs.map(f=>`<a href="#" onclick="pdf('${esc(f)}');return false">${esc(f)}</a>`).join(' · ')+'</p>':'');
+ $('g_hist').innerHTML=j.snaps&&!$('g_hist').dataset.done?['disp','comp'].map(k=>`<img style="max-width:48%" src="/api/histogram/${k}?project=${q(P)}">`).join(''):$('g_hist').innerHTML;if(j.snaps)$('g_hist').dataset.done=1;
+ timer=setTimeout(refresh,j.job.running?2500:(j.phase==='jobs'?10000:15000));}
+function pdf(f){const v=$('g_pdf');v.style.display='block';v.src='/api/file?project='+q(P)+'&path='+q(f);}
+async function act(a){if(!P)return;if(a==='cancel'&&!confirm('Cancel the submitted SLURM jobs (scancel)?'))return;
+ $('g_msg').textContent='...';const j=await post('/api/action',{project:P,action:a});$('g_msg').textContent=j.ok?(j.message||''):j.error;if(PAGE!=='prog')go('prog');else refresh();}
+async function imp(){const f=$('g_file').files[0];if(!f||!P)return;const fd=new FormData();fd.append('project',P);fd.append('file',f);$('g_msg').textContent='importing ...';
+ const j=await api('/api/import',{method:'POST',body:fd});$('g_msg').textContent=j.ok?j.message:j.error;refresh();}
+$('g_files').addEventListener('toggle',async()=>{if(!$('g_files').open||!P)return;const j=await api('/api/project?project='+q(P));if(!j.ok||!j.params)return;GF=j.params;
+ GF.thermacond={text:j.tc?j.tc.text:'',source:j.tc?j.tc.source:''};$('gf_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');
+ $('gf_tabs').innerHTML=Object.keys(GF).map(k=>`<div class="tab" id="gt-${k}" onclick="gpick('${k}')">${k==='thermacond'?'latdyn.params (THERMACOND)':k.replace('_params','.params')}</div>`).join('');gpick(GCUR);});
+function gpick(k){GCUR=k;document.querySelectorAll('#gf_tabs .tab').forEach(e=>e.classList.remove('on'));$('gt-'+k).classList.add('on');$('gf_text').value=GF[k].text;}
+async function cloneProj(){const j=await post('/api/clone',{project:P,name:$('k_name').value,supercell:$('k_supercell').value,snapshots:$('k_snapshots').value,temperature:$('k_temperature').value});
+ $('k_msg').textContent=j.ok?' created '+j.project:' '+j.error;if(j.ok){await projects(j.project);await openProject(j.project);go('calc');}}
+document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();});
+
+(async()=>{const j=await api('/api/system');if(!j.ok){document.body.innerHTML='<p class="err" style="padding:20px">'+esc(j.error)+'</p>';return;}
+ fillSystem(j);await projects();newProject();go(j.saved?'calc':'sys');})();
 </script></body></html>
 """
 
@@ -1005,7 +2001,9 @@ def main():
     ap.add_argument('--host', default='127.0.0.1', help='127.0.0.1: this computer only (on a cluster use an ssh tunnel)')
     a = ap.parse_args()
     WORKDIR = os.path.realpath(os.path.expanduser(a.workdir))
-    print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; open http://localhost:{a.port}')
+    threading.Thread(target=watcher, daemon=True).start()
+    print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; settings of this computer in {system_file()}; '
+          f'open http://localhost:{a.port}')
     app.run(host=a.host, port=a.port, debug=False, threaded=True)
 
 

@@ -3,12 +3,12 @@
 ALADYN GUI: the whole calculation in a browser
 ==============================================
 
-``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.1, 2026-11-07) sets up and follows a calculation from a
+``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.2, 2026-12-08) sets up and runs a calculation from a
 POSCAR to phonons and the thermal conductivity: VASP relaxation, SCF and Born charges, SC-SNAPS snapshots,
 the supercell VASP runs, FOCEX and THERMACOND. Underneath it is the FOCEX agent (:doc:`runfocexagent`):
 each project is an agent project folder, and the GUI writes its instruction file and runs its tasks.
 
-The user's guide, step by step and with every button: ``GUI/aladyngui_manual.pdf`` in the repository.
+The user's guide, step by step: ``GUI/aladyngui_manual.pdf`` in the repository.
 
 Starting it
 -----------
@@ -19,7 +19,7 @@ Starting it
    cd ~/calc && aladyn-gui           # projects go in the current folder (or --workdir DIR)
 
 and open http://localhost:5070. It needs the agent's Python environment (numpy, spglib, pymatgen,
-VASP-Flow) and Flask; the POTCAR library is found as for the agent (``VASP_POTCAR_DIR``).
+VASP-Flow) and Flask.
 
 On a cluster, start it on the login node and reach it from your computer through an ssh tunnel:
 
@@ -28,24 +28,52 @@ On a cluster, start it on the login node and reach it from your computer through
    ssh -L 5070:localhost:5070 you@cluster      # then, on the cluster: cd /scratch/you && aladyn-gui
                                                # and open http://localhost:5070 on your computer
 
-The guide
----------
+Three pages
+-----------
 
-The left panel lists the steps in order: Project, Relaxation, SCF and DFPT, Snapshots, Supercell DFT,
-FOCEX, THERMACOND. Each is marked done, next, waiting (inputs ready, runs outstanding), failed or later.
-Below it, *What to do next* says which button to press. The GUI stops before FOCEX and before THERMACOND,
-so that their input files can be reviewed first.
+**1 System**: where the calculations run, set once per computer (saved in ``~/.aladyn/gui-system.json``).
 
-Where each DFT stage runs
--------------------------
+* *This workstation*: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
+  VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the cores
+  less about 20 %), the THERMACOND binary.
+* *HPC cluster (SLURM)*: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
+  the VASP and THERMACOND commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.
+* For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs.
 
-On the *Run* tab:
+The page checks each item (found / not found) before you go on.
 
-* **Continue** does the quick steps here (POSCAR0, snapshots, supercell folders, reading results that are
-  back) and stops at the next DFT stage with its inputs ready. It never starts VASP itself.
-* **Run here**: VASP runs on this computer (the relaxation of a small cell, for example).
-* **Make bundle**: a ``.tar.gz`` in the project's ``bundles/`` folder (download link on the page). On the
-  cluster:
+**2 Calculation**: one page, top to bottom.
+
+1. *Structure*: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
+   cell at once. Tick "already relaxed" only if it was relaxed with the same settings.
+2. *VASP*: functional, accuracy, k-mesh of the relaxation and SCF (coarse, fine or n1 n2 n3), and where the
+   Born charges and epsilon_inf come from: DFPT when the SCF shows a gap (default), DFPT always, typed by
+   you in ``dielectric.params``, or none. Optional INCAR tags for every step, the relaxation, the SCF, DFPT
+   and the supercells, and the KPOINTS of the supercells.
+3. *What to compute*: FOCEX, or FOCEX + THERMACOND (this switches the cubic force constants on).
+4. *FOCEX*: the supercell (small or large, shown with its size and face distance, or your 9 integers), the
+   number of snapshots (suggested from the supercell size and the force-constant ranks: about 15000
+   force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or
+   temperature), the force-constant ranks and shells, and the five FOCEX input files, editable.
+5. *THERMACOND*: RTA + iterative or direct solution, or linewidths only; the q mesh, temperatures, solver.
+
+**Save and start** runs every step without stopping. Settings of a step that is done (or under way) are
+locked; changing the relaxation settings before the relaxation has run writes its inputs again and moves
+the old outputs to ``01_relax/previous_<k>/``.
+
+**3 Progress and results**: the steps with their status and messages, the output of the run, ``report.log``,
+the instruction file, the results (fit error, equations/unknowns, highest frequency, lowest omega^2, band
+gap, Born charges), the PDF plots, the snapshot histograms, and the input files as FOCEX reads them now.
+
+How it runs
+-----------
+
+* *Workstation*: the agent runs VASP (with the ranks of page 1), FOCEX, the plots and THERMACOND here.
+* *SLURM, GUI on the cluster* (``sbatch`` found): every DFT stage, and THERMACOND, is submitted
+  (``submit_all.sh``: all supercells at once, DFPT after the SCF, ``collect.py`` after the supercells). The
+  GUI checks ``squeue`` every 30 s and goes on when the jobs are gone. A stage sent three times without
+  finishing stops the run. FOCEX runs where the GUI runs (4 threads).
+* *SLURM, GUI elsewhere* (no ``sbatch``): each stage becomes a bundle in the project's ``bundles/`` folder:
 
   .. code-block:: bash
 
@@ -54,53 +82,40 @@ On the *Run* tab:
      squeue -u $USER                  # wait until the jobs are gone
      ./pack_results.sh                # -> results_<...>.tar.gz
 
-  Copy ``results_*.tar.gz`` back and use **Import results**, then **Continue**.
-* **Submit here** (when ``sbatch`` exists where the GUI runs): the same scripts, submitted at once; after
-  the jobs, **Continue**.
-
-The SLURM settings (partition, account, nodes, tasks per node, walltimes, ``module load`` lines, the VASP
-and THERMACOND binaries on the cluster) are on the *Run* tab and kept in ``hpc.json``. The POTCAR is built
-here and goes into the bundle. KPAR and NCORE in the INCARs are adjusted to the number of ranks the job
-will run with.
+  Import ``results_*.tar.gz`` on the Progress page: the run goes on by itself.
 
 For the supercells the last job runs ``04_supercells/collect.py`` (Python standard library), which does what
-``read_outcar.x`` does: ``FORCEDISP1``, ``POSCAR1`` and ``stress.params`` with the same checks (converged
-runs, net force, positions). ``pack_results.sh`` then brings back these files and the small logs, not the
-OUTCARs (``./pack_results.sh --outcars`` adds them). On the 21 Cu₂O snapshots of 2026-11-07,
-``collect.py`` and ``read_outcar.x`` gave identical numbers.
+``read_outcar.x`` does: ``FORCEDISP1``, ``POSCAR1`` and ``stress.params`` with the same checks. KPAR and NCORE
+in the INCARs are fitted to the number of ranks each job runs with.
 
-With DFPT the SCF and DFPT go in one bundle; the DFPT job waits for the SCF, skips itself when the SCF
-shows no gap (``DFPT: auto``), and sets ``EFIELD_PEAD`` from the gap (``set_efield.py``).
+The k-mesh and the supercell
+----------------------------
+
+The agent requires the supercell runs to use a mesh that unfolds exactly onto the primitive mesh of the
+relaxation and SCF. The GUI chooses the relax/SCF mesh for that: if the coarse or fine mesh does not fit the
+supercell, it takes the nearest one that does (``KMESH`` in the instruction file, after a comment
+``# k-mesh: coarse, made commensurate with the supercell``). For an fcc or bcc lattice with a supercell of
+the cubic cell no Gamma mesh of the primitive cell fits; then, before the supercell runs, the GUI writes a
+``KPOINTS_SNAPS`` block with a Gamma mesh of the same k-spacing (the agent's own mesh) and notes it in
+``report.log``.
 
 The input files
 ---------------
 
-The *Params* tab shows the five FOCEX files as FOCEX will get them, each line with a comment after its
-values. Lines marked ``PLACEHOLDER`` are filled in by a later step or need your values: the lattice
-before the relaxation, and the Born charges before DFPT. A file you change is kept in the instruction file
-(as a block) and used as it is; **Back to the generated file** undoes that. A ``structure.params`` saved
-before the relaxation gets the relaxed lattice and positions when the relaxation is done, keeping your
-other lines. A saved ``dielectric.params`` is used instead of the DFPT result.
-
-The *THERMACOND* tab holds the ``latdyn.params`` of ``07_thermacond``: line 8 the job (0 none,
-1 linewidths, 2 and 3 the thermal conductivity), line 1 the q mesh, line 6 the temperatures. THERMACOND
-runs here (with the "MPI ranks here" of the *Run* tab), as a bundle, or submitted.
-
-The *Setup* tab shows the whole instruction file; *Results* the PDF plots of ``05_focex`` and
-``07_thermacond``; *Snapshots* the SC-SNAPS displacement histograms; *Log* the job output and
-``report.log``.
+The five FOCEX files are shown as FOCEX will get them, each line with a comment after its values. A file you
+change is kept in the instruction file (as a block) and used as it is; **Back to the generated file** undoes
+that. ``structure.params`` gets the relaxed lattice and positions after the relaxation, keeping your other
+lines; ``dielectric.params`` gets the DFPT result unless you chose to type it.
 
 Projects
 --------
 
-A new project needs a name, a POSCAR and the main settings (functional, DFPT, force-constant ranks and
-shells, supercell, snapshots, temperature, THERMACOND job). If the POSCAR is already relaxed *with the same
-DFT settings*, tick the box (or press **Skip: POSCAR is relaxed**); otherwise relax it first, since the
-supercell runs must use the settings of the relaxation.
+The project list at the top of page 2 opens any agent project in the working folder, also one made by hand
+or by aladyn-gui 0.1: its settings are read from the instruction file.
 
-**New project from the open one** keeps the relaxed cell, the SCF and DFPT, and makes the snapshots again
-with another temperature, supercell or number of snapshots. A second supercell (``FORCEDISP2``) is a
-separate project.
+**New project from this one** (Progress page, *More*) keeps the relaxed cell, the SCF and DFPT, and makes the
+snapshots again with another temperature, supercell or number of snapshots. A second supercell
+(``FORCEDISP2``) is a separate project.
 
 Only VASP is supported for now; the code-specific parts (job lines, result files) are in
 ``FOCEX/AGENT/bundle.py`` (``DFT_CODES``), so that Quantum ESPRESSO or SIESTA can be added there.

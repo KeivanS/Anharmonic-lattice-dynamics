@@ -122,7 +122,7 @@ def sbatch_header(h, name, time=None, ntasks=None, nodes=None, cpus=None):
     tasks = ([f'#SBATCH --nodes=1', '#SBATCH --ntasks=1', f'#SBATCH --cpus-per-task={cpus}'] if cpus else
              [f"#SBATCH --nodes={nodes or h['nodes']}", f"#SBATCH --ntasks-per-node={ntasks or h['ntasks_per_node']}"])
     L = ['#!/bin/bash',
-         '# The module load lines below come from the cluster settings (aladyn-gui Run tab, hpc.json). Module names on any',
+         '# The module load lines below come from the cluster settings (aladyn-gui System page, hpc.json). Module names on any',
          '# cluster: module spider <name> (e.g. module spider openmpi), and module spider <name>/<version> for what has to',
          '# be loaded before it.',
          f'#SBATCH --job-name={name}', f"#SBATCH --partition={h['partition']}"] + tasks + [

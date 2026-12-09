@@ -70,7 +70,7 @@
   \normalsize From a POSCAR to phonons and the thermal conductivity, in a browser:
   VASP $\cdot$ SC-SNAPS $\cdot$ FOCEX $\cdot$ THERMACOND\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v0.1 $\cdot$ November 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+\date{v0.2 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
 
 \begin{document}
 \maketitle
@@ -83,21 +83,21 @@
 The ALADYN GUI (\cmd{aladyn-gui}) takes you, in a web browser, through a whole lattice-dynamics
 calculation: relaxation of the crystal, SCF and Born charges, supercell snapshots (SC-SNAPS), one DFT
 run per snapshot, the force-constant fit (FOCEX) with its phonon plots, and the lattice thermal
-conductivity (THERMACOND). You upload a POSCAR and press buttons; a panel on the left always says which
-step comes next and what to do.
+conductivity (THERMACOND). It has three pages, filled in once each:
+
+\begin{enumerate}
+\item \textbf{System}: where the calculations run --- this workstation or a SLURM cluster --- and where
+  VASP, the POTCARs and the ALADYN programs are. Set once per computer.
+\item \textbf{Calculation}: the POSCAR, the VASP settings, what to compute (FOCEX, or FOCEX + THERMACOND),
+  the supercell and snapshots, the five FOCEX input files and the THERMACOND options, on one page with
+  reasonable defaults. One button: \btn{Save and start $\triangleright$}.
+\item \textbf{Progress and results}: the steps as they run, the messages, the plots.
+\end{enumerate}
 
 Underneath it is the FOCEX agent (\cmd{FOCEX/AGENT/focex-agent.py}, its own manual
 \cmd{focexagent_manual.pdf}): every GUI project is an agent project folder, the GUI writes the agent's
-instruction file and runs the agent's tasks one at a time. What the GUI adds:
-\begin{itemize}
-\item a choice, for each DFT stage and for THERMACOND, of \emph{where} it runs: on this computer, as a
-  bundle for a SLURM cluster, or submitted directly when the GUI itself runs on the cluster
-  (Section~\ref{sec:where});
-\item editors for the input files, with a comment after every line and the values that are not known yet
-  marked \cmd{PLACEHOLDER} (Section~\ref{sec:params});
-\item stops before FOCEX and before THERMACOND, so that you review their input files first;
-\item the plots and the SC-SNAPS displacement histograms in the page.
-\end{itemize}
+instruction file and runs the agent's tasks one after the other, without stopping, until everything is
+done or a step fails.
 
 \begin{figure}[h]
 \centering
@@ -105,22 +105,23 @@ instruction file and runs the agent's tasks one at a time. What the GUI adds:
   s/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, text width=17mm},
   d/.style={s, fill=dftgreen}, f/.style={s, fill=fxorange}, l/.style={s, fill=lightblue!50},
   a/.style={-{Stealth[length=2mm]}, thick, mainblue}]
-  \node[l] (p) {Project\\POSCAR};
+  \node[l] (p) {POSCAR};
   \node[d, right=of p] (r) {Relaxation};
   \node[d, right=of r] (s) {SCF\\+ DFPT};
-  \node[l, right=of s] (n) {Snapshots\\(here)};
+  \node[l, right=of s] (n) {Snapshots};
   \node[d, right=of n] (v) {Supercell\\DFT};
   \node[f, right=of v] (x) {FOCEX\\+ plots};
   \node[f, right=of x] (t) {THERMA-\\COND};
   \foreach \i/\j in {p/r, r/s, s/n, n/v, v/x, x/t} \draw[a] (\i) -- (\j);
-  \node[below=4mm of s, align=center, text width=70mm] (w)
-    {\textbf{green and THERMACOND:} run here $\cdot$ bundle for the cluster $\cdot$ submit here};
+  \node[below=4mm of s, align=center, text width=80mm] (w)
+    {\textbf{green and THERMACOND:} here (workstation) $\cdot$ submitted (GUI on the cluster)
+    $\cdot$ bundle (GUI elsewhere)};
   \draw[densely dotted, mainblue] (r.south) -- (w.north west);
   \draw[densely dotted, mainblue] (v.south) -- (w.north east);
   \draw[densely dotted, mainblue] (t.south) |- (w.east);
 \end{tikzpicture}
-\caption{The seven steps of the guide panel. The GUI stops before FOCEX and THERMACOND (orange) until you
-start them; blue steps are quick and always run where the GUI runs.}
+\caption{The steps of a calculation. Green: VASP; orange: ALADYN. Blue steps are quick and always run where
+the GUI runs; so does FOCEX.}
 \end{figure}
 
 % ============================================================
@@ -128,12 +129,11 @@ start them; blue steps are quick and always run where the GUI runs.}
 % ============================================================
 The GUI is part of the ALADYN repository (\cmd{GUI/aladyn-gui.py}). It needs what the FOCEX agent needs
 (Python with numpy, spglib and pymatgen; VASP-Flow; SC-SNAPS and FOCEX built; a POTCAR library) and the
-Python package Flask. Set these up once as described in the FOCEX agent manual (\cmd{focex-configure.sh}).
+Python package Flask. Set these up once as described in the FOCEX agent manual.
 
 \begin{doit}[: once, and after every git pull]
 cd ~/PROJECTS/Anharmonic-lattice-dynamics
-./configure               # this computer's settings (--install the first time); checks Flask too
-make                         # also links aladyn-gui into ~/ALADYN/bin
+make                         # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
 pip install flask            # in the agent's Python environment, if it is not there
 \end{doit}
 
@@ -147,119 +147,175 @@ current one), \cmd{--port N} (default 5070), \cmd{--host} (default 127.0.0.1: on
 connect).
 
 \subsection*{On a cluster}
-Start it on the login node and reach it from your computer through an ssh tunnel. Then the DFT runs can be
+Start it on the login node and reach it from your computer through an ssh tunnel. Then the DFT runs are
 submitted from the page, and nothing has to be copied back and forth.
 \begin{doit}
 ssh -L 5070:localhost:5070 you@cluster       # on your computer; keep this open
 cd /scratch/$USER && aladyn-gui              # on the cluster
 \end{doit}
-Open \url{http://localhost:5070} on your computer. The button \btn{Submit here} is active when the GUI finds
-\cmd{sbatch}.
+Open \url{http://localhost:5070} on your computer.
 
 % ============================================================
-\section{The page}
+\section{Page 1: System}\label{sec:system}
 % ============================================================
-\textbf{The guide} (left, always visible) lists the steps in order, each marked \emph{done}, \emph{next},
-\emph{waiting} (its inputs are ready and the runs are outstanding), \emph{failed} or \emph{later}; a step
-done outside (a relaxed POSCAR, results of a cloned project) says \emph{provided}. Below it,
-\textbf{What to do next} names the button to press. It is updated every few seconds while a job runs.
+Choose one of two cards, then fill in the fields below it and press \btn{Save and go on $\rightarrow$}. The settings
+are kept in \cmd{~/.aladyn/gui-system.json} (the environment variable \cmd{ALADYN_GUI_SYSTEM} names another
+file), so this page is done once per computer; the GUI opens on page 2 afterwards. Each item is checked
+(found / not found) when you save.
+
+\paragraph{This workstation.} VASP, FOCEX and THERMACOND all run on the computer where the GUI runs.
 
 \medskip\noindent
-\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.18\linewidth}X@{}}
-\thead Tab & What it holds \\ \midrule
-Projects & open a project; a new project from a POSCAR; a new project from the open one \\
-Run & the run buttons, the import of results, the bundles made so far, the cluster settings \\
-Snapshots & the SC-SNAPS summary (supercell, temperature, displacements) and two histograms \\
-Params & the five FOCEX input files \\
-Results & the PDF plots of FOCEX (\cmd{05_focex}, also \cmd{NOBORN/} and \cmd{LASSO/}) and THERMACOND \\
-THERMACOND & the \cmd{latdyn.params} of THERMACOND and its run buttons \\
-Setup & the whole instruction file of the project (checked before it is saved) \\
-Log & the output of the running job and \cmd{report.log} (one entry per task) \\
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
+\thead Field & Meaning (default) \\ \midrule
+VASP command & e.g.\ \cmd{vasp_std} or its full path (from VASP-Flow's \cmd{site.env} if there is one) \\
+VASP version & read from the binary; r$^2$SCAN needs VASP 6, so with VASP 5 the default functional is PBEsol \\
+MPI launcher, ranks & e.g.\ \cmd{mpirun -np}; ranks: the cores less about 20\,\% \\
+THERMACOND binary & the newest \cmd{~/ALADYN/bin/tcond-*.x} \\
 \bottomrule
 \end{tabularx}
 
-% ============================================================
-\section{A calculation, step by step}
-% ============================================================
-\paragraph{1. New project.} On \emph{Projects}: a name, the POSCAR (paste it or choose the file), and the
-main settings:
+\paragraph{HPC cluster (SLURM).} The DFT runs and THERMACOND go to SLURM. If the GUI finds \cmd{sbatch}
+(it runs on the cluster) every stage is submitted; otherwise every stage becomes a bundle to copy to the
+cluster (Section~\ref{sec:runs}). A new system file starts from the VASP-Flow profile \cmd{FOCEX_PROFILE}
+when there is one, else from the defaults below:
 
 \medskip\noindent
-\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.27\linewidth}X@{}}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
+\thead Field & Meaning (default) \\ \midrule
+Account, Partition & \texttt{\#SBATCH -{}-account}, \texttt{-{}-partition} (none, standard) \\
+Nodes, Tasks per node & per VASP job (1, 40); KPAR and NCORE are fitted to them \\
+Walltime VASP, THERMACOND & \texttt{\#SBATCH -{}-time} (12:00:00, 24:00:00) \\
+Memory & \texttt{\#SBATCH -{}-mem}, optional \\
+MPI launcher & \cmd{srun}, or e.g.\ \cmd{mpirun} (then \cmd{-np} nodes $\times$ tasks) \\
+VASP / THERMACOND on the cluster & \cmd{vasp_std}, \cmd{~/ALADYN/bin/tcond-2.2.x}; a serial THERMACOND runs as
+  one task on all cores of a node, as threads \\
+python3 on the cluster & for \cmd{collect.py} and the DFPT helpers \\
+Lines before VASP & e.g.\ \cmd{module load vasp/6.4.2} \\
+More \#SBATCH lines & anything else your cluster wants \\
+Submit & automatically when \cmd{sbatch} is found, or always make bundles \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{For both.} The POTCAR library (\cmd{VASP_POTCAR_DIR}), and the FOCEX, SC-SNAPS and
+\cmd{read_outcar.x} binaries where the GUI runs (found in \cmd{~/ALADYN/bin}).
+
+% ============================================================
+\section{Page 2: Calculation}\label{sec:calc}
+% ============================================================
+At the top, a project list: \emph{new project}, or any agent project of the working folder --- also one made
+by hand or by GUI 0.1; its settings are read from its instruction file. Below it, five sections, each with
+defaults that work for a first calculation.
+
+\paragraph{1. Structure.} A project name and the POSCAR (choose the file or paste it). The GUI shows at once
+the formula, space group, primitive and conventional cell. Tick \emph{already relaxed} only if it was
+relaxed with these same VASP settings: the supercell runs must use the settings of the relaxation.
+
+\paragraph{2. VASP.} The settings of the relaxation, SCF, DFPT and supercell runs:
+
+\medskip\noindent
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
 \thead Field & Meaning (instruction keyword) \\ \midrule
-Functional & PBE, PBEsol, LDA, R2SCAN or HSE06 (\cmd{FUNCTIONAL}) \\
-Accuracy & Accurate: ENCUT 600 eV, EDIFF $10^{-7}$; Normal (\cmd{ACCURACY}) \\
-DFPT & Born charges: auto (when the SCF shows a gap), on, off (\cmd{DFPT}) \\
-DFT code & VASP (others later) \\
-Force-constant ranks & harmonic; harmonic + cubic (needed by THERMACOND); + quartic (\cmd{RANKS}) \\
+Functional & PBE, PBEsol, LDA, R2SCAN, HSE06 (\cmd{FUNCTIONAL}); default R2SCAN, PBEsol with VASP 5 \\
+Accuracy & Accurate: ENCUT 600\,eV, EDIFF $10^{-7}$; Normal (\cmd{ACCURACY}) \\
+k-mesh & of the relaxation and SCF: coarse, fine, or three integers (\cmd{KMESH_DENSITY}, \cmd{KMESH});
+  see Section~\ref{sec:kmesh} \\
+Born charges & where $Z^*$ and $\varepsilon_\infty$ come from: DFPT when the SCF shows a gap (default), DFPT
+  always, given by you (\emph{I give them}: typed in \cmd{dielectric.params}), or none (\cmd{DFPT}) \\
+INCAR tags & optional, for every step, the relaxation, the SCF, DFPT and the supercells
+  (\cmd{INCAR}, \cmd{INCAR_RELAX}, \dots); the KPOINTS of the supercells (\cmd{KPOINTS_SNAPS}) \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{3. What to compute.} FOCEX (force constants, phonons, elastic constants, thermodynamics), or
+FOCEX + THERMACOND (thermal conductivity; this switches the cubic force constants on).
+
+\paragraph{4. FOCEX.} The snapshots and the fit:
+
+\medskip\noindent
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
+\thead Field & Meaning (instruction keyword) \\ \midrule
+Supercell & small or large, each shown with its number of atoms and face distance, or your 9 integers
+  (\cmd{SUPERCELL}) \\
+Snapshots & suggested from the supercell and the ranks: about 3000 force components for a harmonic fit,
+  15000 with cubic, 30000 with quartic terms; 10 to 100 snapshots (\cmd{SNAPSHOTS}) \\
+Displacements & an rms target (default 0.02\,\AA) or a temperature (\cmd{DISP_TARGET}, \cmd{TEMPERATURE}) \\
+Force-constant ranks & harmonic; + cubic; + quartic (\cmd{RANKS}) \\
 Shells for ranks 2..8 & neighbour shells of each rank (\cmd{RANGE}) \\
-Supercell & SMALL, LARGE or 9 integers (\cmd{SUPERCELL}) \\
-Snapshots & number of snapshots (\cmd{SNAPSHOTS}) \\
-Temperature & of the snapshots; empty: 30\,K tuned to an rms displacement of 0.02\,\AA \\
-THERMACOND job & 0 none, 1 linewidths, 2 and 3 thermal conductivity (\cmd{THERMACOND_JOB}) \\
-MPI ranks here & VASP and THERMACOND ranks on this computer \\
-More instruction lines & any keyword of the agent or VASP-Flow (\cmd{MAGMOM}, \cmd{GGA_U}, INCAR blocks) \\
+FC2 range & 0: from the supercell; else the shells (\cmd{FC2RANGE}) \\
+Input files & the five FOCEX input files, editable (Section~\ref{sec:params}) \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{5. THERMACOND} (only with FOCEX + THERMACOND). The job: RTA and full solution, iterative (default)
+or direct, or the phonon linewidths on the band path only; the q mesh, the temperatures (min, max, number) and the solver.
+
+\paragraph{More.} Any further keyword of the agent or VASP-Flow (\cmd{MAGMOM}, \cmd{GGA_U}, \dots) as lines
+of the instruction file.
+
+\medskip
+\btn{Save and start $\triangleright$} (at the bottom, always visible) makes the project --- POTCAR, k-mesh, relaxation
+inputs, the five draft input files --- and starts the run; \btn{Save} only saves. Settings of a step that is
+done or under way are locked (greyed, with a note). Changing the relaxation settings before the relaxation
+has finished writes its inputs again and moves the old outputs to \cmd{01_relax/previous_<k>/}.
+
+% ============================================================
+\section{Page 3: Progress and results}
+% ============================================================
+A banner says what is happening and shows the buttons that make sense at that moment:
+
+\medskip\noindent
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
+\thead Banner & Buttons \\ \midrule
+Ready to start & \btn{Start $\triangleright$}, \btn{Settings} \\
+Running & \btn{Stop} \\
+Waiting for the cluster jobs & \btn{Check now} (else every 30\,s), \btn{Stop following}, \btn{Cancel the jobs}
+  (\cmd{scancel}) \\
+Run the bundle on the cluster & \btn{Download \dots tar.gz}, \emph{Import results}, \btn{Stop (to change the
+  settings)} \\
+Inputs ready, Stopped & \btn{Continue $\triangleright$}, \btn{Settings} \\
+A step failed & \btn{Retry $\triangleright$}, \btn{Change the settings} \\
+Done & \btn{Settings} \\
 \bottomrule
 \end{tabularx}
 
 \medskip
-Tick \emph{This POSCAR is already relaxed} only if it was relaxed with these same DFT settings: the
-supercell runs must use the settings of the relaxation. Otherwise the GUI relaxes it first.
-\btn{Create project} makes the folder, the POTCAR, the relaxation inputs, and the five draft input files.
-
-\paragraph{2. Relaxation.} On \emph{Run}: \btn{Run here} (a small cell relaxes in minutes on a
-workstation), \btn{Make bundle} or \btn{Submit here}. A relaxed POSCAR: \btn{Skip: POSCAR is relaxed}.
-Then \btn{Continue}: the relaxed cell becomes \cmd{POSCAR0}, the cell of every later step.
-
-\paragraph{3. SCF and DFPT.} The same buttons. With DFPT both go into one bundle or submission; DFPT starts
-after the SCF and reads its charge density.
-
-\paragraph{4. Snapshots.} \btn{Continue} makes the snapshots (SC-SNAPS) and one VASP folder per snapshot,
-here; see the \emph{Snapshots} tab. It stops with the supercell runs waiting.
-
-\paragraph{5. Supercell DFT.} The expensive step: usually \btn{Make bundle} (or \btn{Submit here} on the
-cluster). All snapshots are submitted at once; a last job writes \cmd{FORCEDISP1}, \cmd{POSCAR1} and
-\cmd{stress.params}. Import the results, then \btn{Continue}: the guide moves to FOCEX.
-
-\paragraph{6. FOCEX.} On \emph{Params}, read the five files (Section~\ref{sec:params}), change what you
-want, then \btn{Save and run FOCEX}. FOCEX runs here (minutes) and the plots follow (\emph{Results}).
-
-\paragraph{7. THERMACOND.} On \emph{THERMACOND}, check line 8 (the job), line 1 (q mesh) and line 6
-(temperatures), then \btn{Save and run here}, \btn{Save and make bundle} or \btn{Save and submit here}. The
-thermal conductivity is in \cmd{07_thermacond/kappa_vs_T.dat}; the table of \cmd{report.log} (\emph{Log})
-gives it at a few temperatures.
+Below the banner: the steps with their status (done, provided, skipped, failed) and last message; the
+output of the running job, \cmd{report.log} and the instruction file; the results (fit error, equations
+and unknowns, highest frequency, lowest $\omega^2$, band gap, Born charges); the PDF plots of FOCEX and
+THERMACOND; the SC-SNAPS displacement histograms; the input files as FOCEX reads them now. Under
+\emph{More}: \btn{Run FOCEX again (and THERMACOND)}, \btn{Run THERMACOND again}, a new project from this one,
+and the \cmd{diagnose.py} command of the agent.
 
 % ============================================================
-\section{Where the runs go: here, bundle, submit}\label{sec:where}
+\section{How the runs go}\label{sec:runs}
 % ============================================================
 \begin{description}
-\item[Continue] does the quick steps here (POSCAR0, snapshots, folders, reading results that came back)
-  and stops at the next DFT stage with its inputs ready (the guide then says \emph{waiting}). It never
-  starts VASP.
-\item[Run here] runs the next DFT stage on this computer, with the \emph{MPI ranks here}.
-\item[Make bundle] packs the stage as \cmd{bundles/<project>_<task>_<date>.tar.gz} (link on the
-  \emph{Run} tab) for a SLURM cluster.
-\item[Submit here] submits the same scripts with \cmd{sbatch} (the GUI runs on the cluster). When the jobs
-  are done, \btn{Continue}.
+\item[Workstation] The agent runs VASP (with the ranks of page 1), FOCEX, the plots and THERMACOND here, one
+  step after the other.
+\item[SLURM, GUI on the cluster] (\cmd{sbatch} found) Every DFT stage, and THERMACOND, is submitted with
+  \cmd{submit_all.sh}: all supercells at once, DFPT after the SCF, \cmd{collect.py} after the supercells.
+  The GUI checks \cmd{squeue} every 30\,s and goes on when the jobs are gone. A stage sent three times
+  without finishing stops the run. FOCEX runs where the GUI runs (4 threads).
+\item[SLURM, GUI elsewhere] (no \cmd{sbatch}) Each stage becomes a bundle in the project's \cmd{bundles/}
+  folder. Download it from the banner, then on the cluster:
 \end{description}
-
-\subsection{On the cluster, with a bundle}
 \begin{doit}
 tar xzf Cu2O_vasp_snaps_20261107-214157.tar.gz    # where the project should live (scratch)
 cd Cu2O && ./submit_all.sh
 squeue -u $USER                                   # until the jobs are gone
 ./pack_results.sh                                 # -> results_Cu2O_<date>.tar.gz
 \end{doit}
-Copy \cmd{results_*.tar.gz} back, choose it under \emph{Import results} and press \btn{Import results},
-then \btn{Continue}. The same folder name is not needed: the top folder of the archive is dropped.
+Copy \cmd{results_*.tar.gz} back, choose it under \emph{Import results} and press \btn{Import results}: the
+run goes on by itself. The top folder of the archive is dropped, so its name does not matter.
 
 \medskip\noindent
-\begin{tabularx}{\linewidth}{@{}>{\ttfamily}p{0.27\linewidth}X@{}}
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
 \thead \normalfont\bfseries In the bundle & \textbf{What it is} \\ \midrule
 submit\_all.sh & submits every waiting folder; DFPT waits for the SCF; the supercells all at once,
   then the collect job \\
-<folder>/job.sh & the SLURM job of that folder (header from the cluster settings) \\
-<folder>/INCAR, KPOINTS, POSCAR, POTCAR & the VASP inputs (the POTCAR is built on your computer) \\
+<folder>/job.sh & the SLURM job of that folder (header from the System page) \\
+<folder>/INCAR, KPOINTS, POSCAR, POTCAR & the VASP inputs (the POTCAR is built where the GUI runs) \\
 04\_supercells/collect.py & writes FORCEDISP1, POSCAR1, stress.params and collect.log \\
 04\_supercells/collect\_job.sh & runs collect.py after all supercell jobs (30 min, one task) \\
 06\_dfpt/gap\_check.py & with DFPT auto: the job ends at once when the SCF shows no gap \\
@@ -278,62 +334,43 @@ README\_HPC.txt & these commands \\
 \begin{notebox}
 \cmd{collect.py} does what \cmd{read_outcar.x} does, in Python with the standard library, so nothing has
 to be compiled on the cluster. It checks every run (finished, converged), the net force and the positions,
-and writes nothing if a run is not usable (\cmd{collect.log} names it). On the 21 Cu$_2$O snapshots of
-2026-11-07 it gave the same numbers as \cmd{read_outcar.x}.
+and writes nothing if a run is not usable (\cmd{collect.log} names it).
 \end{notebox}
 
-\subsection{Cluster settings}
-On the \emph{Run} tab, kept in the project's \cmd{hpc.json}. A new project starts from the VASP-Flow profile
-\cmd{FOCEX_PROFILE} that \cmd{./configure} drafted on the cluster (partition, account, nodes, tasks, time,
-modules, VASP command), else from the defaults below:
-
-\medskip\noindent
-\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.32\linewidth}X@{}}
-\thead Setting & Meaning (default) \\ \midrule
-Partition, Account & \texttt{\#SBATCH -{}-partition}, \texttt{-{}-account} (standard, none) \\
-Nodes, Tasks per node & per VASP job (1, 40); also the ranks used for KPAR \\
-Walltime (VASP), (THERMACOND) & \texttt{\#SBATCH -{}-time} (12:00:00, 24:00:00) \\
-Memory & \texttt{\#SBATCH -{}-mem}, optional \\
-MPI launcher & \cmd{srun}, or e.g.\ \cmd{mpirun} (then \cmd{-np} nodes $\times$ tasks) \\
-VASP / THERMACOND binary & on the cluster (\cmd{vasp_std}, \cmd{~/ALADYN/bin/tcond-2.2.x}); a serial THERMACOND
-  (\cmd{tcond-2.2-serial.x}) runs as one task on all cores of a node as threads \\
-python3 on the cluster & for collect.py, gap\_check.py, set\_efield.py, extract\_born.py \\
-Lines before VASP & e.g.\ \cmd{module load vasp/6.4.2} \\
-More \#SBATCH lines & anything else your cluster wants \\
-\bottomrule
-\end{tabularx}
-
-\medskip
-KPAR and NCORE in the INCARs are adjusted to the number of ranks the job runs with (KPAR divides the ranks).
+% ============================================================
+\section{The k-mesh and the supercell}\label{sec:kmesh}
+% ============================================================
+The agent requires the supercell runs to use a k-mesh that unfolds exactly onto the primitive mesh of the
+relaxation and SCF. The GUI chooses the relaxation/SCF mesh for that: if the coarse or fine mesh does not
+fit the supercell, it takes the nearest one that does (\cmd{KMESH} in the instruction file, after a comment
+\cmd{# k-mesh: coarse, made commensurate with the supercell}). For an fcc or bcc lattice with a supercell
+of the cubic cell no $\Gamma$-centred mesh of the primitive cell fits; then, just before the supercells are
+made, the GUI writes a \cmd{KPOINTS_SNAPS} block with a $\Gamma$ mesh of the same k-spacing and notes it in
+\cmd{report.log}. A \cmd{KPOINTS_SNAPS} block of your own is always kept.
 
 % ============================================================
 \section{The input files}\label{sec:params}
 % ============================================================
-The \emph{Params} tab shows \cmd{structure.params}, \cmd{latdyn.params}, \cmd{kpbs.params},
-\cmd{dielectric.params} and \cmd{default.params} as FOCEX will get them, each line followed by a comment
-that says what it is. Lines marked \cmd{PLACEHOLDER} are filled in by a later step or need your values:
+Section~4 of page 2 shows the five FOCEX input files as FOCEX will get them, each line followed by a
+comment that says what it is: \cmd{structure.params}, \cmd{latdyn.params}, \cmd{kpbs.params},
+\cmd{dielectric.params} and \cmd{default.params}. Before the project exists, the button
+\btn{Create the project and show them} makes the drafts.
 \begin{itemize}
-\item \cmd{structure.params}, before the relaxation: lattice and positions of the unrelaxed POSCAR. When
-  the relaxation is done, they are replaced by those of \cmd{POSCAR0}; your other lines (ranks,
-  invariances, shells, \dots) are kept.
-\item \cmd{dielectric.params}, before DFPT: zeros and \cmd{born_flag} 0. After DFPT the Born charges are
-  there. You may also type $\varepsilon_\infty$ and $Z^*$ yourself (e.g.\ from a database) and set line 1
-  to 1.
+\item \cmd{structure.params}: before the relaxation, the lattice and positions of the unrelaxed POSCAR;
+  after it, those of \cmd{POSCAR0}. Your other lines (ranks, invariances, shells, \dots) are kept.
+\item \cmd{dielectric.params}: with Born charges from DFPT, zeros until DFPT has run, then its result. With
+  \emph{I give them}, type $\varepsilon_\infty$ and $Z^*$ (e.g.\ from a database) and set line 1; that
+  file is used as it is.
 \end{itemize}
-A file you change is kept in the instruction file and used as it is; \btn{Back to the generated file}
-undoes your changes (save afterwards). A saved \cmd{dielectric.params} is used instead of the DFPT result.
-
-The \emph{THERMACOND} tab holds the \cmd{latdyn.params} of \cmd{07_thermacond}: before FOCEX has run it
-is FOCEX's file with the THERMACOND lines of your settings; afterwards the one FOCEX used. The lines that
-matter most: 1 the q mesh, 6 the temperatures (Tmin, Tmax, number), 8 the job, 9 the solver of job 2,
-11 isotope scattering, 13 the sample length for boundary scattering.
+A file you change is kept in the instruction file (as a block) and used as it is; the button
+\btn{Back to the generated file} undoes your changes (save afterwards).
 
 % ============================================================
 \section{More projects from one}
 % ============================================================
-\emph{New project from the open one} (\emph{Projects} tab) keeps the relaxed cell, the SCF and the DFPT
-(they are marked \emph{provided}) and makes the snapshots again with another temperature, supercell or
-number of snapshots. A second supercell (\cmd{FORCEDISP2} for one FOCEX fit) is a separate project.
+\emph{New project from this one} (page 3, \emph{More}) keeps the relaxed cell, the SCF and the DFPT (they are
+marked \emph{provided}) and makes the snapshots again with another temperature, supercell or number of
+snapshots. A second supercell (\cmd{FORCEDISP2} for one FOCEX fit) is a separate project.
 
 % ============================================================
 \section{The project folder}
@@ -343,13 +380,14 @@ The folder is that of the FOCEX agent (its manual, Section ``The project folder'
 \cmd{07_thermacond}, \cmd{report.log}, \cmd{state.json}). The GUI adds:
 
 \medskip\noindent
-\begin{tabularx}{\linewidth}{@{}>{\ttfamily}p{0.3\linewidth}X@{}}
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
 \thead \normalfont\bfseries File & \textbf{What it is} \\ \midrule
-gui.json & the MPI ranks here; when the input files were saved \\
-hpc.json & the cluster settings \\
+gui.json & how the project runs; the submitted jobs and how often each stage was sent \\
+hpc.json & the cluster settings used for this project (from page 1) \\
 bundles/ & the bundles made, and the imported results (\cmd{imported_*}) \\
 submit\_all.sh, pack\_results.sh, README\_HPC.txt & of the last stage made ready \\
 <folder>/job.sh & SLURM job of a waiting folder \\
+01\_relax/previous\_<k>/ & outputs of an earlier relaxation, set aside \\
 \bottomrule
 \end{tabularx}
 
@@ -357,25 +395,35 @@ submit\_all.sh, pack\_results.sh, README\_HPC.txt & of the last stage made ready
 \section{When something goes wrong}
 % ============================================================
 \begin{description}
-\item[A step is marked failed] The guide quotes the message of \cmd{report.log}. Fix the cause (the
-  instruction file on \emph{Setup}, or the INCAR of that folder) and press \btn{Continue}. The agent's
-  \cmd{diagnose.py} explains most VASP failures and writes a fix script (its command is in the guide).
-\item[The step stays \emph{waiting}] The results are not in the folders yet: import them, or (GUI on the
-  cluster) wait until \cmd{squeue} is empty, then \btn{Continue}.
+\item[A step failed] The banner quotes the message of \cmd{report.log}. \btn{Change the settings} (a
+  relaxation that failed can take another functional, accuracy or INCAR tags; the old outputs are set
+  aside), then \btn{Retry $\triangleright$}. For the supercells, \btn{Retry $\triangleright$} reruns only the failed snapshots. The
+  agent's \cmd{diagnose.py} explains most VASP failures and writes a fix script (its command is under
+  \emph{More}).
+\item[The banner stays on the cluster jobs] \cmd{squeue} still lists them; \btn{Check now} after they are
+  gone.
 \item[collect.py wrote no FORCEDISP1] \cmd{collect.log} names the runs that did not finish or converge.
   Rerun them on the cluster (\cmd{cd 04_supercells/snap_NNN && sbatch job.sh}), then
   \cmd{python3 collect.py} in \cmd{04_supercells} and \cmd{./pack_results.sh}.
-\item[No POTCAR] The POTCAR library was not found (\cmd{VASP_POTCAR_DIR}); put a POTCAR in the project
-  folder.
+\item[A check on page 1 says not found] Give the path, or build ALADYN (\cmd{make}); without a POTCAR
+  library put a POTCAR in the project folder.
 \item[Born charges not used] The DFPT result failed the agent's checks (charges not summing to zero,
-  $\varepsilon_\infty$ outside 1--100, VASP's Zener warning); \cmd{report.log} says why. Type the values
-  in \cmd{dielectric.params}, or redo DFPT.
+  $\varepsilon_\infty$ outside 1--100, VASP's Zener warning); \cmd{report.log} says why. Choose \emph{I give
+  them} and type the values, or redo DFPT.
 \end{description}
+
+Only VASP is supported for now; the code-specific parts (job lines, result files) are in
+\cmd{FOCEX/AGENT/bundle.py} (\cmd{DFT_CODES}), so that Quantum ESPRESSO or SIESTA can be added there.
 
 % ============================================================
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[0.2] 2026-12-08: three pages (System, Calculation, Progress); workstation or SLURM chosen once; one
+  \btn{Save and start $\triangleright$} that runs every step without stopping (submits and follows SLURM jobs on the
+  cluster); snapshot count suggested; k-mesh made commensurate with the supercell; locked settings; old
+  relaxation outputs set aside. Tested with a fake VASP (argon, Lennard-Jones) on all three run modes,
+  a failed relaxation fixed by a new functional, typed Born charges, and projects of version 0.1.
 \item[0.1] 2026-11-08: first version, with the FOCEX agent 1.6 (\cmd{VASP_RUN} and
   \cmd{THERMACOND_RUN} external) and \cmd{FOCEX/AGENT/bundle.py}. Tested on Cu$_2$O through all steps with
   the GUI's own requests (no browser, no cluster yet).
