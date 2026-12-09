@@ -1013,17 +1013,8 @@ def generated_params(proj):
 
 
 def merge_structure(user, gen):
-    """structure.params: the lattice/atom lines of gen (POSCAR0 now), the control lines of user (ranks,
-    invariances, reserved line 6, pairs, fc2range, shells) when the number of atoms is the same; else gen."""
-    U, G = user.rstrip('\n').splitlines(), gen.rstrip('\n').splitlines()
-    try:
-        if len(U) != len(G) or U[10].split()[0] != G[10].split()[0]:
-            return gen, False
-    except IndexError:
-        return gen, False
-    for i in (3, 4, 5, 6, 11, 12, 13, 14, 15, 16, 17, 18):
-        G[i] = U[i]
-    return '\n'.join(G) + '\n', True
+    """The agent's rule (focex-agent merge_structure): cell and atoms of gen (POSCAR0), setting lines of user."""
+    return fa.merge_structure(user, gen)
 
 
 def params_now(proj):
@@ -1036,16 +1027,28 @@ def params_now(proj):
     for n in PARAMS:
         if n in blocks:
             text, src = blocks[n], 'yours (saved)'
-            if n == 'structure_params' and os.path.isfile(os.path.join(proj, 'POSCAR0')) and \
-                    cfg.get('params_saved', 0) < os.path.getmtime(os.path.join(proj, 'POSCAR0')):
-                text, ok_ = merge_structure(text, gen[n])
-                write_instr(proj, set_block(read_instr(proj), n, text))
-                update_cfg(proj, params_saved=time.time())
-                notes.append('structure.params: cell and positions now those of the relaxed POSCAR0' +
-                             (', your other lines kept' if ok_ else ' (atom count changed: regenerated)'))
+            if n == 'structure_params' and os.path.isfile(os.path.join(proj, 'POSCAR0')):
+                # the agent takes cell and atoms from POSCAR0 whatever the block says: show (and keep) that; a block
+                # that then equals the generated file is removed
+                merged, ok_ = merge_structure(text, gen[n])
+                if not fa.same_numbers(merged, text):
+                    text = merged
+                    gone = fa.same_numbers(merged, gen[n])
+                    write_instr(proj, set_block(read_instr(proj), n, None if gone else text))
+                    if gone:
+                        src = 'generated'
+                    update_cfg(proj, params_saved=time.time())
+                    notes.append('structure.params: cell and positions now those of the relaxed POSCAR0' +
+                                 (', your other lines kept' if ok_ and not gone else
+                                  '' if ok_ else ' (atom count changed: regenerated)'))
             if n == 'dielectric_params' and load_state(proj).get('Z'):
-                notes.append('dielectric.params: your saved file is used, not the DFPT result ("Back to generated" '
-                             'to use DFPT)')
+                if fa.Agent.block_has_charges(text):
+                    notes.append('dielectric.params: your saved file is used, not the DFPT result ("Back to generated" '
+                                 'to use DFPT)')
+                else:                                  # placeholders: the agent uses the DFPT charges
+                    write_instr(proj, set_block(read_instr(proj), n, None))
+                    text, src = gen[n], 'generated'
+                    notes.append('dielectric.params: your saved file had no Born charges: removed')
             out[n] = {'text': text, 'source': src, 'generated': gen[n]}
         else:
             out[n] = {'text': gen[n], 'source': 'generated', 'generated': gen[n]}
@@ -1072,7 +1075,7 @@ def save_params(proj, params):
     for n, text in params.items():
         if n not in PARAMS:
             continue
-        same = text.strip() == gen[n].strip()
+        same = fa.same_numbers(text, gen[n])          # comments, spacing, -0 do not make a file "edited"
         t = set_block(t, n, None if same else text)
         if not same:
             saved.append(n)
@@ -2344,7 +2347,7 @@ function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textCo
  submit:`Each stage is submitted to SLURM (${h.partition}, ${h.nodes} node × ${h.ntasks_per_node} tasks); the GUI goes on when the jobs are done.`,
  bundle:'Each stage becomes a bundle to run on the cluster and import back.'}[SYS.run_mode]+' (System page)';}
 async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,folder:P?'':$('s_folder').value,start:!!start};
- if(PAR){PAR[CUR].edit=$('f_text').value;b.params={};for(const k in PAR)b.params[k]=PAR[k].edit;}
+ if(PAR){PAR[CUR].edit=$('f_text').value;b.params={};for(const k in PAR)if(PAR[k].edit!==PAR[k].text)b.params[k]=PAR[k].edit;}  // only files edited on this page: one loaded before the relaxation/DFPT must not save their old versions
  if(!P&&(!b.settings.name||!b.poscar.trim())){$('c_err').textContent='Give a name and a POSCAR first.';return;}
  $('c_run').textContent=P?'saving ...':'setting up the project (POTCAR, k-mesh, relaxation inputs) ...';
  const j=await post('/api/save',b);if(!j.ok){$('c_err').textContent=j.error;runInfo();return;}

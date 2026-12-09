@@ -586,6 +586,41 @@ def canonical_cell(p):
     return c
 
 
+STRUCT_CONTROL = (3, 4, 5, 6, 11, 12, 13, 14, 15, 16, 17, 18)   # structure.params lines (0-based) that are settings
+
+
+def same_numbers(a, b, tol=1e-9):
+    """Two parameter files say the same: comments, spacing and -0 vs 0 ignored, numbers equal to tol."""
+    def toks(t):
+        return [x for line in t.strip().splitlines() for x in line.split('#')[0].split()]
+    A, B = toks(a), toks(b)
+    if len(A) != len(B):
+        return False
+    for x, y in zip(A, B):
+        try:
+            if abs(float(x) - float(y)) > tol * max(1.0, abs(float(x))):
+                return False
+        except ValueError:
+            if x.lower() != y.lower():
+                return False
+    return True
+
+
+def merge_structure(user, gen):
+    """(text, ok): structure.params with the cell, species, masses and atom lines (in POSCAR0's order) of gen and
+    the setting lines of user (ranks, invariances, reserved line, pairs, fc2range, shells); ok = False when user
+    has another number of atoms or lines (then gen as it is)."""
+    U, G = user.rstrip('\n').splitlines(), gen.rstrip('\n').splitlines()
+    try:
+        if len(U) != len(G) or U[10].split()[0] != G[10].split()[0]:
+            return gen, False
+    except IndexError:
+        return gen, False
+    for i in STRUCT_CONTROL:
+        G[i] = U[i]
+    return '\n'.join(G) + '\n', True
+
+
 def frame_of(poscar):
     """cell_data of a POSCAR that is already canonical (POSCAR0); stops if it is not."""
     p = read_vasp_cell(poscar)
@@ -1817,9 +1852,40 @@ class Agent:
 
     # ---- task 6: FOCEX -------------------------------------------------------
     def structure_params(self, line5='1 1 1 1'):
+        """structure.params from POSCAR0 (atoms in its order: that of the SCF and DFPT runs, so of the Born
+        charges). A structure_params block gives only the settings lines: its cell and atom lines are replaced by
+        POSCAR0's, as the supercells and the Born charges are those of POSCAR0 (a block saved before the relaxation
+        carries the unrelaxed cell). enforce_inv (4th number of line 5) follows line5 when it is not 1 (LASSO run)."""
+        gen = self.structure_generated(line5)
         b = self.fx['blocks'].get('structure_params')
-        if b:
+        if not b:
+            return gen
+        if not os.path.isfile(self.d('POSCAR0')):
             return b
+        text, ok = merge_structure(b, gen)
+        if ok and line5.split()[3] != '1':
+            L = text.splitlines()
+            w = L[4].split('#')[0].split()
+            if len(w) >= 4:
+                w[3] = line5.split()[3]
+                L[4] = ' '.join(w) + '   # translational, rotational, Huang invariances; enforce_inv'
+            text = '\n'.join(L) + '\n'
+        return text
+
+    def structure_block_note(self):
+        """What happens to a structure_params block (for the report), '' when it is used as given."""
+        b = self.fx['blocks'].get('structure_params')
+        if not b or not os.path.isfile(self.d('POSCAR0')):
+            return ''
+        text, ok = merge_structure(b, self.structure_generated())
+        if not ok:
+            return ('WARNING: the structure_params block has another number of atoms than POSCAR0: not used, '
+                    'structure.params generated from POSCAR0')
+        if not same_numbers(text, b):
+            return 'structure_params block: cell and atoms taken from POSCAR0, its other lines kept'
+        return ''
+
+    def structure_generated(self, line5='1 1 1 1'):
         p, c = frame_of(self.d('POSCAR0'))
         n, fx = len(p['F']), self.fx
         masses = [p2f.MASS[s.split('_')[0]] for s in p['species']]
@@ -1892,11 +1958,25 @@ class Agent:
                     pass
         return False
 
+    def born_source(self):
+        """Where the Born charges come from: 'block' (a dielectric_params block with non-zero charges), 'dfpt'
+        (the DFPT run's, non-zero; also when a block has none: placeholders do not hide them), or None."""
+        b = self.fx['blocks'].get('dielectric_params')
+        if b and self.block_has_charges(b):
+            return 'block'
+        z = self.state.get('Z')
+        if z and np.abs(np.array(z)).max() > 0:
+            return 'dfpt'
+        return None
+
     def dielectric_params(self, flag):
         """dielectric.params with born_flag = flag; a dielectric_params block keeps its numbers, its first number
-        (born_flag) is replaced by flag (user, 2026-12-09: 2 whenever Born charges are given, from DFPT or typed)."""
+        (born_flag) is replaced by flag (user, 2026-12-09: 2 whenever Born charges are given, from DFPT or typed).
+        epsilon_inf and the Born charges of the DFPT run (state, read from 06_dfpt/OUTCAR = born_charges.txt, each
+        Z transposed to FOCEX's charge(displacement, field)) in POSCAR0's atom order, the order of structure.params;
+        they replace a block without charges."""
         b = self.fx['blocks'].get('dielectric_params')
-        if b:
+        if b and not (self.born_source() == 'dfpt' and not self.block_has_charges(b)):
             first, rest = (b.split('\n', 1) + [''])[:2]
             tail = first.split('#', 1)[1] if '#' in first else 'born_flag'
             return f'{flag}   #{tail}\n{rest}'
@@ -1998,10 +2078,16 @@ class Agent:
             return False, f"FOCEX binary not found at {self.fx['focex_x']} (set FOCEX_X)"
         # born_flag 2 (Coulomb part subtracted from the forces, NA term added back) whenever Born charges are given:
         # from DFPT, or typed in a dielectric_params block (user, 2026-12-09; was 1, which is for testing only)
+        # (all-zero charges, e.g. DFPT of a non-polar crystal, count as none; a block without charges does not
+        # hide the DFPT ones)
+        src = self.born_source()
+        born = 2 if src else 0
         blk = self.fx['blocks'].get('dielectric_params')
-        # (all-zero charges, e.g. DFPT of a non-polar crystal, count as none)
-        dfpt_z = self.state.get('Z')
-        born = 2 if (self.block_has_charges(blk) if blk else bool(dfpt_z) and np.abs(np.array(dfpt_z)).max() > 0) else 0
+        if src == 'dfpt' and blk:
+            self.rep('  dielectric_params block has no Born charges: epsilon_inf and Z* of the DFPT run used')
+        note = self.structure_block_note()
+        if note:
+            self.rep('  ' + note)
         runs = {}
         if born:
             runs['NOBORN'] = self.run_focex(os.path.join(top, 'NOBORN'), 0, '1 1 1 1', 'NOBORN (born_flag=0)')

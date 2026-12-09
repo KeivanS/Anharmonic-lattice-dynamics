@@ -148,9 +148,11 @@ The input files
 ---------------
 
 The five FOCEX files are shown as FOCEX will get them, each line with a comment after its values. A file you
-change is kept in the instruction file (as a block) and used as it is; **Back to the generated file** undoes
-that. ``structure.params`` gets the relaxed lattice and positions after the relaxation, keeping your other
-lines; ``dielectric.params`` gets the DFPT result unless you chose to type it.
+change on the page is kept in the instruction file (as a block) and used as it is; **Back to the generated
+file** undoes that. Only files you edit are kept: Save does not freeze the others, and a change of comments or
+spacing alone is no edit. ``structure.params`` always gets the relaxed lattice and positions (POSCAR0, in its atom
+order) after the relaxation, keeping your other lines; ``dielectric.params`` gets the DFPT result unless you typed
+Born charges yourself.
 
 Projects
 --------

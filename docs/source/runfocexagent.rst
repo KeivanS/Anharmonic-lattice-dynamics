@@ -710,7 +710,11 @@ the file: a line with its name, the contents, and a line with the name followed 
 - **Every other block replaces the whole file**, so it must be complete: ``KPOINTS`` (relaxation
   and SCF), ``KPOINTS_snaps``, ``cell_inp``, ``supercell_inp``, ``snaps_inp`` (SC-SNAPS),
   ``structure_params``, ``latdyn_params``, ``kpbs_params``, ``dielectric_params``,
-  ``default_params`` (FOCEX).
+  ``default_params`` (FOCEX). Two exceptions: a ``structure_params`` block gives only the settings lines
+  (ranks, invariances, pairs, fc2range, shells); its cell, species, masses and atoms are always those of
+  POSCAR0, in POSCAR0's atom order, which is that of the SCF, DFPT and supercell runs (a block with another
+  number of atoms is not used). A ``dielectric_params`` block without Born charges does not hide those of
+  the DFPT run.
 
 Simple choices -- the supercell, the number of snapshots, the FOCEX k-mesh -- have their own
 keyword; use a block only for what has none.
@@ -763,7 +767,9 @@ Born effective charges Z* and the high-frequency dielectric constant ε∞; with
 branches near Γ are wrong.
 
 - from_scratch: the agent computes them (task dfpt) when the SCF shows a band gap, writes them to
-  ``dielectric.params``, and makes for comparison a FOCEX run without them in
+  ``dielectric.params`` (epsilon_inf and Z* of ``06_dfpt/OUTCAR``, the numbers of
+  ``06_dfpt/born_charges.txt``, in the atom order of ``structure.params``; each Z* transposed to FOCEX's
+  charge(displacement, field), see ``BORN_TRANSPOSE``), and makes for comparison a FOCEX run without them in
   ``05_focex/NOBORN``. ``DFPT: off`` skips them; ``on`` computes them for any material.
 - extract_only: give them in ``dielectric.params`` in the data folder.
 - your own values, in either mode: a ``dielectric_params`` block (it replaces the file).

@@ -494,7 +494,9 @@ The supercell tasks are checked again before they are skipped:
   tunnelling, $e|E|\,|a_i| < E_g/(10N_i)$ ($E_g$ the SCF gap, $N_i$ the k-points along $\mathbf{a}_i$;
   at most VASP's default 0.01\,eV/\AA), unless you set it in \cmd{INCAR_dfpt}. The values are read from
   the \cmd{OUTCAR}; \cmd{extract_born.py} also writes them to \cmd{born_charges.txt} and \cmd{BORN}
-  (its output in \cmd{extract_born.out}). The result is checked: no Zener warning from VASP, Born
+  (its output in \cmd{extract_born.out}); \cmd{dielectric.params} gets the same numbers, in the atom
+  order of \cmd{structure.params} (that of \cmd{POSCAR0}), each $Z^*$ transposed to FOCEX's
+  charge(displacement, field) (\cmd{BORN_TRANSPOSE}). The result is checked: no Zener warning from VASP, Born
   charges summing to zero (within 0.1\,e per component), $\varepsilon_\infty$ between 1 and 100.
   After a Zener warning the run is repeated once with the smaller field. If a check still fails,
   \cmd{report.log} gives a WARNING and the charges are not used: FOCEX runs with \cmd{born_flag} 0,
@@ -778,7 +780,11 @@ after the file: a line with its name, the contents, and a line with the name fol
 \item \textbf{Every other block replaces the whole file}, so it must be complete: \cmd{KPOINTS}
   (relaxation and SCF), \cmd{KPOINTS_snaps}, \cmd{cell_inp}, \cmd{supercell_inp}, \cmd{snaps_inp}
   (SC-SNAPS), \cmd{structure_params}, \cmd{latdyn_params}, \cmd{kpbs_params},
-  \cmd{dielectric_params}, \cmd{default_params} (FOCEX).
+  \cmd{dielectric_params}, \cmd{default_params} (FOCEX). Two exceptions: a \cmd{structure_params}
+  block gives only the settings lines (ranks, invariances, pairs, fc2range, shells); its cell, species,
+  masses and atoms are always those of \cmd{POSCAR0}, in \cmd{POSCAR0}'s atom order, which is that of the
+  SCF, DFPT and supercell runs (a block with another number of atoms is not used). A
+  \cmd{dielectric_params} block without Born charges does not hide those of the DFPT run.
 \end{itemize}
 Simple choices -- the supercell, the number of snapshots, the FOCEX k-mesh -- have their own
 keyword; use a block only for what has none.

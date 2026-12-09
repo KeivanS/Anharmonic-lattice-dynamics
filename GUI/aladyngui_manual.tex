@@ -391,13 +391,15 @@ comment that says what it is: \cmd{structure.params}, \cmd{latdyn.params}, \cmd{
 \btn{Create the project and show them} makes the drafts.
 \begin{itemize}
 \item \cmd{structure.params}: before the relaxation, the lattice and positions of the unrelaxed POSCAR;
-  after it, those of \cmd{POSCAR0}. Your other lines (ranks, invariances, shells, \dots) are kept.
+  after it, always those of \cmd{POSCAR0} (in its atom order). Your other lines (ranks, invariances,
+  shells, \dots) are kept.
 \item \cmd{dielectric.params}: with Born charges from DFPT, zeros until DFPT has run, then its result. With
   \emph{I give them}, type $\varepsilon_\infty$ and $Z^*$ (e.g.\ from a database); FOCEX then runs
   with \cmd{born_flag} 2 and these values.
 \end{itemize}
-A file you change is kept in the instruction file (as a block) and used as it is; the button
-\btn{Back to the generated file} undoes your changes (save afterwards).
+A file you change on the page is kept in the instruction file (as a block) and used as it is; the button
+\btn{Back to the generated file} undoes your changes (save afterwards). Only files you edit are kept: Save
+does not freeze the others, and a change of comments or spacing alone is no edit.
 
 % ============================================================
 \section{More projects from one}
