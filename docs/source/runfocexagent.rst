@@ -122,7 +122,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.11
+   focex-agent --version                # focex-agent 1.12
 
 The agent finds the programs at these places; a program installed elsewhere is named in the
 instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
@@ -346,6 +346,21 @@ The supercell tasks are checked again before they are skipped:
    repeated once with the smaller field. If a check still fails, ``report.log`` gives a WARNING and
    the charges are not used: FOCEX runs with ``born_flag`` 0, unless you give them in a
    ``dielectric_params`` block.
+``electronic``
+   Only with ``ELECTRONIC:`` (any of ``bands dos elf lobster``, or ``all``): VASP-Flow's electronic-structure
+   steps on the SCF of POSCAR0, each in its folder, with VASP-Flow's inputs and plots. ``bands`` (``08_bands``):
+   a non-self-consistent run (``ICHARG = 11``) along the high-symmetry path of the crystal, with orbital
+   projections (fat bands); ``dos`` (``09_dos``): non-self-consistent on twice the SCF k-mesh, tetrahedra,
+   projected on the elements; ``elf`` (``10_elf``): a restart of the SCF with ``LELF`` (``KPAR = 1``), the
+   ELF along the bonds and in a plane; ``lobster`` (``11_lobster``): a symmetry-off non-self-consistent run,
+   then LOBSTER (``LOBSTER_X``) for COHP, COBI, COOP and the charge spilling. Each step takes the SCF's
+   ``CHGCAR`` (ELF also its ``WAVECAR``) and its ``NBANDS`` when it starts (``copy_from_scf.sh``); the
+   ``CHGCAR``/``WAVECAR`` of ``02_scf`` are removed only after these steps. Steps asked for later run the
+   SCF again when those files are gone. The plots (PDF and PNG) are in the step folders. With HSE06 only
+   ``elf`` runs (non-self-consistent runs do not work with a hybrid functional); with spin-orbit coupling
+   no ``elf``. ``INCAR_bands``, ``INCAR_dos``, ``INCAR_elf``, ``INCAR_lobster`` blocks add or replace tags
+   of a step. ``STOP_AFTER: electronic`` makes a DFT-only run (no phonons). Without ``ELECTRONIC`` the task
+   does not exist (old projects are unchanged).
 ``snaps``
    The supercell is chosen (:ref:`agent-supercell`). SC-SNAPS (``03_snaps``)
    then writes the undistorted supercell ``poscar_000`` and 50 snapshots, each atom displaced as in
@@ -536,7 +551,15 @@ VASP-Flow (its manual lists all of them); the common ones are below.
    * - ``STOP_AFTER``
      - --
      - a task name (e.g. ``relax``): the run stops after that task; delete the line and submit
-       ``run_workflow.sh`` again to go on
+       ``run_workflow.sh`` again to go on. ``STOP_AFTER: electronic``: DFT only (relaxation, SCF, DFPT,
+       the ``ELECTRONIC`` steps)
+   * - ``ELECTRONIC``
+     - none
+     - electronic structure on the SCF, VASP-Flow's steps: any of ``bands dos elf lobster``, or ``all``
+       (task ``electronic``)
+   * - ``LOBSTER_X``
+     - ``$LOBSTER_X``, else VASP-Flow's
+     - the LOBSTER binary, for ``ELECTRONIC: lobster``
    * - **force constants**
      -
      -
@@ -785,6 +808,8 @@ The project folder and the results
        projects made before 2026-11-07
    * - ``07_thermacond``
      - THERMACOND (``THERMACOND_JOB`` 1-3): ``kappa_vs_T.dat``, ``kappa_wigner.dat``, ...
+   * - ``08_bands``, ``09_dos``, ``10_elf``, ``11_lobster``
+     - VASP-Flow's electronic-structure steps (``ELECTRONIC``), each with its plots
    * - ``diagnosis``
      - written by ``diagnose.py``: ``report.txt``, ``fix_it.sh``, backups
 
@@ -913,6 +938,14 @@ new temperatures).
 
 Version history
 ---------------
+
+1.12
+   2026-12-09: optional task ``electronic`` (keyword ``ELECTRONIC: bands dos elf lobster``): VASP-Flow's band
+   structure, DOS, ELF and LOBSTER steps on the SCF, in ``08_bands`` to ``11_lobster``, with their plots;
+   ``STOP_AFTER: electronic`` for a DFT-only run. On a cluster they run with the SCF (each job waits for
+   it). KPAR and NCORE of every VASP run are set again for the ranks it runs on (small cells: the largest
+   divisor of the ranks up to the irreducible k-points; 20 atoms or more: k-point rounds weighed against
+   band parallelism; DFPT 1/1; ELF KPAR 1; values in the instruction file kept).
 
 1.11
    2026-11-26: an SCF that used all ``NELM`` electronic steps counts as not converged (VASP 5 prints

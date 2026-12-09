@@ -40,9 +40,9 @@ Three pages
 * *This workstation*: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
   VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the physical
   cores less 2, left for other work; hardware threads of Hyper-Threading are not counted, VASP gains nothing from them),
-  the THERMACOND binary.
+  the THERMACOND binary, the LOBSTER binary (only for the LOBSTER option).
 * *HPC cluster (SLURM)*: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
-  the VASP and THERMACOND commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.
+  the VASP, THERMACOND and LOBSTER commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.
 * For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs.
 
 The page checks each item (found / not found) before you go on.
@@ -62,7 +62,13 @@ The page checks each item (found / not found) before you go on.
    deleted, only given another value. "Back to generated" drops your lines of that step. A box takes tags for
    every step, the supercell runs included; MAGMOM, ISPIN, LDAU* in any step apply to every step. The KPOINTS
    follow the k-mesh box. A step that is done shows the files it ran with, read-only.
-3. *What to compute*: FOCEX, or FOCEX + THERMACOND (this switches the cubic force constants on).
+   *Electronic structure* (optional, ``ELECTRONIC``): band structure, DOS, ELF, LOBSTER, VASP-Flow's steps and
+   plots on the SCF of the relaxed cell, after DFPT, in ``08_bands`` to ``11_lobster``; the PDFs appear with
+   the results. With HSE06 only the ELF runs. Steps ticked after the others are done run at the next
+   Continue.
+3. *What to compute*: FOCEX, FOCEX + THERMACOND (this switches the cubic force constants on), or DFT only
+   (relaxation, SCF, DFPT and the electronic-structure steps, no phonons: ``STOP_AFTER: electronic``; sections
+   4 and 5 are hidden). Choosing FOCEX later goes on to the phonons from where the run stopped.
 4. *FOCEX*: the supercell (small or large, shown with its size and face distance, or your 9 integers), the
    number of snapshots (suggested from the supercell size and the force-constant ranks: about 15000
    force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or

@@ -63,7 +63,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.11'
+__version__ = '1.12'
 
 
 def gnuplot_pdf():
@@ -105,14 +105,18 @@ OMEGA2_CM = 521.4709264 ** 2          # bands.dat: omega^2 in eV/(A^2 amu) -> (1
 METALS = set('''Li Be Na Mg Al K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Rb Sr Y Zr Nb Mo Tc Ru Rh
  Pd Ag Cd In Sn Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg
  Tl Pb Bi Po Fr Ra Ac Th Pa U Np Pu Am Cm'''.split())
-BLOCKS = ('incar', 'incar_relax', 'incar_scf', 'incar_dfpt', 'incar_snaps', 'kpoints',
+BLOCKS = ('incar', 'incar_relax', 'incar_scf', 'incar_dfpt', 'incar_snaps', 'incar_bands', 'incar_dos',
+          'incar_elf', 'incar_lobster', 'kpoints',
           'kpoints_snaps', 'cell_inp', 'supercell_inp', 'snaps_inp', 'structure_params',
           'latdyn_params', 'kpbs_params', 'dielectric_params', 'default_params', 'thermacond_params')
 INSTR = 'focex-agent-instructions.txt'    # default instruction file; its copy in the project folder
 OLD_INSTR = 'instructions.txt'            # name of that copy before 2026-10-23
 MODES = ('from_scratch', 'extract_only')
-TASKS = ('relax', 'poscar0', 'scf', 'dfpt', 'snaps', 'supercells', 'vasp_snaps', 'collect',
+TASKS = ('relax', 'poscar0', 'scf', 'dfpt', 'electronic', 'snaps', 'supercells', 'vasp_snaps', 'collect',
          'focex', 'plots', 'thermacond')
+# ELECTRONIC: bands dos elf lobster (any of them, 'all', or none) -- VASP-Flow's electronic-structure steps on the SCF
+# of POSCAR0 (2026-12-09, user: options, so that the GUI also serves VASP-Flow-type runs); folder of each step
+ELECTRONIC = {'bands': '08_bands', 'dos': '09_dos', 'elf': '10_elf', 'lobster': '11_lobster'}
 TC_JOB = {0: 'bands, DOS, Gruneisen only (no THERMACOND run)', 1: 'linewidths on the band path',
           2: 'RTA + direct solution', 3: 'RTA + iterative solution'}
 
@@ -228,6 +232,15 @@ def parse_instructions(path):
         sys.exit(f'STRESS_OFFSET must be three numbers (kB: xx yy zz), not {so!r}')
     if fx['stress_offset'] is not None and len(fx['stress_offset']) != 3:
         sys.exit(f'STRESS_OFFSET must be three numbers (kB: xx yy zz), not {so!r}')
+    el = (keyword(rest, 'ELECTRONIC') or '').replace(',', ' ').lower().split()
+    el = list(ELECTRONIC) if el == ['all'] else [] if el in (['none'], ['no'], ['off']) else el
+    bad = [x for x in el if x not in ELECTRONIC]
+    if bad:
+        sys.exit(f'ELECTRONIC: any of {" ".join(ELECTRONIC)} (or all, none), not {" ".join(bad)}')
+    if el and mode == 'extract_only':
+        sys.exit('ELECTRONIC needs the SCF of MODE: from_scratch')
+    fx['electronic'] = [x for x in ELECTRONIC if x in el]
+    fx['lobster_x'] = os.path.expanduser(keyword(rest, 'LOBSTER_X') or os.environ.get('LOBSTER_X') or '')
     fx['stop_after'] = (keyword(rest, 'STOP_AFTER') or '').split('#')[0].strip().lower()
     if fx['stop_after'] and fx['stop_after'] not in TASKS:
         sys.exit(f'STOP_AFTER must be one of {", ".join(TASKS)}, not {fx["stop_after"]!r}')
@@ -1016,12 +1029,16 @@ class Agent:
             for f in ('CHGCAR', 'WAVECAR'):
                 if os.path.isfile(self.d('01_relax', f)):
                     shutil.copy(self.d('01_relax', f), d)
-        if self.fx['vasp_run'] == 'external' and self.fx['dfpt'] != 'off':
-            # the DFPT inputs go with the SCF, to run after it (its CHGCAR stays where it ran); with
-            # DFPT: auto the job skips itself when the SCF shows no gap (bundle.py)
-            dd = self.dfpt_dir()
-            self.write_dfpt(dd)
-            raise ExternalRun([d, dd], after={dd: d})
+        if self.fx['vasp_run'] == 'external':
+            # the DFPT and ELECTRONIC inputs go with the SCF, to run after it (its CHGCAR stays where it ran);
+            # with DFPT: auto the DFPT job skips itself when the SCF shows no gap (bundle.py)
+            dirs = []
+            if self.fx['dfpt'] != 'off':
+                dirs.append(self.dfpt_dir())
+                self.write_dfpt(dirs[-1])
+            dirs += [self.write_el(s) for s in self.el_steps()[0]]
+            if dirs:
+                raise ExternalRun([d] + dirs, after={x: d for x in dirs})
         self.vasp(d, g)
         ok, msg = outcar_status(d, 'static')
         if ok:
@@ -1089,7 +1106,7 @@ class Agent:
         d = self.dfpt_dir()
         rel = os.path.relpath(d, self.proj)
         if not self.want_dfpt():
-            self.clean(self.d('02_scf'))
+            self.clean_scf()
             return True, 'skipped (no gap)' if self.fx['dfpt'] == 'auto' else 'skipped (DFPT: off)'
         ok, msg = outcar_status(d, 'dfpt')
         user_field = has_tag(incar_lines(self.fx['blocks'].get('incar')) +
@@ -1125,7 +1142,7 @@ class Agent:
         msg += '; eps_inf diag ' + ' '.join('%.3f' % x for x in np.diag(eps))
         msg += self.born_trace(d, rel)
         self.clean(d)
-        self.clean(self.d('02_scf'))
+        self.clean_scf()
         if bad:
             # not passed on: FOCEX then runs with born_flag 0 (unless a dielectric_params block is given)
             self.state.pop('eps', None)
@@ -1136,6 +1153,187 @@ class Agent:
         self.state['eps'] = eps.tolist()
         self.state['Z'] = [z.tolist() for z in Z]
         return True, msg + '; checks passed'
+
+    # ---- task 4: electronic structure (ELECTRONIC: bands dos elf lobster; VASP-Flow's steps) -------
+    def el_steps(self):
+        """(steps, notes): the ELECTRONIC steps that can run with this functional (HSE: no ICHARG = 11 runs;
+        spin-orbit: no ELF, as in VASP-Flow)."""
+        want, notes = list(self.fx['electronic']), []
+        fun = str(self.inst.get('functional') or '').upper().replace('-', '')
+        if fun.startswith('HSE'):
+            drop = [s for s in want if s != 'elf']
+            if drop:
+                notes.append(f'{" ".join(drop)} not run: their non-self-consistent runs (ICHARG = 11) do not work '
+                             f'with the hybrid functional {fun}')
+            want = [s for s in want if s not in drop]
+        if 'elf' in want and self.inst.get('soc'):
+            notes.append('elf not run: VASP computes no ELF with spin-orbit coupling')
+            want.remove('elf')
+        return want, notes
+
+    def el_status(self, s):
+        """(ok, message) of ELECTRONIC step s from the files it leaves."""
+        d = self.d(ELECTRONIC[s])
+        out = os.path.join(d, 'OUTCAR')
+        if not os.path.isfile(out):
+            return False, 'not run'
+        if 'General timing' not in open(out, errors='replace').read():
+            return False, 'VASP did not finish (see ' + ELECTRONIC[s] + '/vasp.out)'
+        need = {'bands': 'EIGENVAL', 'dos': 'DOSCAR', 'elf': 'ELFCAR', 'lobster': 'ICOHPLIST.lobster'}[s]
+        if not (os.path.isfile(os.path.join(d, need)) and os.path.getsize(os.path.join(d, need)) > 0):
+            if s == 'lobster':
+                lo = os.path.join(d, 'run_lobster.out')
+                tail = ' / '.join(open(lo, errors='replace').read().strip().splitlines()[-2:]) \
+                    if os.path.isfile(lo) else 'LOBSTER not run'
+                return False, f'VASP done, no ICOHPLIST.lobster ({tail})'
+            return False, f'VASP finished, but no {need}'
+        return True, 'done'
+
+    def write_el(self, s):
+        """The inputs of ELECTRONIC step s (VASP-Flow's generators) in its folder; returns the folder.
+        copy_from_scf.sh takes CHGCAR (for elf also WAVECAR) and NBANDS from 02_scf when the step starts."""
+        d = self.d(ELECTRONIC[s])
+        os.makedirs(d, exist_ok=True)
+        scf = self.d('02_scf')
+        g = self.gen(self.d('POSCAR0'), s)
+        # DOS (2 x) and LOBSTER meshes from the mesh the SCF runs, not from the density
+        g.instructions['kpoints_raw'] = {'scf': open(os.path.join(scf, 'KPOINTS')).read()}
+        if s == 'bands':
+            g.generate_bands_input(d, scf)
+        elif s == 'dos':
+            g.generate_dos_input(d, scf)
+            species = []
+            for x in read_vasp_cell(self.d('POSCAR0'))['species']:
+                if x not in species:
+                    species.append(x)
+            write(os.path.join(d, 'dos_proj.json'),
+                  json.dumps([{'element': x, 'orbitals': ['s', 'p', 'd', 'f']} for x in species]) + '\n')
+        elif s == 'lobster':
+            g.generate_lobster_input(d, scf)
+            # VASP-Flow's run.sh: VASP, then lobsterin, LOBSTER, basis scan; the part after VASP as run_lobster.sh
+            rs = open(os.path.join(d, 'run.sh')).read()
+            k = rs.find('# 2) lobsterin')
+            write(os.path.join(d, 'run_lobster.sh'),
+                  '#!/bin/bash\n# LOBSTER after the VASP run of this folder (from VASP-Flow\'s run.sh); the binary: '
+                  '$LOBSTER_BIN, else the path below\nset -e\ncd "$(dirname "$0")"\n' + rs[k:], 0o755)
+        else:
+            # ELF: VASP-Flow's ELF pass (KPAR = 1, LELF) as a restart of the SCF, in its own folder
+            incar = g._generate_incar_elf(open(os.path.join(scf, 'INCAR')).read())
+            user = incar_lines(self.fx['blocks'].get('incar_elf'))
+            if user:
+                incar = set_tags(incar, {l.split('=', 1)[0].strip().upper():
+                                         re.split('[!#]', l.split('=', 1)[1])[0].strip() for l in user})
+            write(os.path.join(d, 'INCAR'), incar)
+            rel = os.path.relpath(scf, d)
+            write(os.path.join(d, 'copy_from_scf.sh'),
+                  '#!/bin/bash\n# the converged SCF (WAVECAR, CHGCAR) and its NBANDS, so that the WAVECAR is read as is\n'
+                  'HERE="$(cd "$(dirname "$0")" && pwd)"\n'
+                  f'SCF_DIR="$HERE/{rel}"\n'
+                  'for f in POSCAR KPOINTS WAVECAR CHGCAR; do cp "$SCF_DIR/$f" "$HERE/"; done\n'
+                  "NB=$(awk '/NBANDS=/{print $NF; exit}' \"$SCF_DIR/OUTCAR\" 2>/dev/null)\n"
+                  "sed -i.bak '/^ *NBANDS *=/d' \"$HERE/INCAR\" && rm -f \"$HERE/INCAR.bak\"\n"
+                  '[ -n "$NB" ] && echo "NBANDS = $NB" >> "$HERE/INCAR"\n'
+                  'echo "  WAVECAR, CHGCAR copied from 02_scf; NBANDS = ${NB:-?}"\n', 0o755)
+        if os.path.isfile(os.path.join(d, 'run.sh')):
+            os.remove(os.path.join(d, 'run.sh'))        # VASP-Flow's job script: the agent or job.sh runs VASP
+        self.link_potcar(d)
+        np_ = self.inst.get('mpi_np') or 1
+        if np_ > 1:
+            sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+            import bundle
+            bundle.fit_parallel(d, np_, bundle.user_parallel_tags(open(self.instr_file()).read()))
+        return d
+
+    def scf_files_there(self, steps):
+        need = ('CHGCAR', 'WAVECAR') if 'elf' in steps else ('CHGCAR',)
+        return all(os.path.isfile(self.d('02_scf', f)) and os.path.getsize(self.d('02_scf', f)) > 0 for f in need)
+
+    def clean_scf(self):
+        """CHGCAR/WAVECAR of 02_scf removed, unless ELECTRONIC steps still need them."""
+        if not any(not self.el_status(s)[0] for s in self.el_steps()[0]):
+            self.clean(self.d('02_scf'))
+
+    def t_electronic(self):
+        """ELECTRONIC steps on the SCF of POSCAR0: band structure (line mode, NSCF), DOS (2 x the SCF mesh,
+        tetrahedra), ELF (restart with LELF), LOBSTER (symmetry-off NSCF, then LOBSTER); VASP-Flow's inputs and
+        plots. The SCF is run again when its CHGCAR/WAVECAR were removed already."""
+        steps, notes = self.el_steps()
+        if not steps:
+            return True, '; '.join(notes) or 'nothing requested (ELECTRONIC)'
+        todo = [s for s in steps if not self.el_status(s)[0]]
+        if todo:
+            scf = self.d('02_scf')
+            dirs = [self.write_el(s) for s in todo]
+            ext = self.fx['vasp_run'] == 'external'
+            if ext or not self.scf_files_there(todo):
+                # results of a cluster run come back without CHGCAR/WAVECAR: the SCF goes with the steps again
+                incar = set_tags(open(os.path.join(scf, 'INCAR')).read(),
+                                 {'ISTART': 0, 'ICHARG': 2, 'LWAVE': '.TRUE.', 'LCHARG': '.TRUE.'})
+                write(os.path.join(scf, 'INCAR'), incar)
+                if ext:
+                    raise ExternalRun([scf] + dirs, after={x: scf for x in dirs})
+                self.rep('  electronic: CHGCAR/WAVECAR of 02_scf are gone; SCF run again')
+                self.vasp(scf, self.gen(self.d('POSCAR0'), 'scf'))
+                ok, m = outcar_status(scf, 'static')
+                if not ok:
+                    return False, 'SCF rerun for the CHGCAR: ' + m
+            for s, d in zip(todo, dirs):
+                subprocess.run('bash copy_from_scf.sh', shell=True, cwd=d, capture_output=True)
+                dt = self.vasp(d, self.gen(self.d('POSCAR0'), s))
+                if s == 'lobster' and os.path.isfile(os.path.join(d, 'OUTCAR')):
+                    env = dict(os.environ, **({'LOBSTER_BIN': self.fx['lobster_x']} if self.fx['lobster_x'] else {}))
+                    subprocess.run('bash run_lobster.sh > run_lobster.out 2>&1', shell=True, cwd=d, env=env)
+                self.rep(f'  {s}: {dt / 60:.1f} min')
+        bad = [f'{s}: {m}' for s in steps for ok, m in [self.el_status(s)] if not ok]
+        if bad:
+            return False, '; '.join(bad)
+        for s in steps:
+            self.clean(self.d(ELECTRONIC[s]), keep=('PROCAR',))
+        self.clean_scf()
+        msgs = [self.el_summary(steps), self.el_plots(steps)]
+        return True, '; '.join(m for m in msgs + notes if m)
+
+    def el_summary(self, steps):
+        """Gap of the SCF, LOBSTER charge spilling."""
+        out = []
+        gap = self.state.get('gap')
+        if gap is not None:
+            out.append(f'SCF band gap {gap:.3f} eV')
+        f = self.d(ELECTRONIC['lobster'], 'lobsterout')
+        if 'lobster' in steps and os.path.isfile(f):
+            sp = re.findall(r'abs\. charge spilling:\s*([\d.]+)', open(f, errors='replace').read())
+            if sp:
+                out.append(f'LOBSTER charge spilling {max(float(x) for x in sp):.2f} %')
+        return '; '.join(out)
+
+    def el_plots(self, steps):
+        """VASP-Flow's plot modules on the step folders (PDF and PNG next to the data)."""
+        mod = os.path.join(VASPFLOW, 'modules')
+        label = self.fx['project']
+        jobs = {'bands': [['band_plot.py', '.', '--out', 'bands']],
+                'dos': [['dos_plot.py', '.', '--out', 'dos', '--proj', 'dos_proj.json']],
+                'elf': [['elf_bonds.py', 'ELFCAR', '--out', 'elf']],
+                'lobster': [['cohp_plot.py', '.', f'{w}', label, '--which', w] for w in ('cohp', 'cobi', 'coop')] +
+                           [['lobster_dos_plot.py', '.', 'lobster_dos', label] +
+                            (['--dos-dir', os.path.join('..', ELECTRONIC['dos'])] if 'dos' in steps else [])]}
+        need = {'cohp': 'COHPCAR.lobster', 'cobi': 'COBICAR.lobster', 'coop': 'COOPCAR.lobster',
+                'lobster_dos': 'DOSCAR.lobster'}
+        made, failed = 0, []
+        for s in steps:
+            d = self.d(ELECTRONIC[s])
+            for j in jobs[s]:
+                if s == 'lobster' and not os.path.isfile(os.path.join(d, need[j[2]])):
+                    continue
+                before = set(glob.glob(os.path.join(d, '*.pdf')))
+                r = subprocess.run([sys.executable, os.path.join(mod, j[0])] + j[1:], cwd=d, capture_output=True,
+                                   text=True, env=dict(os.environ, MPLBACKEND='Agg'))
+                new = set(glob.glob(os.path.join(d, '*.pdf'))) - before
+                made += len(new)
+                if r.returncode != 0 and not new:
+                    failed.append(f'{j[0]} in {ELECTRONIC[s]}: ' + ((r.stderr or r.stdout).strip().splitlines()
+                                                                    or ['failed'])[-1])
+        return f'{made} plot(s) (PDF) in the step folders' + (' -- plot failures: ' + '; '.join(failed)
+                                                               if failed else '')
 
     def write_dfpt(self, d):
         """The DFPT inputs in d (VASP-Flow's), with EFIELD_PEAD from the SCF gap when it is known; without it
@@ -1988,6 +2186,10 @@ class Agent:
                 n = open(f).read().count('POSITION') if os.path.isfile(f) else 0
                 if n != len(dirs):
                     return f'FORCEDISP1 has {n} snapshots, 04_supercells {len(dirs)}'
+        if t == 'electronic':
+            bad = [s for s in self.el_steps()[0] if not self.el_status(s)[0]]
+            if bad:
+                return f'ELECTRONIC asks for {" ".join(bad)}, not done yet'
         if t == 'thermacond' and self.fx['tc_job'] != 0:
             f = os.path.join(self.tc_dir(), 'latdyn.params')
             if not os.path.isfile(f):
@@ -2001,6 +2203,12 @@ class Agent:
         todo = [only] if only else TASKS
         for t in todo:
             done = self.state.setdefault('done', {})
+            if t == 'electronic' and not self.fx['electronic'] and not only:
+                if t == self.fx.get('stop_after'):      # DFT only, no electronic steps: stop here all the same
+                    self.rep(f'=== stopped after the DFT tasks (STOP_AFTER: {t}); to go on, delete that line in '
+                             f'{os.path.join(self.proj, INSTR)} and submit run_workflow.sh again')
+                    return True
+                continue                    # an option: without ELECTRONIC the task does not exist
             if t == 'snaps' and t in done and not only and not str(done[t]).startswith('provided'):
                 ok, msg = self.add_snapshots()
                 if msg:
@@ -2013,7 +2221,8 @@ class Agent:
                 why = self.output_gone(t)
                 if why:
                     # this task and every later one depend on the output that changed: do them again
-                    redo = TASKS[TASKS.index(t):]
+                    # nothing depends on the electronic steps
+                    redo = [t] if t == 'electronic' else TASKS[TASKS.index(t):]
                     self.rep(f'=== {t} -- marked done, but {why}: redoing {", ".join(x for x in redo if x in done)}')
                     for x in redo:
                         done.pop(x, None)
@@ -2101,6 +2310,11 @@ def init(args):
     for x in ('focex_x', 'sc_snaps_x', 'read_outcar_x') + (('thermacond_x',) if fx['tc_job'] else ()):
         if not os.path.isfile(fx[x]):
             rep(f'WARNING: {x.upper()} = {fx[x]} not found')
+    if 'lobster' in fx['electronic'] and fx['vasp_run'] != 'external':
+        lx = fx['lobster_x'] or a.gen(os.path.join(proj, 'POSCAR.init'), 'relax')._get_lobster_exec()
+        if not (lx and (os.path.isfile(lx) or shutil.which(lx))):
+            rep(f'WARNING: ELECTRONIC asks for lobster, but the LOBSTER binary ({lx or "none given"}) is not found: '
+                'set LOBSTER_X (instruction file or environment)')
     # r2SCAN (the default functional) needs VASP 6; VASP 5.4.4 ignores METAGGA = R2SCAN without a word and
     # runs PBE. VASP_VERSION comes from ./configure (~/.aladyn.env); the relax task checks the OUTCAR as well.
     fun = inst.get('functional', 'R2SCAN')

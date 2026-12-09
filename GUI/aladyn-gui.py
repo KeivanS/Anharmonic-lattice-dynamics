@@ -82,6 +82,7 @@ TASK_INFO = [  # (task, title, what it does)
     ('poscar0', 'Relaxed cell', 'POSCAR0 = the relaxed cell in the FOCEX frame; the cell of every later step'),
     ('scf', 'SCF', 'VASP on POSCAR0: band gap'),
     ('dfpt', 'DFPT', 'Born charges and epsilon_inf (insulators)'),
+    ('electronic', 'Electronic structure', 'bands, DOS, ELF, LOBSTER on the SCF (VASP-Flow steps; optional)'),
     ('snaps', 'Snapshots', 'SC-SNAPS: supercell and thermal displacements'),
     ('supercells', 'Supercell folders', 'one VASP folder per snapshot'),
     ('vasp_snaps', 'Supercell VASP runs', 'forces on every snapshot (the expensive step)'),
@@ -104,7 +105,7 @@ INCAR_BLOCKS = {'incar_all': 'INCAR', 'incar_relax': 'INCAR_RELAX', 'incar_scf':
 KNOWN_KEYS = ('PROJECT', 'MODE', 'PROJECT_DIR', 'FUNCTIONAL', 'ACCURACY', 'DFPT', 'MPI', 'RANKS', 'RANGE', 'FC2RANGE',
               'SUPERCELL', 'SNAPSHOTS', 'TEMPERATURE', 'DISP_TARGET', 'THERMACOND_JOB', 'THERMACOND_MESH',
               'THERMACOND_T', 'THERMACOND_SOLVER', 'VASP_RUN', 'THERMACOND_RUN', 'KMESH', 'KMESH_DENSITY',
-              'RELAX_KMESH_DENSITY', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X')
+              'RELAX_KMESH_DENSITY', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X', 'ELECTRONIC')
 RELAX_INPUTS = {'INCAR', 'KPOINTS', 'POSCAR', 'POTCAR', 'run.sh', 'job.sh', 'copy_from_scf.sh', 'set_efield.py',
                 'extract_born.py', 'gap_check.py'}
 
@@ -172,6 +173,7 @@ def system_defaults():
         'sc_snaps_x': first('~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'),
         'read_outcar_x': '~/ALADYN/bin/read_outcar.x',
         'tcond_x': fa.newest_tcond(),
+        'lobster_x': env('LOBSTER_X') or shutil.which('lobster') or '',
         'submit': 'auto',                       # auto: sbatch here when it exists, else bundles; bundle: always
         'slurm': h,
     }
@@ -199,7 +201,7 @@ def clean_system(d):
     """The system settings sent by the page, checked; raises ValueError."""
     s = load_system()
     for k in ('potcar_dir', 'vasp_exec', 'vasp_version', 'mpi_launch', 'focex_x', 'sc_snaps_x', 'read_outcar_x',
-              'tcond_x', 'submit', 'mode'):
+              'tcond_x', 'lobster_x', 'submit', 'mode'):
         if k in d:
             s[k] = str(d[k]).strip()
     if s['mode'] not in ('workstation', 'slurm'):
@@ -278,6 +280,9 @@ def check_system(s):
         add('MPI launcher', s['ranks'] == 1 or bool(shutil.which(launcher)),
             f"{s['mpi_launch']} {s['ranks']} vasp_std" if s['ranks'] > 1 else 'one rank: no launcher')
         add('THERMACOND', exists(s['tcond_x']), os.path.expanduser(s['tcond_x']))
+        lx = os.path.expanduser(s.get('lobster_x') or '')
+        add('LOBSTER (only for the LOBSTER option)', None if not lx else bool(exists(lx) or shutil.which(lx)),
+            lx or 'not set: needed only when the LOBSTER step is chosen')
     else:
         h = s['slurm']
         add('Jobs', True, 'submitted with sbatch from here; the GUI continues when they are gone' if mode == 'submit'
@@ -310,6 +315,8 @@ def agent_env(s=None):
         e.setdefault('FOCEX_NUM_THREADS', '4')        # FOCEX runs where the GUI runs (a login node)
     if s.get('potcar_dir'):
         e['VASP_POTCAR_DIR'] = os.path.expanduser(s['potcar_dir'])
+    if s.get('lobster_x'):
+        e['LOBSTER_X'] = os.path.expanduser(s['lobster_x'])
     v = vasp_major(s)
     if v:
         e['VASP_VERSION'] = v
@@ -375,7 +382,7 @@ def settings_defaults(s=None):
             'incar_all': '', 'incar_relax': '', 'incar_scf': '', 'incar_dfpt': '', 'incar_snaps': '', 'kpoints_snaps': '',
             'job': 'focex_tc', 'supercell': 'SMALL', 'snapshots': 50, 'disp_mode': 'target', 'disp_target': 0.02,
             'temperature': 300, 'ranks': '1 1 1 0 0 0 0 0', 'range': '6 2 1 0 0 0 0', 'fc2range': 0,
-            'tc_job': 3, 'tc_mesh': '', 'tc_T': '100 900 9', 'tc_solver': '', 'extra': ''}
+            'tc_job': 3, 'tc_mesh': '', 'tc_T': '100 900 9', 'tc_solver': '', 'electronic': '', 'extra': ''}
 
 
 def settings_from_instr(text, done=None):
@@ -416,13 +423,19 @@ def settings_from_instr(text, done=None):
     s['tc_T'] = kw('THERMACOND_T', '')
     s['tc_solver'] = kw('THERMACOND_SOLVER', '')
     s['relaxed'] = 'relaxed POSCAR given' in str((done or {}).get('relax', ''))
+    el = (kw('ELECTRONIC') or '').replace(',', ' ').lower().split()
+    el = list(fa.ELECTRONIC) if el == ['all'] else el
+    s['electronic'] = ' '.join(x for x in fa.ELECTRONIC if x in el)
+    dft_only = (kw('STOP_AFTER') or '').lower() == 'electronic'
+    if dft_only:
+        s['job'] = 'dft'
     extra = []
     for line in rest.splitlines():
         t = line.strip()
         if not t or t.startswith('#'):
             continue
         key = re.split(r'[:=]', t, 1)[0].strip().upper()
-        if key not in KNOWN_KEYS:
+        if key not in KNOWN_KEYS and not (key == 'STOP_AFTER' and dft_only):
             extra.append(line)
     s['extra'] = '\n'.join(extra)
     return s
@@ -452,8 +465,16 @@ def clean_settings(d):
         for line in s[k].splitlines():
             if k != 'kpoints_snaps' and line.strip() and not line.strip().startswith(('#', '!')) and '=' not in line:
                 raise ValueError(f'INCAR tags ({k[6:] or "all steps"}): "{line.strip()}" is not TAG = value')
-    if s['job'] not in ('focex', 'focex_tc'):
-        raise ValueError('what to compute: focex or focex_tc')
+    if s['job'] not in ('focex', 'focex_tc', 'dft'):
+        raise ValueError('what to compute: focex, focex_tc or dft')
+    el = str(s['electronic'] or '').replace(',', ' ').lower().split()
+    bad = [x for x in el if x not in fa.ELECTRONIC]
+    if bad:
+        raise ValueError(f'electronic structure: any of {" ".join(fa.ELECTRONIC)}, not {" ".join(bad)}')
+    s['electronic'] = ' '.join(x for x in fa.ELECTRONIC if x in el)
+    if s['electronic'] and s['functional'] == 'HSE06' and set(el) - {'elf'}:
+        notes.append('HSE06: bands, DOS and LOBSTER are not run (their non-self-consistent runs do not work with a '
+                     'hybrid functional); ELF is')
     sc = str(s['supercell']).strip()
     if sc.upper() in ('SMALL', 'LARGE'):
         s['supercell'] = sc.upper()
@@ -533,6 +554,10 @@ def instruction_text(s, keys, pdir, sysd):
         kv('k-mesh of the relaxation and the SCF (n1 n2 n3, Gamma-centred)', 'KMESH', s['kmesh'])
     kv('Born charges and epsilon_inf from DFPT: auto (when the SCF shows a band gap), on, off',
        'DFPT', {'auto': 'auto', 'on': 'on'}.get(s['born'], 'off'))
+    if s['electronic']:
+        kv('electronic structure on the SCF (VASP-Flow steps): bands dos elf lobster', 'ELECTRONIC', s['electronic'])
+    if s['job'] == 'dft':
+        kv('DFT only: stop after the electronic-structure steps (no phonons)', 'STOP_AFTER', 'electronic')
     kv('MPI ranks of the VASP runs (from the System page)', 'MPI', keys['MPI'])
     kv('force-constant ranks 1..8 fitted', 'RANKS', s['ranks'])
     kv('neighbour shells for ranks 2..8', 'RANGE', s['range'])
@@ -791,11 +816,23 @@ def busy(proj):
     return bool(w and (cfg.get('jobs') or (cfg.get('bundle_task') == w['task'] and cfg.get('auto'))))
 
 
+def project_tasks(proj):
+    """The tasks of this project: electronic only with ELECTRONIC steps, nothing after STOP_AFTER (DFT only:
+    STOP_AFTER: electronic)."""
+    rest = fa.split_blocks(read_instr(proj))[1]
+    el = (fa.keyword(rest, 'ELECTRONIC') or '').lower().split()
+    tasks = [x for x in TASKS if x != 'electronic' or (el and el not in (['none'], ['no'], ['off']))]
+    stop = (fa.keyword(rest, 'STOP_AFTER') or '').lower()
+    if stop in TASKS:
+        tasks = [x for x in tasks if TASKS.index(x) <= TASKS.index(stop)]
+    return tasks
+
+
 def current_task(proj):
     st = load_state(proj)
     if st.get('waiting'):
         return st['waiting']['task']
-    return next((t for t in TASKS if t not in st.get('done', {})), None)
+    return next((t for t in project_tasks(proj) if t not in st.get('done', {})), None)
 
 
 def locks(proj):
@@ -1220,7 +1257,7 @@ def drive(proj, job, retry=False):
             subs = gui_cfg(proj).get('submissions', {})
             if any(n and t in st.get('done', {}) for t, n in subs.items()):   # done, also as "provided"
                 update_cfg(proj, submissions={t: (0 if t in st.get('done', {}) else n) for t, n in subs.items()})
-            nxt = next((t for t in TASKS if t not in st.get('done', {})), None)
+            nxt = next((t for t in project_tasks(proj) if t not in st.get('done', {})), None)
             if nxt is None:
                 job['result'] = 'all steps done'
                 update_cfg(proj, auto=False)
@@ -1384,7 +1421,10 @@ def status(proj):
     tc_job = fa.parse_instructions(instr_path(proj))[1]['tc_job']
     msgs = last_messages(proj)
     steps = []
+    tasks = project_tasks(proj)
     for t, title, what in TASK_INFO:
+        if t not in tasks:
+            continue
         if t in done:
             s_ = 'skipped' if (t == 'thermacond' and tc_job == 0) or \
                 (t == 'dfpt' and 'skipped' in msgs.get(t, ('', ''))[1]) else 'done'
@@ -1419,13 +1459,14 @@ def status(proj):
     elif failed:
         m = msgs.get(failed, ('', ''))[1]
         phase, text = 'failed', f'{failed} failed: {m[:1200]}'
-    elif all(t in done for t in TASKS):
+    elif all(t in done for t in tasks):
         phase, text = 'done', 'All steps are done: results below.'
     elif done:
         phase, text = 'stopped', 'Stopped: press Continue to go on.' + (f' ({job["result"]})' if job.get('result') else '')
     else:
         phase, text = 'new', 'Not started: press Start.'
     pdfs = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, '05_focex', '**', '*.pdf'), recursive=True) +
+                  [x for d in fa.ELECTRONIC.values() for x in glob.glob(os.path.join(proj, d, '*.pdf'))] +
                   glob.glob(os.path.join(proj, '07_thermacond', '*.pdf')) + glob.glob(os.path.join(proj, '06_thermacond', '*.pdf')))
     bundles = sorted(os.path.relpath(f, proj) for f in glob.glob(os.path.join(proj, 'bundles', '*.tar.gz'))
                      if not os.path.basename(f).startswith('imported_'))
@@ -1687,6 +1728,12 @@ def api_save():
                 notes.append('your edited files kept: ' + ', '.join(x.replace('_params', '.params') for x in saved))
         if instr_before is not None and read_instr(proj) != instr_before:
             notes.append(f'overwritten: {INSTR} (the settings)')
+            elk = lambda x: set((fa.keyword(fa.split_blocks(x)[1], 'ELECTRONIC') or '').lower().split())
+            if elk(read_instr(proj)) - elk(instr_before) - {'none', 'no', 'off'}:     # steps added
+                st = load_state(proj)
+                if st.get('done', {}).pop('electronic', None):
+                    save_state(proj, st)
+                    notes.append('electronic-structure steps added: they run at the next Continue')
         first = not os.path.isdir(os.path.join(proj, INPUTS))
         changed = write_inputs(proj, s['job'])
         if changed:
@@ -1938,6 +1985,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <div><label>MPI launcher (the rank count follows it)</label><input id="y_mpi_launch"></div>
    <div><label>MPI ranks (cores: <span id="y_cores"></span>)</label><input id="y_ranks"></div>
    <div><label>THERMACOND binary</label><input id="y_tcond_x"></div>
+   <div><label>LOBSTER binary <small>(only for the LOBSTER option)</small></label><input id="y_lobster_x" placeholder="e.g. ~/bin/lobster-5.1.1"></div>
   </div></div>
 
  <div class="card" id="c-slurm"><div class="ct">The cluster</div>
@@ -1954,6 +2002,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <div><label>VASP command on the cluster</label><input id="h_vasp_exec"></div>
    <div><label>VASP version on the cluster</label><select id="y_vasp_version2"><option value="">unknown</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
    <div><label>THERMACOND binary on the cluster</label><input id="h_tcond_exec"></div>
+   <div><label>LOBSTER binary on the cluster <small>(LOBSTER option)</small></label><input id="h_lobster_exec"></div>
    <div><label>python3 on the cluster</label><input id="h_python"></div>
    <div><label>Jobs</label><select id="y_submit"><option value="auto">submit from here when sbatch is here, else bundles</option><option value="bundle">always bundles</option></select></div>
   </div>
@@ -2015,6 +2064,13 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
     <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
     <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
    </div></div>
+  <div style="margin-top:10px"><label>Electronic structure on the SCF of the relaxed cell <small>(optional; VASP-Flow's steps and plots, after the DFPT)</small></label>
+   <div class="radios" id="s_el">
+    <label><input type="checkbox" name="el" value="bands" onchange="elNote()">band structure <small>(non-self-consistent along the high-symmetry path; fat bands) → 08_bands</small></label>
+    <label><input type="checkbox" name="el" value="dos" onchange="elNote()">density of states <small>(2× the SCF k-mesh, tetrahedra; projected on the elements) → 09_dos</small></label>
+    <label><input type="checkbox" name="el" value="elf" onchange="elNote()">electron localization function <small>(ELFCAR; bond profiles and a plane) → 10_elf</small></label>
+    <label><input type="checkbox" name="el" value="lobster" onchange="elNote()">LOBSTER <small>(COHP, COBI, COOP, charge spilling; needs the LOBSTER binary of the System page) → 11_lobster</small></label>
+   </div><div class="note" id="s_elnote"></div></div>
   <details id="d_incar"><summary>INCAR and KPOINTS of the relaxation, SCF and DFPT (generated from the choices above; the INCARs are editable)</summary>
    <p class="muted" style="margin:6px 0">Each INCAR follows the functional, accuracy, k-mesh and Born-charge choices as you change them. Edit a step's INCAR directly: the lines you change or add are kept as yours and the rest keeps following the choices above. Tags such as MAGMOM, ISPIN, LDAU* apply to every step, the supercell runs included (those have their own box in section 4).</p>
    <div class="tabs" id="pv_tabs"><div class="tab on" id="pvt-relax" onclick="pvPick('relax')">relaxation</div><div class="tab" id="pvt-scf" onclick="pvPick('scf')">SCF</div><div class="tab" id="pvt-dfpt" onclick="pvPick('dfpt')">DFPT</div></div>
@@ -2032,9 +2088,10 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
   <div class="opts">
    <div class="opt" id="o-focex" onclick="setJob('focex')"><b>FOCEX</b><p>Force constants, phonon bands and DOS, Grüneisen parameters, elastic constants, thermodynamics.</p></div>
    <div class="opt" id="o-focex_tc" onclick="setJob('focex_tc')"><b>FOCEX + THERMACOND</b><p>All of FOCEX, then the phonon linewidths and the lattice thermal conductivity (needs the cubic force constants).</p></div>
+   <div class="opt" id="o-dft" onclick="setJob('dft')"><b>DFT only</b><p>Relaxation, SCF, DFPT and the electronic-structure steps chosen in section 2; no phonons (a VASP-Flow-type run).</p></div>
   </div></div>
 
- <div class="card"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
+ <div class="card" id="c-fx"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
   <div class="grid">
    <div><label>Supercell <span class="lock" id="lk_supercell"></span></label><select id="s_supercell" data-f="supercell" onchange="scUi()"></select>
     <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell"></div>
@@ -2121,8 +2178,8 @@ function go(p){PAGE=p;for(const k of ['sys','calc','prog']){$('p-'+k).classList.
  if(p==='prog')refresh(); if(p==='calc')runInfo(); window.scrollTo(0,0);}
 
 // ───── page 1
-const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','python','modules','extra_sbatch'];
-const YF=['vasp_exec','mpi_launch','ranks','tcond_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','submit'];
+const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','lobster_exec','python','modules','extra_sbatch'];
+const YF=['vasp_exec','mpi_launch','ranks','tcond_x','lobster_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','submit'];
 function setMode(m){SYS.system.mode=m;$('o-workstation').classList.toggle('on',m==='workstation');$('o-slurm').classList.toggle('on',m==='slurm');
  $('c-ws').style.display=m==='workstation'?'':'none';$('c-slurm').style.display=m==='slurm'?'':'none';}
 function fillSystem(j){SYS=j;const s=j.system;setMode(s.mode);
@@ -2166,6 +2223,7 @@ async function openProject(path){const j=await api('/api/project?project='+q(pat
  $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;$('b_newfrom').style.display='';applyLocks();eqHint();}
 function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
  if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
+ for(const x of document.querySelectorAll('input[name=el]'))x.checked=(s.electronic||'').split(' ').includes(x.value);
  radio('born',s.born);for(const k of ['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','extra'])$('s_'+k).value=s[k]||'';
  if(['incar_all','incar_relax','incar_scf','incar_dfpt'].some(k=>s[k]))$('d_incar').open=true;if(s.incar_snaps||s.kpoints_snaps)$('d_sc').open=true;
  setJob(s.job);$('s_snapshots').value=s.snapshots;delete $('s_snapshots').dataset.user;$('s_ranks').value=s.ranks;$('s_range').value=s.range;$('s_fc2range').value=s.fc2range;
@@ -2179,9 +2237,15 @@ function getSettings(){const km=$('s_kmesh').value==='custom'?$('s_kmesh_c').val
   incar_all:$('s_incar_all').value,incar_relax:$('s_incar_relax').value,incar_scf:$('s_incar_scf').value,incar_dfpt:$('s_incar_dfpt').value,
   incar_snaps:$('s_incar_snaps').value,kpoints_snaps:sendVal('s_kpoints_snaps'),job:JOB,supercell:sc,snapshots:$('s_snapshots').value,
   disp_mode:radioVal('disp_mode'),disp_target:$('s_disp_target').value,temperature:$('s_temperature').value,ranks:$('s_ranks').value,range:$('s_range').value,
-  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:sendVal('s_tc_mesh'),tc_T:sendVal('s_tc_T'),tc_solver:radioVal('tc_job')==='1'||$('s_tc_solver').value==='0'?'':$('s_tc_solver').value,extra:$('s_extra').value};}
+  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:sendVal('s_tc_mesh'),tc_T:sendVal('s_tc_T'),tc_solver:radioVal('tc_job')==='1'||$('s_tc_solver').value==='0'?'':$('s_tc_solver').value,
+  electronic:[...document.querySelectorAll('input[name=el]:checked')].map(x=>x.value).join(' '),extra:$('s_extra').value};}
+function elNote(){const el=[...document.querySelectorAll('input[name=el]:checked')].map(x=>x.value),f=$('s_functional').value;let t='';
+ if(f==='HSE06'&&el.some(x=>x!=='elf'))t='HSE06: bands, DOS and LOBSTER are not run (non-self-consistent runs do not work with a hybrid functional); ELF is. ';
+ if(JOB==='dft'&&!el.length)t+='DFT only without electronic-structure steps: the run stops after the SCF and DFPT.';
+ $('s_elnote').textContent=t;}
 let JOB='focex_tc';
-function setJob(j){JOB=j;$('o-focex').classList.toggle('on',j==='focex');$('o-focex_tc').classList.toggle('on',j==='focex_tc');$('c-tc').style.display=j==='focex_tc'?'':'none';
+function setJob(j){JOB=j;for(const k of ['focex','focex_tc','dft'])$('o-'+k).classList.toggle('on',j===k);$('c-tc').style.display=j==='focex_tc'?'':'none';
+ $('c-fx').style.display=j==='dft'?'none':'';elNote();
  if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();}
 function kmeshUi(){$('s_kmesh_c').style.display=$('s_kmesh').value==='custom'?'':'none';khint();}
 function khint(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.supercells[$('s_supercell').value];let t='';
@@ -2211,7 +2275,7 @@ function pvEdited(){if(!PV||PV[PVS].locked)return;const b=pvTags(PV[PVS].base),e
  for(const k in b)if(!(k in e))gone.push(k);$('s_incar_'+PVS).value=mine.join('\n');pvMine(gone);}
 function pvPick(st){PVS=st;document.querySelectorAll('#pv_tabs .tab').forEach(x=>x.classList.toggle('on',x.id==='pvt-'+st));$('pv_incar').blur();pvShow();}
 function pvReset(){if(PV&&PV[PVS].locked)return;$('s_incar_'+PVS).value='';$('pv_incar').blur();pvRefresh();}
-document.addEventListener('change',e=>{const x=e.target;if(PV_TRIG.includes(x.id)||x.name==='born')pvRefresh();});
+document.addEventListener('change',e=>{const x=e.target;if(PV_TRIG.includes(x.id)||x.name==='born')pvRefresh();if(x.id==='s_functional')elNote();});
 // A default shown in a box: put in when the box is empty or still holds the previous default. Unless send is set, an
 // unchanged default is not saved (the agent makes the same value itself).
 function autoFill(id,val,send){const e=$(id);if(e.disabled)return;if(e.value===''||e.value===e.dataset.auto)e.value=val||'';e.dataset.auto=val||'';e.dataset.send=send?1:'';}

@@ -82,6 +82,65 @@ def energy_forces(A, X):
     return E, F, S / abs(np.linalg.det(A))
 
 
+def kpoints_list(B):
+    """k-points (reciprocal fractions) of ./KPOINTS: line mode interpolated, else Gamma only."""
+    try:
+        K = open('KPOINTS').read().splitlines()
+    except OSError:
+        return [np.zeros(3)]
+    if len(K) > 2 and K[2].strip()[:1].upper() == 'L':
+        n = int(K[1].split()[0])
+        pts = [np.array([float(x) for x in l.split()[:3]]) for l in K[4:] if len(l.split()) >= 3]
+        ks = []
+        for a, b in zip(pts[0::2], pts[1::2]):
+            ks += [a + (b - a) * t for t in np.linspace(0, 1, n)]
+        return ks
+    return [np.zeros(3)]
+
+
+def electronic_files(tags, L, A, X, nel, nb):
+    """CHGCAR/WAVECAR (LCHARG/LWAVE not false), EIGENVAL and DOSCAR for a non-self-consistent run (ICHARG = 11),
+    ELFCAR with LELF: dummies in VASP's formats (free-electron-like bands), for the ELECTRONIC steps."""
+    false = lambda t: tags.get(t, '.TRUE.').startswith('.F')
+    nx = 6
+    grid = '\n'.join(L) + f'\n\n {nx} {nx} {nx}\n' + '\n'.join(
+        ' '.join('%.5E' % (0.5 + 0.4 * np.cos(i + j)) for j in range(5)) for i in range(nx ** 3 // 5 + 1)) + '\n'
+    if not false('LCHARG') and not tags.get('ICHARG', '').startswith('11'):
+        open('CHGCAR', 'w').write(grid)
+    if tags.get('LWAVE', '').startswith('.T') or (not false('LWAVE') and not tags.get('ICHARG', '').startswith('11')):
+        open('WAVECAR', 'wb').write(b'\0' * 1024)
+    if tags.get('LELF', '').startswith('.T'):
+        open('ELFCAR', 'w').write(grid)
+    if not tags.get('ICHARG', '').startswith('11'):
+        return
+    B = np.linalg.inv(A).T
+    ks = kpoints_list(B)
+    E = []
+    for k in ks:
+        kc = 2 * np.pi * (k @ B.T)
+        E.append(sorted(-6.0 + 3.0 * n + 0.8 * np.dot(kc, kc) + 0.5 * np.cos(n + kc.sum()) for n in range(nb)))
+    occ = nel // 2
+    ev = ['    1    1    1    1', '  0.1E+02  0.5E-09  0.5E-09  0.5E-09  0.5E-15', '  1.0E-004', '  CAR',
+          ' fake', f'  {nel}  {len(ks)}  {nb}', '']
+    for k, e in zip(ks, E):
+        ev.append('  %.7E  %.7E  %.7E  %.7E' % (*k, 1.0 / len(ks)))
+        ev += ['%5d  %12.6f  %8.4f' % (i + 1, x, 1.0 if i < occ else 0.0) for i, x in enumerate(e)]
+        ev.append('')
+    open('EIGENVAL', 'w').write('\n'.join(ev) + '\n')
+    nd, emin, emax = 301, -8.0, 10.0
+    en = np.linspace(emin, emax, nd)
+    tot = np.exp(-((en[:, None] - np.array(E).ravel()[None, :]) / 0.3) ** 2).sum(1) / len(ks)
+    cum = np.cumsum(tot) * (en[1] - en[0])
+    D = [f'  {len(X)}  {len(X)}  1  0', '  0.1E+02  0.5E-09  0.5E-09  0.5E-09  0.5E-15', '  1.0E-004', '  CAR',
+         ' fake', f'  {emax:.8f}  {emin:.8f}  {nd}  -2.00000000  1.00000000']
+    D += ['  %10.4f  %.4E  %.4E' % r for r in zip(en, tot, cum)]
+    if tags.get('LORBIT', '').startswith('11'):
+        for _ in X:
+            D.append(f'  {emax:.8f}  {emin:.8f}  {nd}  -2.00000000  1.00000000')
+            D += ['  %10.4f' % e + ''.join('  %.4E' % (t / 9 / len(X)) for _ in range(9)) for e, t in zip(en, tot)]
+    open('DOSCAR', 'w').write('\n'.join(D) + '\n')
+
+
 def main():
     incar = open('INCAR').read().upper() if os.path.isfile('INCAR') else ''
     tags = {}
@@ -129,8 +188,15 @@ def main():
             ' ========================================================', '',
             '                  Total CPU time used (sec):        0.010',
             '                            Elapsed time (sec):        0.010']
+    # electron count and bands (the ELECTRONIC steps' copy_from_scf.sh reads them), Fermi level for the plots
+    nel = 8 * len(X)
+    nb = int(tags.get('NBANDS', '0').split()[0] or 0) or nel // 2 + 4
+    out.insert(1, f'   NELECT =  {nel:12.4f}    total number of electrons')
+    out.insert(2, f'   k-points           NKPTS =      1   k-points in BZ     NKDIM =      1   number of bands    NBANDS= {nb:6d}')
+    out.insert(3, ' E-fermi :  -2.0000     XC(G=0):  -1.0     alpha+bet : -1.0')
     open('OUTCAR', 'w').write('\n'.join(out) + '\n')
     open('CONTCAR', 'w').write('\n'.join(L) + '\n')
+    electronic_files(tags, L, A, X, nel, nb)
     open('OSZICAR', 'w').write(f'   1 F= {E:.8E} E0= {E:.8E}  d E =0.0\n')
     print('fake vasp: %d atoms, E = %.6f eV, max |F| = %.3e eV/A%s' %
           (len(X), E, np.abs(F).max(), ' (relaxation)' if relax else ''))

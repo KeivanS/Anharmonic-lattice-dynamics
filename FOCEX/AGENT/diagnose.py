@@ -40,11 +40,12 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-__version__ = '1.11'
+__version__ = '1.12'
 AGENT = os.path.dirname(os.path.realpath(__file__))
 VASPFLOW = os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow'))
-TASKS = ('relax', 'poscar0', 'scf', 'dfpt', 'snaps', 'supercells', 'vasp_snaps', 'collect',
+TASKS = ('relax', 'poscar0', 'scf', 'dfpt', 'electronic', 'snaps', 'supercells', 'vasp_snaps', 'collect',
          'focex', 'plots', 'thermacond')
+EL_DIR = {'bands': '08_bands', 'dos': '09_dos', 'elf': '10_elf', 'lobster': '11_lobster'}   # ELECTRONIC: steps
 INSTR, OLD_INSTR = 'focex-agent-instructions.txt', 'instructions.txt'
 VASP_DIR = {'relax': '01_relax', 'scf': '02_scf', 'dfpt': '06_dfpt'}
 # projects made before 2026-11-07: DFPT in 02_scf/dfpt, THERMACOND in 06_thermacond
@@ -130,6 +131,15 @@ class Project:
         self.instr = self.f(INSTR) if os.path.isfile(self.f(INSTR)) else self.f(OLD_INSTR)
         self.run_sh = read(self.f('run_workflow.sh'))
         self.slurm = '#SBATCH' in self.run_sh
+
+    def tasks(self):
+        """TASKS of this project: electronic only with ELECTRONIC steps, none after STOP_AFTER."""
+        text = open(self.instr).read() if os.path.isfile(self.instr) else ''
+        kw = lambda k: (re.search(r'^[ \t]*' + k + r'[ \t]*[:=][ \t]*([^#\n]*)', text, re.I | re.M) or [None, ''])[1].strip().lower()
+        el = kw('ELECTRONIC').split()
+        out = [t for t in TASKS if t != 'electronic' or (el and el not in (['none'], ['no'], ['off']))]
+        stop = kw('STOP_AFTER')
+        return [t for t in out if stop not in TASKS or TASKS.index(t) <= TASKS.index(stop)]
 
     def f(self, *a):
         return os.path.join(self.path, *a)
@@ -234,14 +244,15 @@ def vasp_fix(task, cause, incars):
 def diagnose(pr):
     done = pr.state.get('done', {})
     failed = pr.state.get('failed')
-    status = {t: ('done' if t in done else 'FAILED' if t == failed else 'not reached') for t in TASKS}
+    tasks = pr.tasks()
+    status = {t: ('done' if t in done else 'FAILED' if t == failed else 'not reached') for t in tasks}
     run = pr.running()
     findings = []
     if run:
         return status, run, findings
     joblog = pr.job_log()
     if not failed:
-        nxt = next((t for t in TASKS if t not in done), None)
+        nxt = next((t for t in tasks if t not in done), None)
         if nxt is None:
             return status, '', findings
         if 'started' not in pr.log.rsplit('=== ', 1)[-1][:80]:
@@ -298,6 +309,21 @@ def diagnose(pr):
             names = ' '.join(os.path.basename(d) for d, _, _ in items)
             findings.append(Finding(t, f'04_supercells: {names}', cause, CAUSE_TEXT.get(cause, ''), items[0][1],
                                     items[0][2], fix, held, todo))
+    elif t == 'electronic':
+        for step, sub in EL_DIR.items():
+            d = pr.f(sub)
+            if not os.path.isdir(d) or not os.path.isfile(os.path.join(d, 'INCAR')):
+                continue
+            cause, ev, errs = vasp_cause(d, 'nscf', joblog)
+            if cause not in ('ok', 'not_run'):
+                findings.append(Finding(t, sub, cause, CAUSE_TEXT.get(cause, ''), ev, errs, held=True,
+                                        todo=f'fix the INCAR of {sub} (or an INCAR_{step} block) and resubmit'))
+            elif step == 'lobster' and cause == 'ok' and not os.path.isfile(os.path.join(d, 'ICOHPLIST.lobster')):
+                findings.append(Finding(t, sub, 'lobster', 'VASP finished, LOBSTER did not', 'run_lobster.out: ' +
+                                        read(os.path.join(d, 'run_lobster.out'), tail=400).strip()[-300:], held=True,
+                                        todo='set the LOBSTER binary (LOBSTER_X, or the System page of aladyn-gui), resubmit'))
+        if not findings:
+            findings.append(other_finding(pr, t, msg))
     elif t == 'focex':
         findings += focex_findings(pr, msg)
     elif t == 'thermacond':

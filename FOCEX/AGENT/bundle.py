@@ -42,7 +42,7 @@ def _tcond_version():
 HPC_DEFAULTS = {
     'partition': 'standard', 'account': '', 'nodes': 1, 'ntasks_per_node': 40, 'time': '12:00:00',
     'time_thermacond': '24:00:00', 'mem': '', 'mpi_cmd': 'srun', 'vasp_exec': 'vasp_std',
-    'tcond_exec': f'~/ALADYN/bin/tcond-{_tcond_version()}.x', 'python': 'python3',
+    'tcond_exec': f'~/ALADYN/bin/tcond-{_tcond_version()}.x', 'lobster_exec': 'lobster', 'python': 'python3',
     'modules': '',            # lines run before VASP, e.g. "module load vasp/6.4.2"
     'extra_sbatch': '',       # further #SBATCH lines
 }
@@ -54,6 +54,15 @@ DFT_CODES = {
              'skip': ['vasprun.xml', 'DOSCAR', 'PROCAR', 'XDATCAR', 'WAVECAR', 'CHG', 'PCDAT', 'REPORT']},
 }
 TC_SKIP = ['V3DELTA']                         # THERMACOND scratch (large), not packed
+# the ELECTRONIC step folders (focex-agent): the extra files their plots read, packed with the results
+EL_RESULTS = {'bands': ['PROCAR'], 'dos': ['DOSCAR', 'dos_proj.json'], 'elf': ['ELFCAR'],
+              'lobster': ['*.lobster', 'lobsterout', 'lobster.out', 'lobsterin', 'run_lobster.out', 'basis_scan.tsv']}
+
+
+def el_kind(rel):
+    """'bands', 'dos', 'elf' or 'lobster' for an ELECTRONIC step folder (NN_bands, ...), else None."""
+    m = re.match(r'\d\d_(bands|dos|elf|lobster)$', os.path.basename(os.path.normpath(rel)))
+    return m.group(1) if m else None
 
 
 def profile_hpc():
@@ -498,6 +507,13 @@ def prepare(proj, h=None):
                 mpi_line(h, h['tcond_exec'], 'thermacond.out') + '\n'
         else:
             pre, post = [], []
+            el = el_kind(rel)
+            if el:
+                # CHGCAR (ELF: also WAVECAR) and NBANDS of the SCF, which ran before this job (afterok)
+                pre.append('bash copy_from_scf.sh')
+                if el == 'lobster':
+                    post.append(f'LOBSTER_BIN="{h.get("lobster_exec") or "lobster"}" bash run_lobster.sh > run_lobster.out 2>&1')
+                post.append('rm -f WAVECAR CHGCAR CHG')
             if os.path.basename(rel).endswith('dfpt'):
                 pre.append('[ -f copy_from_scf.sh ] && bash copy_from_scf.sh')
                 if dfpt_auto:
@@ -551,6 +567,10 @@ def prepare(proj, h=None):
     else:
         P.append('names="' + ' '.join(keep) + '"')
         P.append('for d in $dirs; do for k in $names; do for f in "$p/$d"/$k; do [ -f "$f" ] && files+=("$f"); done; done; done')
+        for rel in dirs:
+            if el_kind(rel):
+                P.append(f'for k in {" ".join(EL_RESULTS[el_kind(rel)])}; do for f in "$p/{rel}"/$k; do '
+                         '[ -f "$f" ] && files+=("$f"); done; done')
     P += ['tar czf "$out" "${files[@]}"', 'echo "wrote $out (${#files[@]} files): copy it back and import it in aladyn-gui"']
     _write_x(os.path.join(proj, 'pack_results.sh'), '\n'.join(P) + '\n')
     st.setdefault('bundles', []).append({'task': w['task'], 'dirs': dirs, 'prepared': _now()})
@@ -574,7 +594,10 @@ def make_bundle(proj, h=None):
               + ('\nThe supercell runs are submitted together; a last job runs 04_supercells/collect.py, which writes\n'
                  'FORCEDISP1, POSCAR1 and stress.params (see collect.log).\n' if task == 'vasp_snaps' else '') +
               ('\nDFPT starts after the SCF (job dependency) and reads its CHGCAR: keep 02_scf and 06_dfpt together.\n'
-               if any(d.endswith('dfpt') for d in dirs) else ''))
+               if any(d.endswith('dfpt') for d in dirs) else '') +
+              ('\nThe electronic-structure steps (' + ' '.join(d for d in dirs if el_kind(d)) + ') start after the SCF and\n'
+               'read its CHGCAR (ELF also its WAVECAR): keep them next to 02_scf.\n'
+               if any(el_kind(d) for d in dirs) else ''))
     with open(os.path.join(proj, 'README_HPC.txt'), 'w') as fh:
         fh.write(readme)
     with tarfile.open(out, 'w:gz', dereference=True) as tar:

@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.11 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.12 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -300,7 +300,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.11
+focex-agent --version                 # prints: focex-agent 1.12
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -499,6 +499,21 @@ The supercell tasks are checked again before they are skipped:
   After a Zener warning the run is repeated once with the smaller field. If a check still fails,
   \cmd{report.log} gives a WARNING and the charges are not used: FOCEX runs with \cmd{born_flag} 0,
   unless you give them in a \cmd{dielectric_params} block.
+\item[electronic] Only with \cmd{ELECTRONIC:} (any of \cmd{bands dos elf lobster}, or \cmd{all}):
+  VASP-Flow's electronic-structure steps on the SCF of POSCAR0, each in its folder, with VASP-Flow's inputs
+  and plots. \cmd{bands} (\cmd{08_bands}): a non-self-consistent run (\cmd{ICHARG = 11}) along the
+  high-symmetry path, with orbital projections (fat bands); \cmd{dos} (\cmd{09_dos}): non-self-consistent on
+  twice the SCF k-mesh, tetrahedra, projected on the elements; \cmd{elf} (\cmd{10_elf}): a restart of the SCF
+  with \cmd{LELF} (\cmd{KPAR = 1}), the ELF along the bonds and in a plane; \cmd{lobster}
+  (\cmd{11_lobster}): a symmetry-off non-self-consistent run, then LOBSTER (\cmd{LOBSTER_X}) for COHP, COBI,
+  COOP and the charge spilling. Each step takes the SCF's \cmd{CHGCAR} (ELF also its \cmd{WAVECAR}) and its
+  \cmd{NBANDS} when it starts (\cmd{copy_from_scf.sh}); the \cmd{CHGCAR}/\cmd{WAVECAR} of \cmd{02_scf} are
+  removed only after these steps. Steps asked for later run the SCF again when those files are gone. The
+  plots (PDF and PNG) are in the step folders. With HSE06 only \cmd{elf} runs (non-self-consistent runs do
+  not work with a hybrid functional); with spin-orbit coupling no \cmd{elf}. \cmd{INCAR_bands},
+  \cmd{INCAR_dos}, \cmd{INCAR_elf}, \cmd{INCAR_lobster} blocks add or replace tags of a step.
+  \cmd{STOP_AFTER: electronic} makes a DFT-only run (no phonons). Without \cmd{ELECTRONIC} the task does
+  not exist (old projects are unchanged).
 \item[snaps] The supercell is chosen (Section~\ref{sec:supercell}). SC-SNAPS
   (\cmd{03_snaps}) then writes the undistorted supercell \cmd{poscar_000} and 50 snapshots, each
   atom displaced as in a thermal ensemble of harmonic oscillators of frequency \cmd{AVG_FREQ} at
@@ -684,7 +699,10 @@ SPECIES & element names from the POSCARs (extract\_only) & SPECIES: Mg O \\
 PROFILE & none: a workstation, \cmd{bash run_workflow.sh} & PROFILE: mycluster \\
 ACCOUNT & the account of the profile (SLURM) & ACCOUNT: my\_allocation \\
 STOP\_AFTER & all tasks run & STOP\_AFTER: relax \quad (stops after that task; delete the line and submit
-  \cmd{run_workflow.sh} again to go on) \\
+  \cmd{run_workflow.sh} again to go on); STOP\_AFTER: electronic = DFT only \\
+ELECTRONIC & none & ELECTRONIC: bands dos elf lobster \quad (or all; VASP-Flow's electronic-structure steps
+  on the SCF, task \cmd{electronic}) \\
+LOBSTER\_X & \cmd{\$LOBSTER_X}, else VASP-Flow's & LOBSTER\_X: \textasciitilde/bin/lobster-5.1.1 \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{force constants}}} \\
 RANGE & 6 2 1 0 0 0 0: neighbour shells for ranks 2--8 & RANGE: 8 3 2 0 0 0 0 \\
 FC2RANGE & 0: harmonic range = the supercell & FC2RANGE: 0 \\
@@ -954,6 +972,7 @@ POSCAR.input, POSCAR.init, POSCAR0 & your structure; reduced and oriented; relax
 05\_focex & FOCEX: inputs, outputs, plots; \cmd{NOBORN/} and \cmd{LASSO/} when made \\
 06\_dfpt & VASP: Born charges and $\epsilon^\infty$ (\cmd{born_charges.txt}), as in VASP-Flow; \cmd{02_scf/dfpt} in projects made before 2026-11-07 \\
 07\_thermacond & THERMACOND (\cmd{THERMACOND_JOB} 1--3): \cmd{kappa_vs_T.dat}, \cmd{kappa_wigner.dat}, \dots \\
+08\_bands \dots\ 11\_lobster & VASP-Flow's electronic-structure steps (\cmd{ELECTRONIC}), each with its plots \\
 diagnosis & written by \cmd{diagnose.py}: \cmd{report.txt}, \cmd{fix_it.sh}, backups \\
 \bottomrule
 \end{longtable}
@@ -1061,6 +1080,12 @@ is read back from \cmd{07_thermacond/V3DELTA} when the force constants and the m
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.12] 2026-12-09: optional task \cmd{electronic} (keyword \cmd{ELECTRONIC: bands dos elf lobster}):
+  VASP-Flow's band structure, DOS, ELF and LOBSTER steps on the SCF, in \cmd{08_bands} to \cmd{11_lobster},
+  with their plots; \cmd{STOP_AFTER: electronic} for a DFT-only run. On a cluster they run with the SCF
+  (each job waits for it). KPAR and NCORE of every VASP run are set again for the ranks it runs on (small
+  cells: the largest divisor of the ranks up to the irreducible k-points; 20 atoms or more: k-point rounds
+  weighed against band parallelism; DFPT 1/1; ELF KPAR 1; values in the instruction file kept).
 \item[1.11] 2026-11-26: an SCF that used all \cmd{NELM} electronic steps counts as not
   converged (VASP 5 prints ``EDIFF is reached'' also then): every ionic step of a static run, the last one of a
   relaxation, the ground state of DFPT. The supercell stage stops when the supercell k-mesh does not unfold

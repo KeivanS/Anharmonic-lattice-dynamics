@@ -32,6 +32,10 @@ MPI: 40                     # MPI ranks for VASP
 # STRESS_OFFSET: 0 0 0      # kB, xx yy zz: known error of VASP's printed stress (e.g. rVV10 in VASP <= 6.2),
 #                           # removed before stress.params is written; default none
 # STOP_AFTER: relax         # stop after this task (e.g. to check the relaxed structure); delete to go on
+#                           # STOP_AFTER: electronic = DFT only (relax, SCF, DFPT, ELECTRONIC steps)
+# ELECTRONIC: bands dos     # optional, after the SCF: any of bands dos elf lobster (or all): VASP-Flow's
+#                           # electronic-structure steps and plots in 08_bands 09_dos 10_elf 11_lobster
+# LOBSTER_X: ~/bin/lobster  # the LOBSTER binary (ELECTRONIC: lobster); default $LOBSTER_X
 
 # ── snapshots (SC_SNAPS) ──
 # SUPERCELL: SMALL          # SMALL: >= 10 A, <= 100 atoms;  LARGE: >= 14 A, <= 300 atoms;

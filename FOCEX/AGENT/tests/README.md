@@ -43,3 +43,12 @@ Found by this test:
 - focex-agent reported that FOCEX step as OK, because the fit error and `bands.dat` existed.
   `focex_once` now also requires exit code 0 (checked with a wrapper that exits 2: the step
   is FAILED with "FOCEX stopped with exit code 2").
+
+## The electronic-structure steps (ELECTRONIC)
+
+`run_test_electronic.sh [workdir]` runs a DFT-only project (`STOP_AFTER: electronic`) with
+`ELECTRONIC: bands dos elf lobster` on fcc argon: `fake_vasp.py` writes CHGCAR/WAVECAR (unless LCHARG/LWAVE are
+false), and for a non-self-consistent run (ICHARG = 11) a free-electron-like EIGENVAL along the KPOINTS path and a
+DOSCAR, an ELFCAR with LELF; `fake_lobster.py` writes lobsterout and ICOHPLIST.lobster. It checks the plumbing (inputs,
+copy_from_scf.sh, order, cleaning of 02_scf, plots), not the physics. `ELECTRONIC=none ./run_test_electronic.sh`
+checks that the run still stops after the DFT tasks.

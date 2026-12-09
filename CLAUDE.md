@@ -226,6 +226,16 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   missing-folder check, only new folders run VASP. Lower SNAPSHOTS: nothing removed (report says use
   unused/). Argon 20 -> 30: old poscars/OUTCARs byte-identical, 10 VASP runs, FORCEDISP1 31, rms
   0.0203/0.0205 A, max |w - exact| 0.224 1/cm.
+- ELECTRONIC (agent 1.12, 2026-12-09, user: "only as OPTIONS so that the same gui can also be used for vaspflow type
+  calculations"): task `electronic` after dfpt, keyword `ELECTRONIC: bands dos elf lobster|all|none`; folders
+  08_bands 09_dos 10_elf 11_lobster; VASP-Flow's generate_bands/dos/lobster_input + _generate_incar_elf (own folder,
+  copy_from_scf.sh copies WAVECAR/CHGCAR + NBANDS), run_lobster.sh = VASP-Flow's lobster run.sh from "# 2) lobsterin";
+  plots by VASP-Flow's band_plot/dos_plot/elf_bonds/cohp_plot/lobster_dos_plot in the step folders. Without the
+  keyword the task is skipped and never marked done (GUI/diagnose: project_tasks drops it). 02_scf CHGCAR/WAVECAR kept
+  until the steps are done (clean_scf); gone -> SCF rerun (ISTART 0, ICHARG 2). External: steps go in the SCF's
+  ExternalRun (after = 02_scf); bundle job.sh pre copy_from_scf.sh, lobster post with hpc lobster_exec; EL_RESULTS packed.
+  HSE: only elf; SOC: no elf. STOP_AFTER: electronic = DFT only (GUI third card); the stop holds also with no steps.
+  Tested only with fake VASP/LOBSTER (tests/run_test_electronic.sh; GUI scenarios ws/submit/bundle): plumbing, not physics.
 - Modes (user's labels): `MODE: from_scratch | extract_only` (extract_only needs `DATA:`; DATA
   without MODE implies extract_only).
 - `diagnose.py <PROJECT_DIR>...`: read-only; task status (done/FAILED/INTERRUPTED/not reached,
