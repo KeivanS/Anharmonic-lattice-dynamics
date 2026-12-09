@@ -124,7 +124,7 @@ FOCEX and THERMACOND set their own compiler options in their Makefiles. Then
    make                    # = make all: everything below except SCOP8
    make focex              # FOCEX (focex-9.9.x) and its utilities (read_outcar.x, ...)
    make sc_snaps           # SC-SNAPS (sc_snaps.x, poscar2xyz.py)
-   make thermacond         # THERMACOND with MPI (tcond-2.2.x); thermacond-serial: without
+   make thermacond         # THERMACOND with MPI (tcond-2.3.x); thermacond-serial: without
    make anfomod            # ANFOMOD
    make python-tools       # launchers focex-agent, focex-diagnose, allplots, kappaplots, shell-optimizer, aladyn-gui; bandplot
    make scop8              # SCOP8, not part of "make": it does not compile at present
@@ -281,8 +281,8 @@ THERMACOND
 
 * Run ``make`` in the ``THERMACOND`` directory. THERMACOND needs a ``gfortran``
   compiler and MPI (``make serial``: no MPI). The binary is named after the version,
-  ``tcond-2.2.x`` (serial: ``tcond-2.2-serial.x``), and installed in ``~/ALADYN/bin``. It takes no input from the
-  terminal: ``tcond-2.2.x``, or ``mpirun -np N tcond-2.2.x`` (:doc:`runthermacond`).
+  ``tcond-2.3.x`` (serial: ``tcond-2.3-serial.x``), and installed in ``~/ALADYN/bin``. It takes no input from the
+  terminal: ``tcond-2.3.x``, or ``mpirun -np N tcond-2.3.x`` (:doc:`runthermacond`).
 
 .. _focex-configure:
 

@@ -316,7 +316,16 @@ def newest_tcond():
     tcond-<version>-serial.x. THERMACOND_X chooses another; a serial build runs on threads (is_serial_tcond)."""
     c = sorted(glob.glob(os.path.expanduser('~/ALADYN/bin/tcond-[0-9]*.x')), key=os.path.getmtime)
     mpi = [f for f in c if 'serial' not in os.path.basename(f)]
-    return (mpi or c or ['~/ALADYN/bin/tcond-2.2.x'])[-1]
+    if mpi or c:
+        return (mpi or c)[-1]
+    # none installed: the name make would give it, from THERMACOND/Makefile of this repository
+    try:
+        mk = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))),
+                          'THERMACOND', 'Makefile')
+        ver = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M).group(1)
+    except (OSError, AttributeError):
+        ver = '2.3'
+    return f'~/ALADYN/bin/tcond-{ver}.x'
 
 
 def is_serial_tcond(exe):

@@ -457,9 +457,9 @@ Example
 
 With the FOCEX Ge example run in a folder (``FOCEX/example/Ge``), THERMACOND runs in the
 same folder: set lines 1, 6 and 8 of ``latdyn.params``, e.g. ``6 6 6``, ``300 300 1``
-and ``2``, then ``tcond-2.2.x``. On a 6x6x6 mesh (16 irreducible points) V3*delta takes 11 s on two
-threads (57 s with version 2.0; 2026-11-09, on a loaded M1 Pro), and it gives at 300 K kappa_P = 30.90 W/mK in
-``kappa_wigner.dat`` (kappa_C = 0.017); rerunning with
+and ``2``, then ``tcond-2.3.x``. On a 6x6x6 mesh (16 irreducible points) V3*delta takes 17 s (wall) on two
+threads, and it gives at 300 K kappa_P = 30.99 W/mK in ``kappa_wigner.dat`` (kappa_C = 0.017; 2026-12-09,
+THERMACOND 2.3 on the force constants of FOCEX 9.9); rerunning with
 ``100 400 4`` on line 6 reuses ``V3DELTA/`` and takes a few seconds. Converged values need
 much denser meshes (the paper uses up to 30x30x30 and extrapolates in 1/n).
 
