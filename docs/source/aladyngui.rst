@@ -93,7 +93,10 @@ the old outputs to ``01_relax/previous_<k>/``.
 
 **3 Progress and results**: the steps with their status and messages, the output of the run, ``report.log``,
 the instruction file, the results (fit error, equations/unknowns, highest frequency, lowest omega^2, band
-gap, Born charges), the PDF plots, the snapshot histograms, and the input files as FOCEX reads them now.
+gap, Born charges), the PDF plots, the snapshot histograms, and the input files as FOCEX reads them now,
+read again each time the page is shown. The FOCEX files can be edited there too: **Save** keeps them (as on
+the Calculation page), **Save and run FOCEX again** also reruns FOCEX (and THERMACOND). The THERMACOND
+``latdyn.params`` is shown only; it follows the THERMACOND options of the Calculation page.
 
 How it runs
 -----------

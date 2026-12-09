@@ -2156,7 +2156,9 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <div class="term" id="g_log">—</div></div>
  </div>
  <div class="card"><div class="ct">Results</div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none"></iframe><div id="g_hist"></div></div>
- <div class="card"><details id="g_files"><summary>The input files as FOCEX reads them now</summary><div id="gf_notes"></div><div class="tabs" id="gf_tabs"></div><textarea id="gf_text" rows="18" readonly></textarea></details>
+ <div class="card"><details id="g_files"><summary>The FOCEX input files (as FOCEX reads them now; edit and save here or on the Calculation page)</summary><div id="gf_notes"></div><div class="tabs" id="gf_tabs"></div><textarea id="gf_text" rows="18"></textarea>
+  <div style="margin-top:6px"><button class="btn" id="gf_save" onclick="gsave(false)">Save</button><button class="btn p" id="gf_run" onclick="gsave(true)">Save and run FOCEX again</button>
+   <span class="muted" id="gf_msg"></span></div></details>
   <details><summary>More</summary>
    <p style="margin-top:6px"><button class="btn" onclick="act('rerun_focex')">Run FOCEX again (and THERMACOND)</button><button class="btn" onclick="act('rerun_thermacond')">Run THERMACOND again</button>
    <span class="muted">after changing the FOCEX files or THERMACOND options on the Calculation page</span></p>
@@ -2179,7 +2181,7 @@ function radio(name,v){const e=document.querySelector(`input[name="${name}"][val
 function radioVal(name){const e=document.querySelector(`input[name="${name}"]:checked`);return e?e.value:'';}
 
 function go(p){PAGE=p;for(const k of ['sys','calc','prog']){$('p-'+k).classList.toggle('on',k===p);$('n-'+k).classList.toggle('on',k===p);}
- if(p==='prog')refresh(); if(p==='calc')runInfo(); window.scrollTo(0,0);}
+ if(p==='prog'){refresh();loadGF();} if(p==='calc')runInfo(); window.scrollTo(0,0);}
 
 // ───── page 1
 const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','lobster_exec','python','modules','extra_sbatch'];
@@ -2385,10 +2387,23 @@ async function act(a){if(!P)return;if(a==='cancel'&&!confirm('Cancel the submitt
  $('g_msg').textContent='...';const j=await post('/api/action',{project:P,action:a});$('g_msg').textContent=j.ok?(j.message||''):j.error;if(PAGE!=='prog')go('prog');else refresh();}
 async function imp(){const f=$('g_file').files[0];if(!f||!P)return;const fd=new FormData();fd.append('project',P);fd.append('file',f);$('g_msg').textContent='importing ...';
  const j=await api('/api/import',{method:'POST',body:fd});$('g_msg').textContent=j.ok?j.message:j.error;refresh();}
-$('g_files').addEventListener('toggle',async()=>{if(!$('g_files').open||!P)return;const j=await api('/api/project?project='+q(P));if(!j.ok||!j.params)return;GF=j.params;
+// the files are read again each time this page is shown or the panel opened (edits on the Calculation page show up
+// here); the FOCEX files can be edited and saved here too, through the same /api/save as the Calculation page
+async function loadGF(){if(!$('g_files').open||!P)return;const j=await api('/api/project?project='+q(P));if(!j.ok||!j.params)return;GF=j.params;
  GF.thermacond={text:j.tc?j.tc.text:'',source:j.tc?j.tc.source:''};$('gf_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');
- $('gf_tabs').innerHTML=Object.keys(GF).map(k=>`<div class="tab" id="gt-${k}" onclick="gpick('${k}')">${k==='thermacond'?'latdyn.params (THERMACOND)':k.replace('_params','.params')}</div>`).join('');gpick(GCUR);});
-function gpick(k){GCUR=k;document.querySelectorAll('#gf_tabs .tab').forEach(e=>e.classList.remove('on'));$('gt-'+k).classList.add('on');$('gf_text').value=GF[k].text;}
+ $('gf_tabs').innerHTML=Object.keys(GF).map(k=>`<div class="tab" id="gt-${k}" onclick="gpick('${k}')">${k==='thermacond'?'latdyn.params (THERMACOND)':k.replace('_params','.params')}</div>`).join('');
+ if(!GF[GCUR])GCUR='structure_params';gpick(GCUR);}
+$('g_files').addEventListener('toggle',loadGF);
+function gpick(k){GCUR=k;document.querySelectorAll('#gf_tabs .tab').forEach(e=>e.classList.remove('on'));$('gt-'+k).classList.add('on');$('gf_text').value=GF[k].text;
+ const tc=k==='thermacond';$('gf_text').readOnly=tc;$('gf_save').disabled=tc;$('gf_run').disabled=tc;
+ $('gf_msg').textContent=tc?'set by the THERMACOND options on the Calculation page':(GF[k].source||'');}
+async function gsave(run){if(!P||!GF||GCUR==='thermacond')return;const t=$('gf_text').value;
+ if(t===GF[GCUR].text&&!run){$('gf_msg').textContent='no change';return;}
+ $('gf_msg').textContent='saving ...';
+ const j=await post('/api/save',{project:P,settings:getSettings(),poscar:$('s_poscar').value,folder:'',start:false,params:t===GF[GCUR].text?{}:{[GCUR]:t}});
+ if(!j.ok){$('gf_msg').textContent=j.error;return;}
+ await openProject(P);await loadGF();$('gf_msg').textContent=(j.notes||[]).join('; ')||'saved';
+ if(run)act('rerun_focex');}
 async function cloneProj(){const j=await post('/api/clone',{project:P,name:$('k_name').value,supercell:$('k_supercell').value,snapshots:$('k_snapshots').value,temperature:$('k_temperature').value});
  $('k_msg').textContent=j.ok?' created '+j.project:' '+j.error;if(j.ok){await projects(j.project);await openProject(j.project);go('calc');}}
 document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();});
