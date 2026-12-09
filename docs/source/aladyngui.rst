@@ -19,7 +19,8 @@ Starting it
    make                              # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
    aladyn-gui --workdir ~/calc       # projects go in ~/calc (any folder; made if missing)
 
-and open http://localhost:5070. It needs the agent's Python environment (numpy, spglib, pymatgen,
+The page http://localhost:5070 opens in your browser (if not, open it yourself; ``--no-browser`` to skip);
+the GUI runs in the terminal until Ctrl-C. It needs the agent's Python environment (numpy, spglib, pymatgen,
 VASP-Flow) and Flask (``pip install flask`` in that environment).
 
 On a cluster, start it on the login node and reach it from your computer through an ssh tunnel:

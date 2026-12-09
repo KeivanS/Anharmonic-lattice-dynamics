@@ -2,8 +2,9 @@
 """aladyn-gui -- browser interface for the ALADYN suite: from a POSCAR to force constants (FOCEX), phonons
 and the thermal conductivity (THERMACOND). Version 0.2, 2026-12-08.
 
-    aladyn-gui [--workdir DIR] [--port 5070] [--host 127.0.0.1]
-    then open http://localhost:5070  (on a cluster: ssh -L 5070:localhost:5070 user@cluster, same URL)
+    aladyn-gui [--workdir DIR] [--port 5070] [--host 127.0.0.1] [--no-browser]
+    opens http://localhost:5070 in the browser (not over ssh; on a cluster: ssh -L 5070:localhost:5070 user@cluster,
+    then open that URL on your computer)
 
 Three pages:
   1 System       where the calculations run: this workstation, or a SLURM cluster; VASP, the POTCAR library,
@@ -2006,14 +2007,27 @@ def main():
     ap.add_argument('--workdir', default=os.getcwd(), help='folder of the projects (default: here)')
     ap.add_argument('--port', type=int, default=5070)
     ap.add_argument('--host', default='127.0.0.1', help='127.0.0.1: this computer only (on a cluster use an ssh tunnel)')
+    ap.add_argument('--no-browser', action='store_true', help='do not open the page in the browser')
     a = ap.parse_args()
     WORKDIR = os.path.realpath(os.path.expanduser(a.workdir))
     if not os.path.isdir(WORKDIR):
         os.makedirs(WORKDIR)
         print(f'aladyn-gui: made the folder {WORKDIR} for the projects')
     threading.Thread(target=watcher, daemon=True).start()
-    print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; settings of this computer in {system_file()}; '
-          f'open http://localhost:{a.port}')
+    import logging
+    import flask.cli
+    flask.cli.show_server_banner = lambda *x, **k: None             # Flask's "development server" banner
+    logging.getLogger('werkzeug').setLevel(logging.ERROR)            # one line per page refresh otherwise
+    url = f'http://localhost:{a.port}'
+    remote = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY'))   # no browser here, use a tunnel
+    print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; settings of this computer in {system_file()}')
+    if a.no_browser or remote:
+        print(f'Open {url} in your browser' + (' (through an ssh tunnel: ssh -L {0}:localhost:{0} ...)'.format(a.port)
+                                               if remote else '') + '. Ctrl-C stops the GUI.')
+    else:
+        import webbrowser
+        print(f'Opening {url} in your browser (else open it yourself). Ctrl-C stops the GUI.')
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     app.run(host=a.host, port=a.port, debug=False, threaded=True)
 
 

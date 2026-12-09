@@ -143,9 +143,10 @@ pip install flask            # in the agent's Python environment, if it is not t
 source ~/myenv/bin/activate              # the agent's Python environment
 aladyn-gui --workdir ~/calc              # projects go in ~/calc (any folder; made if missing)
 \end{doit}
-Then open \url{http://localhost:5070}. Options: \cmd{--workdir DIR} (folder of the projects, default the
+The page \url{http://localhost:5070} opens in your browser (if not, open it yourself); the GUI keeps running in
+the terminal until Ctrl-C. Options: \cmd{--workdir DIR} (folder of the projects, made if missing; default the
 current one), \cmd{--port N} (default 5070), \cmd{--host} (default 127.0.0.1: only this computer can
-connect).
+connect), \cmd{--no-browser}.
 
 \subsection*{On a cluster}
 Start it on the login node and reach it from your computer through an ssh tunnel. Then the DFT runs are
