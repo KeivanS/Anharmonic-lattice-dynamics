@@ -1061,7 +1061,15 @@ is read back from \cmd{07_thermacond/V3DELTA} when the force constants and the m
 \section{Version history}
 % ============================================================
 \begin{description}
-\item[1.11] 2026-12-09: \cmd{born_flag} 2 (was 1) whenever Born charges are given, from DFPT or in a
+\item[1.11] 2026-11-26: an SCF that used all \cmd{NELM} electronic steps counts as not
+  converged (VASP 5 prints ``EDIFF is reached'' also then): every ionic step of a static run, the last one of a
+  relaxation, the ground state of DFPT. The supercell stage stops when the supercell k-mesh does not unfold
+  exactly onto the primitive mesh of \cmd{02_scf} (the forces of the undistorted supercell would then differ from
+  those of the relaxed cell); set \cmd{KMESH:} to a mesh the supercell matrix divides, or give a
+  \cmd{KPOINTS_snaps} block. \cmd{THERMACOND_SOLVER}: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free
+  GMRES (THERMACOND 2.3). \cmd{structure.params} line 6 is written as reserved (FOCEX ignores it). Frequencies
+  from \cmd{bands.dat} use the constant 521.4709264.
+  2026-12-09: \cmd{born_flag} 2 (was 1) whenever Born charges are given, from DFPT or in a
   \cmd{dielectric_params} block, whose first number is set to it; charges that are all zero count as none.
 \item[1.10] 2026-11-09: installation in one command, \cmd{./configure --install} (Section~\ref{sec:install}, six steps,
   a table of the problems it reports): on a cluster it finds and loads the modules \cmd{~/myenv} needs and gnuplot,

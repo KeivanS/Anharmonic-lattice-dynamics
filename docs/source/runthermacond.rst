@@ -489,6 +489,13 @@ Version history
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it
    did not agree with job 3) and solved by GMRES (line 9 = 0, was conjugate gradients) or SVD.
    Job 3 with line 9 = 0 is unchanged.
+   Cumulative conductivity versus mean free path is plotted from 0.1 nm (was 0.001 nm); the curves start at
+   the conductivity of the modes with shorter mean free paths.
+   2026-12-03: elastic scattering by static disorder (:ref:`tc-disorder`) in jobs 2 and 3, switched on by
+   ``latdyn.params`` line 11: isotopes, FC2 disorder (``fc2_disorder.dat`` from FOCEX) and point defects
+   (``point_defects.dat``); a one-value line 11 means isotopes only, as before. The isotope rate was too
+   large by the number of k-points (missing 1/N), and isotopes stopped jobs 2 and 3 before. The conversion
+   constant to cm\ :sup:`-1` is 521.4709264 (was 521.1099): frequencies 0.069 % higher.
 
 2.2
    2026-11-09: mode-resolved and cumulative conductivity (``kappa_summary.dat``, ``kappa_wigner_modes.dat``,

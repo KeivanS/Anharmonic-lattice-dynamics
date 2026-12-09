@@ -1465,6 +1465,31 @@ After 9.9 (not tagged)
     p/m, held-out (leave-one-snapshot-out) residual, FCs below 2 σ per rank, and conclusions on
     over-fitting and model completeness.
 
+    Invariance rows (2026-11-25): with ``fcNflag = 1`` a cluster is kept when its atoms lie within the
+    shells of any one of them, so a term can reach beyond the shells of its first atom; the translational
+    and rotational rows of such terms are now built too (they were skipped, and the written FC3 could
+    violate the sum rules, with acoustic Grüneisen parameters diverging near Γ). When this happens with
+    ``fcNflag = 1`` a WARNING says so: use ``fcNflag = 0``. Ge example unchanged.
+
+    ``structure.params`` line 6 (was ``itemp tempk``) is reserved: it is read and ignored, and the
+    Boltzmann weighting of the snapshots is removed (2026-12-02). Snapshots sampled at a temperature
+    already carry their thermal weight; all snapshots now have the same weight.
+
+    ``enforce_inv = 2, 3`` (2026-12-02): the constrained LASSO runs on ``FOCEX_NUM_THREADS`` threads with the
+    same results (monoclinic cell, 1357 FCs: 53 min -> 14 min on 8 threads) and reports its progress on the
+    screen (setup times, one line per fold and λ, estimated time left) and in ``lasso_progress.dat`` (one
+    line per interior-point iteration).
+
+    New output ``fc2_disorder.dat`` (2026-12-03), written at every fit of FC2: an upper bound to the static
+    FC2 disorder, estimated from the fit residual, in THERMACOND's disorder-pattern format.
+
+    The conversion constant from :math:`\sqrt{\mathrm{eV/(Å^2\,amu)}}` to cm\ :sup:`-1` is now
+    521.4709264 (was 521.1099, 0.069 % low), in FOCEX, THERMACOND, ANFOMOD, SC_SNAPS and the plot scripts:
+    all frequencies in cm\ :sup:`-1` come out 0.069 % higher than before (2026-12-03).
+
+    New tool ``fc-snaps`` (``FOCEX/utility/fc_snaps.py``, 2026-12-02): supercell snapshots from the phonons
+    of a FOCEX fit (:doc:`runscsnaps`).
+
 9.9 (2026-11-06)
     The SVD cutoff adapts to the data. If the fit shows more noise than ``default.params`` line 2
     assumes, or nearly undetermined force constants sit next to the cutoff, it is raised, but only

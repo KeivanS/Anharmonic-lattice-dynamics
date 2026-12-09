@@ -915,6 +915,14 @@ Version history
 ---------------
 
 1.11
+   2026-11-26: an SCF that used all ``NELM`` electronic steps counts as not converged (VASP 5 prints
+   "EDIFF is reached" also then): every ionic step of a static run, the last one of a relaxation, the
+   ground state of DFPT. The supercell stage stops when the supercell k-mesh does not unfold exactly onto
+   the primitive mesh of ``02_scf`` (the forces of the undistorted supercell would then differ from those of
+   the relaxed cell); set ``KMESH:`` to a mesh the supercell matrix divides, or give a ``KPOINTS_snaps``
+   block. ``THERMACOND_SOLVER``: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES
+   (THERMACOND 2.3). ``structure.params`` line 6 is written as reserved (FOCEX ignores it). Frequencies from
+   ``bands.dat`` use the constant 521.4709264.
    2026-12-09: ``born_flag`` 2 (was 1) whenever Born charges are given, from DFPT or in a
    ``dielectric_params`` block, whose first number is set to it; charges that are all zero count as none.
 
