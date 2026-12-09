@@ -1008,6 +1008,9 @@ def drive(proj, job, retry=False):
             if msg:
                 job['lines'].append(msg)
             st = load_state(proj)
+            subs = gui_cfg(proj).get('submissions', {})
+            if any(n and t in st.get('done', {}) for t, n in subs.items()):   # done, also as "provided"
+                update_cfg(proj, submissions={t: (0 if t in st.get('done', {}) else n) for t, n in subs.items()})
             nxt = next((t for t in TASKS if t not in st.get('done', {})), None)
             if nxt is None:
                 job['result'] = 'all steps done'
@@ -1964,7 +1967,7 @@ async function refresh(){clearTimeout(timer);if(!P){$('g_none').style.display=''
  if(j.phase==='running')b('stop','Stop','danger');
  if(j.phase==='jobs'){b('check_jobs','Check now');b('stop','Stop following');b('cancel','Cancel the jobs','danger');}
  if(j.phase==='bundle'&&j.bundle){B.push(`<a class="btn p" href="/api/file?download=1&project=${q(P)}&path=${q(j.bundle)}">Download ${esc(j.bundle.split('/').pop())}</a>`);b('stop','Stop (to change the settings)');}
- if(['new','stopped','done'].includes(j.phase))B.push(`<button class="btn" onclick="go('calc')">Settings</button>`);
+ if(['new','stopped','waiting','done'].includes(j.phase))B.push(`<button class="btn" onclick="go('calc')">Settings</button>`);
  $('g_btns').innerHTML=B.join('');$('g_imp').style.display=j.phase==='bundle'?'':'none';
  $('g_steps').innerHTML=j.steps.map((s,i)=>`<div class="step ${s.status}"><div class="dot">${['done','provided'].includes(s.status)?'✓':s.status==='failed'?'!':s.status==='skipped'?'–':i+1}</div><div><b>${esc(s.title)}</b> <span class="muted">${s.status==='todo'?'':s.status}</span><small>${esc(s.message||s.what)}</small></div></div>`).join('');
  showLog();$('g_diag').textContent=j.diagnose;

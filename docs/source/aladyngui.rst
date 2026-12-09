@@ -15,11 +15,12 @@ Starting it
 
 .. code-block:: bash
 
-   make python-tools                 # once: links aladyn-gui into ~/ALADYN/bin
+   ./configure                       # once (--install the first time); checks Flask too
+   make                              # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
    cd ~/calc && aladyn-gui           # projects go in the current folder (or --workdir DIR)
 
 and open http://localhost:5070. It needs the agent's Python environment (numpy, spglib, pymatgen,
-VASP-Flow) and Flask.
+VASP-Flow) and Flask (``pip install flask`` in that environment).
 
 On a cluster, start it on the login node and reach it from your computer through an ssh tunnel:
 

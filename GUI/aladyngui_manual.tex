@@ -133,6 +133,7 @@ Python package Flask. Set these up once as described in the FOCEX agent manual.
 
 \begin{doit}[: once, and after every git pull]
 cd ~/PROJECTS/Anharmonic-lattice-dynamics
+./configure               # this computer's settings (--install the first time); checks Flask too
 make                         # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
 pip install flask            # in the agent's Python environment, if it is not there
 \end{doit}
@@ -343,7 +344,7 @@ and writes nothing if a run is not usable (\cmd{collect.log} names it).
 The agent requires the supercell runs to use a k-mesh that unfolds exactly onto the primitive mesh of the
 relaxation and SCF. The GUI chooses the relaxation/SCF mesh for that: if the coarse or fine mesh does not
 fit the supercell, it takes the nearest one that does (\cmd{KMESH} in the instruction file, after a comment
-\cmd{# k-mesh: coarse, made commensurate with the supercell}). For an fcc or bcc lattice with a supercell
+\texttt{\# k-mesh: coarse, made commensurate with the supercell}). For an fcc or bcc lattice with a supercell
 of the cubic cell no $\Gamma$-centred mesh of the primitive cell fits; then, just before the supercells are
 made, the GUI writes a \cmd{KPOINTS_SNAPS} block with a $\Gamma$ mesh of the same k-spacing and notes it in
 \cmd{report.log}. A \cmd{KPOINTS_SNAPS} block of your own is always kept.
