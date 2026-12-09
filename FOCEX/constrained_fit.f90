@@ -119,6 +119,8 @@
 !! residual of that refit. enforce_inv=3: x is that refit, so this is its standard error.
 !! enforce_inv=2: the error the refit would have; neither includes the selection itself or
 !! the LASSO shrinkage. x is not changed.
+!! Side effects: fit_kernel_basis writes svd-lasso.dat; a NOTE is appended to it saying that its
+!! percent deviation refers to the LASSO residual, not to the forces.
  use constants, only : r15
  use ios, only : ulog
  use lasso_constrained, only : null_space_qr
@@ -129,7 +131,7 @@
  real(r15), allocatable :: w(:),bt(:,:),nb(:,:),kn(:,:),dx(:)
  logical, allocatable :: sel(:)
  real(r15) error,ermax,sig
- integer i,j,m,p
+ integer i,j,m,p,ul,ios_
 
  sigx=0
  if(nker.le.0) return
@@ -164,6 +166,15 @@
     kn = matmul(kernel,nb(:,1:p))
     call fit_kernel_basis(nrow,ncol,p,a,b-matmul(a,x),kn,svdcut,dx,sigx,error,ermax,sig,'svd-lasso.dat')
     write(ulog,'(a,g12.4)')'LASSO_SUPPORT_ERRORS: max |refit - LASSO| (not applied)=',maxval(abs(dx))
+! the SVD above fits the LASSO residual b - A x (only for the error bars sigx): its "percent
+! deviation" is |residual left| / |LASSO residual|, near 100 % by construction, not the fit error
+    open(newunit=ul, file='svd-lasso.dat', status='unknown', position='append', iostat=ios_)
+    if(ios_.eq.0) then
+       write(ul,'(a)')' NOTE: the SVD in this file fits the LASSO residual b - A x_LASSO (error bars only).'
+       write(ul,'(a)')' Its percent deviation is relative to that residual (~100 % by construction).'
+       write(ul,'(a)')' The LASSO fit error is the log line "Relative residual ||F_dft-F_fit||/||F_dft||".'
+       close(ul)
+    endif
     deallocate(kn,dx)
  endif
  deallocate(w,sel,nb)

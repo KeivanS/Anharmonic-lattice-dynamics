@@ -158,19 +158,23 @@
 
 ! deallocate(v,w,u) !,aux,eye)
 
- write(uio,*)' residual of SVD solution is: Ax,b,|Ax-b|,|Ax-b|/Ax'
+ write(uio,*)' residual of SVD solution is: Ax,b,|Ax-b|,|Ax-b|/|b|'
 ! reconstruct a from u,v,w2: a=u*w2*v^T
   y = matmul(transpose(v),x)
   y = w*y
   ax=matmul(a,y) ! (matmul(w2,(matmul(transpose(v),x)))))
   num=dot_product((ax-b),(ax-b))
-  denom=dot_product(ax,ax)
+! percent deviation relative to |b| (the data), as fit_residual and the log label ||F_dft||; it was
+! |Ax|, which diverges when the fitted right-hand side is itself a residual (lasso_support_errors
+! fits b - A x_LASSO, Ax ~ 0: 2.3e11 % in svd-lasso.dat for AlAs, 2026-12-09). |Ax| only if b = 0.
+  denom=dot_product(b,b)
+  if (denom.le.tiny(1d0)) denom=dot_product(ax,ax)
   error=sum(abs(ax-b))/m3
   ermax=maxval(abs(ax-b))
   do i=1,m3
      write(uio,8)' Ax-b ',i,ax(i)-b(i)
   enddo
-  sig=sqrt(num/denom)*100
+  sig=sqrt(num/max(denom,tiny(1d0)))*100
   write(uio,3)' MAE, largest errors in force(eV/Ang),percent deviation=',error,ermax,sig
 ! fit diagnostics (fit_diag; user, 2026-11-11): leverages, leave-one-row/-snapshot-out residuals from U, phi
   if (diag_on) call fit_stats(m3,n,a,phif(w,wcut),ax-b,b)
