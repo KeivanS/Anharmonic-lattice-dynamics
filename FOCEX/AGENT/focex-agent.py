@@ -63,7 +63,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.10'
+__version__ = '1.11'
 
 
 def gnuplot_pdf():
@@ -1652,10 +1652,26 @@ class Agent:
         L += ['%-3s %.6f %.6f %.6f' % ((lbl[:3],) + tuple(coords[lbl])) for lbl in pts]
         return '\n'.join(L) + '\n'
 
+    @staticmethod
+    def block_has_charges(b):
+        """A dielectric_params block carries Born charges: some number after epsilon_inf (lines 5 on) is not 0."""
+        for line in b.splitlines()[4:]:
+            for x in line.split('#')[0].split():
+                try:
+                    if abs(float(x)) > 0:
+                        return True
+                except ValueError:
+                    pass
+        return False
+
     def dielectric_params(self, flag):
+        """dielectric.params with born_flag = flag; a dielectric_params block keeps its numbers, its first number
+        (born_flag) is replaced by flag (user, 2026-12-09: 2 whenever Born charges are given, from DFPT or typed)."""
         b = self.fx['blocks'].get('dielectric_params')
         if b:
-            return b if flag else '0' + b[b.index('\n'):]
+            first, rest = (b.split('\n', 1) + [''])[:2]
+            tail = first.split('#', 1)[1] if '#' in first else 'born_flag'
+            return f'{flag}   #{tail}\n{rest}'
         n = sum(read_vasp_cell(self.d('POSCAR0'))['counts'])
         eps = np.array(self.state.get('eps') or np.eye(3))
         Z = self.state.get('Z') or [np.zeros((3, 3))] * n
@@ -1752,7 +1768,12 @@ class Agent:
         top = self.d('05_focex')
         if not os.path.isfile(self.fx['focex_x']):
             return False, f"FOCEX binary not found at {self.fx['focex_x']} (set FOCEX_X)"
-        born = 1 if self.state.get('Z') or self.fx['blocks'].get('dielectric_params') else 0
+        # born_flag 2 (Coulomb part subtracted from the forces, NA term added back) whenever Born charges are given:
+        # from DFPT, or typed in a dielectric_params block (user, 2026-12-09; was 1, which is for testing only)
+        blk = self.fx['blocks'].get('dielectric_params')
+        # (all-zero charges, e.g. DFPT of a non-polar crystal, count as none)
+        dfpt_z = self.state.get('Z')
+        born = 2 if (self.block_has_charges(blk) if blk else bool(dfpt_z) and np.abs(np.array(dfpt_z)).max() > 0) else 0
         runs = {}
         if born:
             runs['NOBORN'] = self.run_focex(os.path.join(top, 'NOBORN'), 0, '1 1 1 1', 'NOBORN (born_flag=0)')

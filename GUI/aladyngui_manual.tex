@@ -141,7 +141,7 @@ pip install flask            # in the agent's Python environment, if it is not t
 \subsection*{On your computer}
 \begin{doit}
 source ~/myenv/bin/activate              # the agent's Python environment
-cd ~/calc && aladyn-gui                  # projects go in this folder
+aladyn-gui --workdir ~/calc              # projects go in ~/calc (any folder; made if missing)
 \end{doit}
 Then open \url{http://localhost:5070}. Options: \cmd{--workdir DIR} (folder of the projects, default the
 current one), \cmd{--port N} (default 5070), \cmd{--host} (default 127.0.0.1: only this computer can
@@ -360,8 +360,8 @@ comment that says what it is: \cmd{structure.params}, \cmd{latdyn.params}, \cmd{
 \item \cmd{structure.params}: before the relaxation, the lattice and positions of the unrelaxed POSCAR;
   after it, those of \cmd{POSCAR0}. Your other lines (ranks, invariances, shells, \dots) are kept.
 \item \cmd{dielectric.params}: with Born charges from DFPT, zeros until DFPT has run, then its result. With
-  \emph{I give them}, type $\varepsilon_\infty$ and $Z^*$ (e.g.\ from a database) and set line 1; that
-  file is used as it is.
+  \emph{I give them}, type $\varepsilon_\infty$ and $Z^*$ (e.g.\ from a database); FOCEX then runs
+  with \cmd{born_flag} 2 and these values.
 \end{itemize}
 A file you change is kept in the instruction file (as a block) and used as it is; the button
 \btn{Back to the generated file} undoes your changes (save afterwards).

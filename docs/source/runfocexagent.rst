@@ -122,7 +122,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.10
+   focex-agent --version                # focex-agent 1.11
 
 The agent finds the programs at these places; a program installed elsewhere is named in the
 instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
@@ -377,8 +377,9 @@ The supercell tasks are checked again before they are skipped:
 ``focex``
    The five input files of FOCEX are written in ``05_focex`` (``structure.params``,
    ``latdyn.params``, ``kpbs.params``, ``dielectric.params``, ``default.params``) and FOCEX is run
-   with the invariances held exactly (``enforce_inv = 1``). With Born charges a second run without
-   them is made in ``05_focex/NOBORN``, for comparison; with fewer than ``LASSO_RATIO`` (2)
+   with the invariances held exactly (``enforce_inv = 1``). With Born charges (from DFPT, or typed in a
+   ``dielectric_params`` block; all zero counts as none) FOCEX runs with ``born_flag`` 2, and a second run
+   without them is made in ``05_focex/NOBORN``, for comparison; with fewer than ``LASSO_RATIO`` (2)
    equations per unknown, a third run with LASSO and a refit (``enforce_inv = 3``), which keeps only
    the force constants the data need, is made in ``05_focex/LASSO``. The report gives the fit
    error, the numbers of equations and unknowns, the lowest ω² (a warning below −25 cm⁻²:
@@ -912,6 +913,10 @@ new temperatures).
 
 Version history
 ---------------
+
+1.11
+   2026-12-09: ``born_flag`` 2 (was 1) whenever Born charges are given, from DFPT or in a
+   ``dielectric_params`` block, whose first number is set to it; charges that are all zero count as none.
 
 1.10
    2026-11-09: installation in one command, ``./configure --install``, with a table of the problems it

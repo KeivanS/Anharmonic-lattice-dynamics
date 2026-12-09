@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.10 $\cdot$ November 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.11 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -300,7 +300,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.10
+focex-agent --version                 # prints: focex-agent 1.11
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -525,8 +525,9 @@ The supercell tasks are checked again before they are skipped:
   enters the Huang rows and the elastic constants.
 \item[focex] The five input files of FOCEX are written in \cmd{05_focex} (\cmd{structure.params},
   \cmd{latdyn.params}, \cmd{kpbs.params}, \cmd{dielectric.params}, \cmd{default.params}) and FOCEX
-  is run with the invariances held exactly (\cmd{enforce_inv = 1}). With Born charges a second run
-  without them is made in \cmd{05_focex/NOBORN}, for comparison; with fewer than \cmd{LASSO_RATIO} (2)
+  is run with the invariances held exactly (\cmd{enforce_inv = 1}). With Born charges (from DFPT, or
+  typed in a \cmd{dielectric_params} block; all zero counts as none) FOCEX runs with \cmd{born_flag} 2,
+  and a second run without them is made in \cmd{05_focex/NOBORN}, for comparison; with fewer than \cmd{LASSO_RATIO} (2)
   equations per unknown, a third run with LASSO and a refit (\cmd{enforce_inv = 3}), which keeps only
   the force constants the data need, is made in \cmd{05_focex/LASSO}. The report
   gives the fit error, the numbers of equations and unknowns, the lowest $\omega^2$ (a warning
@@ -1060,6 +1061,8 @@ is read back from \cmd{07_thermacond/V3DELTA} when the force constants and the m
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.11] 2026-12-09: \cmd{born_flag} 2 (was 1) whenever Born charges are given, from DFPT or in a
+  \cmd{dielectric_params} block, whose first number is set to it; charges that are all zero count as none.
 \item[1.10] 2026-11-09: installation in one command, \cmd{./configure --install} (Section~\ref{sec:install}, six steps,
   a table of the problems it reports): on a cluster it finds and loads the modules \cmd{~/myenv} needs and gnuplot,
   writes the \cmd{module load} line into \cmd{~/.aladyn.env}, takes the account from \opt{account}, drafts the

@@ -834,9 +834,10 @@ def generated_params(proj):
     k = a.kpbs_params().splitlines()
     out['kpbs_params'] = '\n'.join(k[:3] + [l + '   # high-symmetry point: label, reduced coordinates' for l in k[3:]]) + '\n'
     st = load_state(proj)
-    d = a.dielectric_params(1 if st.get('Z') else 0).splitlines()
+    polar = bool(st.get('Z')) and np.abs(np.array(st['Z'])).max() > 0
+    d = a.dielectric_params(2 if polar else 0).splitlines()      # 2 whenever Born charges are given (as the agent)
     if not st.get('Z'):
-        d[0] = '0   # born_flag: 0 = no Born charges yet (DFPT fills them in, or type eps_inf and Z* and set 1)'
+        d[0] = '0   # born_flag: 0 = no Born charges yet (DFPT fills them in, or type eps_inf and Z*: then 2)'
         d = [d[0]] + [l if '#' in l else l + '   # placeholder' for l in d[1:]]
         if 'dfpt' not in st.get('done', {}):
             notes.append('dielectric.params: placeholders until DFPT gives epsilon_inf and the Born charges '
@@ -1449,9 +1450,9 @@ def api_save():
                 notes.append('your edited files kept: ' + ', '.join(x.replace('_params', '.params') for x in saved))
         if s['born'] == 'typed':
             b = get_blocks(proj).get('dielectric_params', '')
-            if not b or not b.split() or b.split()[0] == '0':
+            if not b or not fa.Agent.block_has_charges(b):
                 notes.append('Born charges "I give them": type epsilon_inf and the Born charges in dielectric.params '
-                             '(input files below) and set its first number (born_flag) to 1')
+                             '(input files below); FOCEX then runs with born_flag 2')
         if d.get('start'):
             if busy(proj):
                 notes.append('it is already running')
@@ -2007,6 +2008,9 @@ def main():
     ap.add_argument('--host', default='127.0.0.1', help='127.0.0.1: this computer only (on a cluster use an ssh tunnel)')
     a = ap.parse_args()
     WORKDIR = os.path.realpath(os.path.expanduser(a.workdir))
+    if not os.path.isdir(WORKDIR):
+        os.makedirs(WORKDIR)
+        print(f'aladyn-gui: made the folder {WORKDIR} for the projects')
     threading.Thread(target=watcher, daemon=True).start()
     print(f'aladyn-gui {VERSION}: projects in {WORKDIR}; settings of this computer in {system_file()}; '
           f'open http://localhost:{a.port}')

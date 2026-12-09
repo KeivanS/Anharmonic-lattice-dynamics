@@ -17,7 +17,7 @@ Starting it
 
    ./configure                       # once (--install the first time); checks Flask too
    make                              # builds ALADYN and links aladyn-gui into ~/ALADYN/bin
-   cd ~/calc && aladyn-gui           # projects go in the current folder (or --workdir DIR)
+   aladyn-gui --workdir ~/calc       # projects go in ~/calc (any folder; made if missing)
 
 and open http://localhost:5070. It needs the agent's Python environment (numpy, spglib, pymatgen,
 VASP-Flow) and Flask (``pip install flask`` in that environment).
