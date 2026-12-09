@@ -579,10 +579,27 @@ rank. The selected terms are those with :math:`|w_j x_j|` above
 **Choosing** :math:`\lambda`. FOCEX takes it by five-fold cross-validation on
 the force rows: for each :math:`\lambda` it fits on four fifths of the rows and
 measures the error on the fifth. The grid has 40 values, from the smallest
-:math:`\lambda` that zeroes every term down to :math:`10^{-4}` of it. While
-the minimum lies at the end of the grid, the grid is extended by two decades at
-a time, down to :math:`10^{-8}` (the log says ``grid extended``). The scan is
-written to ``lasso.dat``; the log reports ``LASSO: force constants selected=``.
+:math:`\lambda` that zeroes every term down to :math:`10^{-4}` of it. The
+cross-validation error is computed first on every fourth value (and the last),
+then on the values between the two neighbours of the smallest error found; the
+:math:`\lambda` with the smallest error among those is taken. The fit on all
+rows is done only at that :math:`\lambda`. While the minimum lies at the end of
+the grid, the grid is extended by two decades at a time, down to
+:math:`10^{-8}` (the log says ``grid extended``). The values computed are
+written to ``lasso.dat``, together with the one-standard-error :math:`\lambda`
+(the largest whose error is within one standard error of the minimum: sparser,
+but on the noisy test models below it lost more true terms). The log reports
+``LASSO: force constants selected=``.
+
+With ``default.params`` line 6 = 1 (noise test) :math:`\lambda` is found by
+bisection on the fits to all rows; the cross-validation runs only if no
+:math:`\lambda` of the grid passes.
+
+Environment switches: ``FOCEX_LASSO_GRID=full`` computes every :math:`\lambda`
+of the grid (and, for the noise test, scans from the top), as FOCEX did before
+December 2026; ``FOCEX_LASSO_1SE=1`` takes the one-standard-error
+:math:`\lambda`. On AlAs and on the exact models below, the coarse grid chose the
+same :math:`\lambda` as the full one (AlAs: 86 instead of 226 solves).
 
 **Test on exact data.** On a model whose force constants of ranks 1–4 are known
 exactly (CaF\ :sub:`2`, wurtzite ZnO; 100 snapshots, 1499 and 1927 unknowns;
@@ -593,7 +610,10 @@ exactly (CaF\ :sub:`2`, wurtzite ZnO; 100 snapshots, 1499 and 1927 unknowns;
 * ``2`` lost no true term, but kept 17 (CaF\ :sub:`2`) and 40 (ZnO) zero ones
   and was off by up to 4 × 10\ :sup:`-4` relative in FC4.
 
-With noisy forces the selection has not been tested this way.
+With noisy forces, on the same models cut after the cubic term (ranks 1–3,
+Gaussian noise of 0.003 and 0.03 eV/Å on every force component), ``3`` lost no
+FC2 and 2 (CaF\ :sub:`2`) or 8 (ZnO) of the true FC3 at 0.003 eV/Å, and 2 FC2
+and 17 or 56 FC3 at 0.03 eV/Å.
 
 **Following a LASSO run.** Each :math:`\lambda` and fold is a separate
 interior-point solve, so a large fit makes several hundred of them. The run
@@ -1178,10 +1198,11 @@ Diagnostics
 
 ``lasso.dat`` (``enforce_inv = 2, 3``)
     The cross-validation scan used to pick :math:`\lambda`: one line per value
-    (``k``, :math:`\lambda/\lambda_{max}`, CV error of the LASSO, CV error of
-    the refit, standard error, then the number selected with all rows),
-    preceded by per-fold iteration counts. The last line gives the selected
-    ``k``. Plot column 4 (column 3 for ``enforce_inv = 2``) against column 2 to
+    computed (``k``, :math:`\lambda/\lambda_{max}`, CV error of the LASSO, CV error of
+    the refit, standard error, then the number selected with all rows, given
+    only where that fit was done), preceded by per-fold iteration counts of
+    each pass (``coarse``, ``refine``). The last lines give the CV minimum, the
+    one-standard-error ``k`` and the selected ``k``. Plot column 4 (column 3 for ``enforce_inv = 2``) against column 2 to
     see where the error turns over. See :ref:`LASSO <focex-lasso>`.
 
 ``lasso_progress.dat`` (``enforce_inv = 2, 3``)

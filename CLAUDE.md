@@ -564,6 +564,13 @@ invariances hold only as well as the data allow: max |Ax-b| 1e-6 for LaP but 2e-
 BZO (2.7e5 force rows), from the violation tables of the 2026-11 logs. 3 for selection with accurate forces,
 2 only as a diagnostic. Not yet confirmed by an enforce_inv=1 run on LaP or BZO.
 
+LASSO lam search and IPM (2026-12-09, user asked for bisection instead of a mesh): CV on every 4th of the 40 lam
+(+ last), then the grid points between the neighbours of the coarse minimum; all-rows fit only at the chosen lam;
+rule 1 bisection on the all-rows path (CV only if none passes). FOCEX_LASSO_GRID=full = old scan; FOCEX_LASSO_1SE=1
+takes the one-SE lam (always reported in lasso.dat; lost more true FC3 on the noisy cubic models: ZnO 0.003 eV/A 8 ->
+32). Same lam as the full grid on AlAs (86 vs 226 solves) and 6+4 exact cubic cases (mkcubic CaF2/ZnO, noise 0,
+0.003, 0.03; rule 0 and 1). IPM (238a18f): start scale zs_ipm = max|Q t_full| (old max|c|/<G_jj> was inflated by the
+filter penalty: 52.7 -> 16 iterations/solve); stop on round-off once the gap converged; z0 round-off at lam_max.
 LASSO lam rule and filter (2026-11-06, user): default.params line 6 = 1 -> noise test (largest lam whose
 refit satisfies RSS - RSS_full <= s^2 (dp + 2 sqrt(2 dp)), dp from the trace of the filtered hat matrix);
 line 7 = 1 -> L2 prior (s^2/N) sum x^2/(2 tau_rank^2), tau = rms per rank of the LS FCs (FOCEX_L2_TAU env

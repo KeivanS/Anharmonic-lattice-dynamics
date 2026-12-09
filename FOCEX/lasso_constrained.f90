@@ -61,6 +61,8 @@
 ! pg_tsolve: their wall time, pg_t0: start of classo_cv, pg_lmax: lam_max of the grid
 ! pg_unit: unit of lasso_progress.dat (open: /= 0; newunit numbers are negative)
  integer :: pg_unit = 0, pg_fold = 0, pg_nfold = 0, pg_k = 0, pg_done = 0, pg_total = 0
+! pg_nlam: size of the lam grid (progress lines give the index of a lam in it)
+ integer :: pg_nlam = 0
  real(dp) :: pg_t0 = 0, pg_tsolve = 0, pg_lmax = 1
  logical :: pg_eta = .false.
 ! zs_ipm (2026-12-09): scale of the standardised FCs z of the full least-squares fit, max|Q t_full|, set by
@@ -90,6 +92,24 @@
  call get_environment_variable('FOCEX_LASSO_DEBUG', e)
  ldebug = (e(1:1) == '1')
  end function ldebug
+!-------------------------------------------------------------------------------
+ logical function lgrid_full()
+!! FOCEX_LASSO_GRID=full: cross-validation at every lam of the grid and, for the noise test, a scan
+!! from lam_max down (the procedure before 2026-12-09); otherwise coarse grid + refinement, bisection
+ character(len=8) e
+ e = ' '
+ call get_environment_variable('FOCEX_LASSO_GRID', e)
+ lgrid_full = (e(1:4) == 'full')
+ end function lgrid_full
+!-------------------------------------------------------------------------------
+ logical function lone_se()
+!! FOCEX_LASSO_1SE=1: take the one-standard-error lam (the largest lam whose refit CV error is within
+!! one standard error of the minimum) instead of the minimum; it is always reported in lasso.dat
+ character(len=4) e
+ e = ' '
+ call get_environment_variable('FOCEX_LASSO_1SE', e)
+ lone_se = (e(1:1) == '1')
+ end function lone_se
 !-------------------------------------------------------------------------------
  logical function ltiming()
  character(len=4) e
@@ -438,30 +458,36 @@
     end subroutine shift_part
  end subroutine refit_support
 !-------------------------------------------------------------------------------
- subroutine classo_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, Gd)
-!! constrained LASSO at every lam of the decreasing grid (warm starts) and the refit
+ subroutine classo_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, Gd, kg)
+!! constrained LASSO at every lam of the decreasing list (each solve starts afresh) and the refit
 !! on each support: Tl(:,k) LASSO, Tr(:,k) refit, nsel(k) = |support|, nits(k)
 !! interior-point iterations, nconv = number of lam where it did not converge.
+!! kg(k) (optional): index of lam(k) in the full grid of pg_nlam values, for the progress lines.
  integer, intent(in) :: n, nx, nlam, maxit
  real(dp), intent(in) :: G(n,n), c(n), Q(nx,n), z0(nx), lam(nlam), tol
  real(dp), intent(out) :: Tl(n,nlam), Tr(n,nlam)
  integer, intent(out) :: nsel(nlam), nits(nlam), nconv
  real(dp), intent(out), optional :: npf(nlam)  ! effective free parameters of each refit (noise test)
  real(dp), intent(in), optional :: Gd(n,n)      ! G of the data alone (for npf)
+ integer, intent(in), optional :: kg(nlam)
  real(dp) t(n), z(nx), gap
  logical sel(nx), selold(nx), conv
- integer k
+ integer k, kk, nl
  real(dp) pk, t0, t1, t2
  logical tim
  tim = ltiming()
  nconv = 0 ; selold = .false. ; pk = 0
+ nl = nlam
+ if (present(kg)) nl = max(pg_nlam, nlam)
  do k = 1, nlam
-    t0 = wsec() ; pg_k = k
+    kk = k
+    if (present(kg)) kk = kg(k)
+    t0 = wsec() ; pg_k = kk
     call ipm_classo(n, nx, G, c, Q, z0, lam(k), tol, maxit, t, z, gap, nits(k), conv)
     t1 = wsec()
     if (.not. conv) then
        nconv = nconv + 1
-       write(*,'(a,i4,a,es10.3,a,es10.3,a,es10.3)') ' WARNING: constrained LASSO: no convergence at lam', k, &
+       write(*,'(a,i4,a,es10.3,a,es10.3,a,es10.3)') ' WARNING: constrained LASSO: no convergence at lam', kk, &
 &         ' lam/||Qc||', lam(k)/maxval(abs(matmul(Q, c))), ' gap', gap, ' |t|', maxval(abs(t))
     endif
     Tl(:,k) = t
@@ -487,9 +513,9 @@
     if (present(npf)) npf(k) = pk
     selold = sel
     t2 = wsec()
-    call progress_line(k, nlam, lam(k), nits(k), gap, conv, nsel(k), t1-t0, t2-t1)
+    call progress_line(kk, nl, lam(k), nits(k), gap, conv, nsel(k), t1-t0, t2-t1)
     if (tim) then
-       write(*,'(a,i4,a,i5,a,f9.2,a,i6,a,f9.2,a)') ' LASSO timing: lam',k,'  IPM it',nits(k),' ',t1-t0, &
+       write(*,'(a,i4,a,i5,a,f9.2,a,i6,a,f9.2,a)') ' LASSO timing: lam',kk,'  IPM it',nits(k),' ',t1-t0, &
 &         ' s; selected',nsel(k),'  refit ',t2-t1,' s'
        flush(6)
     endif
@@ -531,6 +557,11 @@
 !! error; otherwise x = the constrained LASSO solution at the lam of smallest LASSO CV error.
 !! info: 0 ok, 1 W Kb rank deficient, 2 the interior point did not converge somewhere (see log),
 !! 3 CV minimum at the smallest lam of the grid. Table written to unit uio (if > 0).
+!! lam search (2026-12-09, user): the CV error is computed on every 4th lam of the nlam-point grid (and
+!! the last), then on the grid points between the evaluated neighbours of that minimum; the all-rows fit
+!! only at the lam chosen. Rule 1 bisects on the all-rows path (CV only if no lam passes). Without
+!! FOCEX_LASSO_1SE=1 the choice is the minimum among the evaluated lam, as before; the one-standard-error
+!! lam is reported. FOCEX_LASSO_GRID=full: every lam of the grid (the procedure before).
 !! rule (2026-11-06, user): 0 = the lam of smallest CV error (as before); 1 = noise test: the largest lam
 !! whose refit on all rows is consistent with the force noise, i.e. dropping dp = p_full - p(lam) free
 !! parameters raises the residual by no more than chi^2_dp allows, RSS(lam) - RSS_full <= s^2 (dp +
@@ -562,6 +593,10 @@
  real(dp) bf(nfold), bt, lmax, rssf, s2, dp_, rssk(nlam), tfull(nker), xls(ncol), tau(8), dpen(ncol), pfull, npf(nlam), tw0
  real(dp), allocatable :: Gp(:,:), cp(:), P(:,:), cpz(:), Bm(:,:), Vb(:,:), sb(:), Mi(:,:)
  integer fold(nrow), nf(nfold), nsel(nlam), nits(nlam), nconv, i, k, f, ibest, inf0, knoise
+! lam search: ev(k) CV done at lam(k), ar(k) all-rows fit done; klist the lam indices of one pass
+ logical full, use1se, ev(nlam), ar(nlam)
+ integer kstep, nc, klist(nlam), klo, khi, k1se, kprev, knext, nr, kmin
+ character(len=110) line
  logical selall(ncol)
  allocate(w(ncol), Q(ncol,nker), Gf(nker,nker,nfold), cf(nker,nfold), G(nker,nker), c(nker), &
 &     Tl(nker,nlam), Tr(nker,nlam), lam(nlam), el(nlam,nfold), er(nlam,nfold), mr(nlam), &
@@ -656,71 +691,117 @@
  enddo
  if (uio > 0) write(uio,'(a,i7,a,i6,a,i6,a,es12.4)') '# constrained LASSO: rows', nrow, &
 &    '  FCs', ncol, '  kernel', nker, '  lam_max', lmax
- pg_lmax = lmax ; pg_nfold = nfold ; pg_done = 0 ; pg_tsolve = 0 ; pg_eta = .false.
- pg_total = nfold*nlam + nlam                ! CV paths + the all-rows path (at most nlam lam)
+ pg_lmax = lmax ; pg_nfold = nfold ; pg_done = 0 ; pg_tsolve = 0 ; pg_eta = .false. ; pg_nlam = nlam
+! lam search (2026-12-09, user): the CV error is evaluated on every kstep-th lam of the grid (and the last),
+! then on the grid points between the coarse neighbours of the coarse minimum; the noise test (rule 1)
+! by bisection on the all-rows path. FOCEX_LASSO_GRID=full: every lam, as before.
+ full = lgrid_full() ; use1se = lone_se()
+ kstep = 4
+ if (full) kstep = 1
+ ev = .false. ; ar = .false. ; nsel = 0 ; nits = 0 ; el = 0 ; er = 0 ; ml = 0 ; mr = 0 ; sr = 0
+ rssk = 0 ; npf = 0
+ nc = 0
+ do k = 1, nlam, kstep
+    nc = nc + 1 ; klist(nc) = k
+ enddo
+ if (klist(nc) /= nlam) then ; nc = nc + 1 ; klist(nc) = nlam ; endif
+ if (rule == 1) then
+    pg_total = nlam
+    if (.not. full) pg_total = 2 + ceiling(log(dble(nlam))/log(2d0))
+ else
+    pg_total = nfold*(nc + 2*kstep) + 1
+ endif
  write(*,'(a,i7,a,i6,a,i6,a,i3,a,i4,a,es9.2,a,i6,a,f10.1,a)') ' LASSO progress: rows', nrow, ' FCs', ncol, &
-&    ' kernel', nker, '; folds', nfold, ' x lam', nlam, ' down to', epsratio, ' lam_max; up to', pg_total, &
+&    ' kernel', nker, '; folds', nfold, ' x lam', nlam, ' down to', epsratio, ' lam_max; about', pg_total, &
 &    ' solves; setup done at', wsec()-pg_t0, ' s'
  flush(6)
- do f = 1, nfold
-! training Gram = total - fold; lam scaled to the training rows' 1/(2 N_train) form
-    pg_fold = f
-    call classo_path(nker, ncol, (G - Gf(:,:,f))*nrow/(nrow-nf(f)) + P, (c - cf(:,f))*nrow/(nrow-nf(f)) - cpz, &
-&        Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv)
-    if (nconv > 0) info = max(info, 2)
-    if (uio > 0) write(uio,'(a,i3,a,i4,a,i8)') '# fold', f, '  lam not converged', nconv, &
-&       '  IPM iterations', sum(nits)
-    if (uio > 0) flush(uio)
-    write(*,'(a,i3,a,f10.1,a,i8)') ' LASSO timing: fold',f,' done at ',wsec()-tw0,' s; IPM iterations', sum(nits)
-    flush(6)
-    do k = 1, nlam
-       el(k,f) = vgerr(Tl(:,k)) ; er(k,f) = vgerr(Tr(:,k))
-    enddo
- enddo
- do k = 1, nlam
-    ml(k) = sum(el(k,:))/nfold ; mr(k) = sum(er(k,:))/nfold
-    sr(k) = sqrt(sum((er(k,:) - mr(k))**2)/max(nfold-1,1)/nfold)
- enddo
- if (.not. refit) mr = ml                    ! select on the CV error of the model returned
- ibest = minloc(mr, 1)
-! round-off ties (exact data: refit errors ~1e-15 over a range of lam): the largest lam
-! within 1e-13 <b^2> of the minimum (1e-10 picked a lam where the exact wurtzite model's refit
-! error was still 1e-10 <b^2>, with 3 true FCs off the support)
- do k = 1, ibest
-    if (mr(k) <= mr(ibest) + 1d-13*bt) then ; ibest = k ; exit ; endif
- enddo
  knoise = 0
  if (rule == 1) then
-! noise test on the all-rows path (whole grid): full constrained LS fit, its noise s^2, then the
-! largest lam whose refit passes
-    pg_fold = 0
-    call classo_path(nker, ncol, Gp, cp, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, G)
-    if (nconv > 0) info = max(info, 2)
-    do k = 1, nlam
-       rssk(k) = rssof(Tr(:,k))
-       dp_ = max(pfull - npf(k), 0d0)
-       if (rssk(k) - rssf <= s2*(dp_ + 2*sqrt(2*dp_)) + 1d-13*nrow*bt) then ; knoise = k ; exit ; endif
-    enddo
+! noise test on the all-rows path: the largest lam whose refit passes. RSS(lam) and the number of free
+! parameters both fall as lam falls; the test is taken to switch once from fail to pass (bisection)
+    if (full) then
+       do k = 1, nlam
+          call allrows(k)
+          if (passes(k)) then ; knoise = k ; exit ; endif
+       enddo
+    else
+       call allrows(nlam)
+       if (passes(nlam)) then
+          call allrows(1)
+          if (passes(1)) then
+             knoise = 1
+          else
+             klo = 1 ; khi = nlam
+             do while (khi - klo > 1)
+                k = (klo + khi)/2
+                call allrows(k)
+                if (passes(k)) then ; khi = k ; else ; klo = k ; endif
+             enddo
+             knoise = khi
+          endif
+       endif
+    endif
     if (uio > 0) write(uio,'(a,es12.4,a,f10.2,a,es12.4,a,i4)') '# noise test: RSS_full', rssf, '  p_full', pfull, &
 &       '  s^2', s2, '  first passing k', knoise
+ endif
+ ibest = 1 ; k1se = 1
+ if (rule /= 1 .or. knoise == 0) then
+    if (rule == 1) pg_total = pg_done + nfold*(nc + 2*kstep) + 1
+    call cv_points(nc, klist(1:nc), 'coarse')
+    ibest = best_ev()
+    if (.not. full) then
+! refinement between the evaluated neighbours of the coarse minimum
+       kprev = ibest ; knext = ibest
+       do k = ibest - 1, 1, -1
+          if (ev(k)) then ; kprev = k ; exit ; endif
+       enddo
+       do k = ibest + 1, nlam
+          if (ev(k)) then ; knext = k ; exit ; endif
+       enddo
+       nr = 0
+       do k = kprev + 1, knext - 1
+          if (.not. ev(k)) then ; nr = nr + 1 ; klist(nr) = k ; endif
+       enddo
+       if (nr > 0) call cv_points(nr, klist(1:nr), 'refine')
+       ibest = best_ev()
+    endif
+! one-standard-error lam: the largest lam whose refit CV error is within one standard error of the minimum
+    k1se = first_1se()
+    if (use1se .and. .not. full) then
+! resolve the crossing: grid points between the last evaluated lam above it (fails) and it
+       kprev = k1se
+       do k = k1se - 1, 1, -1
+          if (ev(k)) then ; kprev = k ; exit ; endif
+       enddo
+       nr = 0
+       do k = kprev + 1, k1se - 1
+          if (.not. ev(k)) then ; nr = nr + 1 ; klist(nr) = k ; endif
+       enddo
+       if (nr > 0) call cv_points(nr, klist(1:nr), '1-SE  ')
+       k1se = first_1se()
+    endif
+ endif
+ kmin = ibest
+ if (rule == 1) then
     if (knoise == 0) then
        info = max(info, 3)                     ! extend the grid (classo_cv); keep the CV choice meanwhile
     else
        ibest = knoise
     endif
- elseif (ibest == nlam) then
-    info = max(info, 3)
+ else
+    if (ibest == nlam) info = max(info, 3)
+    if (use1se) ibest = k1se
  endif
  lam_best = lam(ibest)
- write(*,'(a,i4,a,es10.3,a,f10.1,a)') ' LASSO progress: CV done, k', ibest, ' lam/lam_max', lam(ibest)/lmax, &
-&    '; all-rows path at', wsec()-pg_t0, ' s'
+ write(*,'(a,i4,a,es10.3,a,f10.1,a)') ' LASSO progress: lam chosen, k', ibest, ' lam/lam_max', lam(ibest)/lmax, &
+&    '; all-rows fit at', wsec()-pg_t0, ' s'
  flush(6)
- if (rule /= 1) then
-! all rows, down to lam_best
-    pg_fold = 0 ; pg_total = pg_done + ibest
-    call classo_path(nker, ncol, Gp, cp, Q, z0, ibest, lam(1:ibest), tol, maxit, Tl(:,1:ibest), &
-&        Tr(:,1:ibest), nsel(1:ibest), nits(1:ibest), nconv)
-    if (nconv > 0) info = max(info, 2)
+ if (full .and. rule /= 1) then
+    do k = 1, ibest
+       if (.not. ar(k)) call allrows(k)
+    enddo
+ elseif (.not. ar(ibest)) then
+    call allrows(ibest)
  endif
  nsel_best = nsel(ibest)
  if (refit) then
@@ -731,21 +812,113 @@
  if (uio > 0) then
     write(uio,'(a)') '#   k        lam/lam_max  CV err LASSO   CV err refit   std err   (all rows:) selected  IPM it' &
 &                    //'  [rule 1: RSS refit - RSS_full, free parameters]'
+    write(uio,'(a)') '# only the lam evaluated are listed: CV on a coarse grid + refinement (FOCEX_LASSO_GRID=full:' &
+&                    //' every lam); all-rows columns only where that fit was done'
     do k = 1, nlam
-       if (rule == 1) then
-          write(uio,'(i5,es16.6,3es15.6,i10,i9,es15.6,f10.2)') k, lam(k)/lmax, ml(k), mr(k), sr(k), nsel(k), nits(k), &
-&               rssk(k) - rssf, npf(k)
-       elseif (k <= ibest) then
-          write(uio,'(i5,es16.6,3es15.6,i10,i9)') k, lam(k)/lmax, ml(k), mr(k), sr(k), nsel(k), nits(k)
+       if (.not. (ev(k) .or. ar(k))) cycle
+       line = ' '
+       write(line(1:21),'(i5,es16.6)') k, lam(k)/lmax
+       if (ev(k)) then
+          write(line(22:66),'(3es15.6)') ml(k), mr(k), sr(k)
        else
-          write(uio,'(i5,es16.6,3es15.6)') k, lam(k)/lmax, ml(k), mr(k), sr(k)
+          line(22:66) = '         (no CV)'
        endif
+       if (ar(k)) write(line(67:85),'(i10,i9)') nsel(k), nits(k)
+       if (ar(k) .and. rule == 1) write(line(86:110),'(es15.6,f10.2)') rssk(k) - rssf, npf(k)
+       write(uio,'(a)') trim(line)
     enddo
+    if (rule /= 1 .or. knoise == 0) write(uio,'(a,i4,a,es12.4,a,i4,a,es12.4,a,l1)') '# CV minimum k', kmin, &
+&       '  lam/lam_max', lam(kmin)/lmax, '   one-standard-error k', k1se, '  lam/lam_max', lam(k1se)/lmax, &
+&       '  (FOCEX_LASSO_1SE=1 takes it) ', use1se
     write(uio,'(a,i4,a,es12.4,a,i6,a,i2,a,l1,a,i2)') '# selected k', ibest, '  lam/lam_max', lam_best/lmax, &
 &       '  FCs kept', nsel_best, '  info', info, '  refit ', refit, '  rule', rule
  endif
  deallocate(z0, w, Q, Gf, cf, G, c, Tl, Tr, lam, el, er, mr, sr, ml, Gp, cp, P, cpz)
  contains
+    subroutine cv_points(m, kl, tag)
+!! CV error at the grid points kl(1:m): each fold's training path at those lam, then the held-out errors.
+!! Sets el, er, ml, mr, sr and ev at kl; info 2 if a solve did not converge; one line per fold in lasso.dat.
+!! Uses the host's fold index f (vgerr reads it).
+    integer, intent(in) :: m, kl(m)
+    character(len=*), intent(in) :: tag      ! pass name for lasso.dat (coarse, refine, 1-SE)
+    real(dp), allocatable :: tl_(:,:), tr_(:,:)
+    integer ns_(m), ni_(m), nc_, j, kj
+    allocate(tl_(nker,m), tr_(nker,m))
+    do f = 1, nfold
+! training Gram = total - fold; lam scaled to the training rows' 1/(2 N_train) form
+       pg_fold = f
+       call classo_path(nker, ncol, (G - Gf(:,:,f))*nrow/(nrow-nf(f)) + P, (c - cf(:,f))*nrow/(nrow-nf(f)) - cpz, &
+&           Q, z0, m, lam(kl), tol, maxit, tl_, tr_, ns_, ni_, nc_, kg=kl)
+       if (nc_ > 0) info = max(info, 2)
+       if (uio > 0) write(uio,'(a,i3,a,a,a,i4,a,i4,a,i8)') '# fold', f, '  ', tag, '  lam', m, &
+&          '  not converged', nc_, '  IPM iterations', sum(ni_)
+       if (uio > 0) flush(uio)
+       write(*,'(a,i3,a,a,a,f10.1,a,i8)') ' LASSO timing: fold',f,' ',tag,' done at ',wsec()-tw0, &
+&         ' s; IPM iterations', sum(ni_)
+       flush(6)
+       do j = 1, m
+          el(kl(j),f) = vgerr(tl_(:,j)) ; er(kl(j),f) = vgerr(tr_(:,j))
+       enddo
+    enddo
+    do j = 1, m
+       kj = kl(j)
+       ml(kj) = sum(el(kj,:))/nfold ; mr(kj) = sum(er(kj,:))/nfold
+       sr(kj) = sqrt(sum((er(kj,:) - mr(kj))**2)/max(nfold-1,1)/nfold)
+       if (.not. refit) mr(kj) = ml(kj)        ! select on the CV error of the model returned
+       ev(kj) = .true.
+    enddo
+    deallocate(tl_, tr_)
+    end subroutine cv_points
+    subroutine allrows(kk)
+!! LASSO and refit on all rows at lam(kk): Tl, Tr, nsel, nits (and npf, rssk for the noise test) at kk; ar(kk)
+    integer, intent(in) :: kk
+    integer nc_, kv(1)
+    pg_fold = 0 ; kv(1) = kk
+    if (rule == 1) then
+       call classo_path(nker, ncol, Gp, cp, Q, z0, 1, lam(kk:kk), tol, maxit, Tl(:,kk:kk), Tr(:,kk:kk), &
+&           nsel(kk:kk), nits(kk:kk), nc_, npf(kk:kk), G, kg=kv)
+    else
+       call classo_path(nker, ncol, Gp, cp, Q, z0, 1, lam(kk:kk), tol, maxit, Tl(:,kk:kk), Tr(:,kk:kk), &
+&           nsel(kk:kk), nits(kk:kk), nc_, kg=kv)
+    endif
+    if (nc_ > 0) info = max(info, 2)
+    rssk(kk) = rssof(Tr(:,kk)) ; ar(kk) = .true.
+    end subroutine allrows
+    logical function passes(kk)
+! noise test at lam(kk): dropping dp = p_full - p(lam) free parameters raises the RSS by at most
+! s^2 (dp + 2 sqrt(2 dp)) (mean + 2 standard deviations of chi^2_dp)
+    integer, intent(in) :: kk
+    real(dp) dq
+    dq = max(pfull - npf(kk), 0d0)
+    passes = rssk(kk) - rssf <= s2*(dq + 2*sqrt(2*dq)) + 1d-13*nrow*bt
+    end function passes
+    integer function best_ev()
+! smallest CV error among the evaluated lam; round-off ties (exact data: refit errors ~1e-15 over a
+! range of lam): the largest lam within 1e-13 <b^2> of the minimum (1e-10 picked a lam where the
+! exact wurtzite model's refit error was still 1e-10 <b^2>, with 3 true FCs off the support)
+    integer j, jb
+    jb = 0
+    do j = 1, nlam
+       if (.not. ev(j)) cycle
+       if (jb == 0) then
+          jb = j
+       elseif (mr(j) < mr(jb)) then
+          jb = j
+       endif
+    enddo
+    do j = 1, jb
+       if (ev(j) .and. mr(j) <= mr(jb) + 1d-13*bt) then ; jb = j ; exit ; endif
+    enddo
+    best_ev = max(jb, 1)
+    end function best_ev
+    integer function first_1se()
+! largest evaluated lam whose CV error is within one standard error of the minimum
+    integer j, jb
+    jb = best_ev() ; first_1se = jb
+    do j = 1, jb
+       if (ev(j) .and. mr(j) <= mr(jb) + sr(jb) + 1d-13*bt) then ; first_1se = j ; exit ; endif
+    enddo
+    end function first_1se
     subroutine filter_penalty(crel)
 ! P = B^-T diag(g) B^-1 / N with the filter penalty g_k = s_k^2 (sqrt(1+(s_c/s_k)^6) - 1), s_c = crel s_max
     real(dp), intent(in) :: crel
