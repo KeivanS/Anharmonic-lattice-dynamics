@@ -36,8 +36,9 @@ Three pages
 **1 System**: where the calculations run, set once per computer (saved in ``~/.aladyn/gui-system.json``).
 
 * *This workstation*: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
-  VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the cores
-  less about 20 %), the THERMACOND binary.
+  VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the physical
+  cores less about 20 %; hardware threads of Hyper-Threading are not counted, VASP gains nothing from them),
+  the THERMACOND binary.
 * *HPC cluster (SLURM)*: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
   the VASP and THERMACOND commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.
 * For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs.

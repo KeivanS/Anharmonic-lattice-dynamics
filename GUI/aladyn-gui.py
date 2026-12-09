@@ -125,9 +125,31 @@ def site_env():
     return out
 
 
+def physical_cores():
+    """Physical cores of this computer (not hardware threads: Hyper-Threading doubles os.cpu_count(), and two VASP
+    ranks on one core only compete for it). macOS: sysctl hw.physicalcpu; Linux: distinct (physical id, core id)
+    in /proc/cpuinfo; else os.cpu_count()."""
+    try:
+        if sys.platform == 'darwin':
+            return int(subprocess.run(['sysctl', '-n', 'hw.physicalcpu'], capture_output=True, text=True,
+                                      timeout=5).stdout.strip())
+        cores, phys = set(), '0'
+        for line in open('/proc/cpuinfo'):
+            k, _, v = line.partition(':')
+            if k.strip() == 'physical id':
+                phys = v.strip()
+            elif k.strip() == 'core id':
+                cores.add((phys, v.strip()))
+        if cores:
+            return len(cores)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return os.cpu_count() or 2
+
+
 def default_ranks():
-    """MPI ranks on this computer: the cores less about 20 % (as FOCEX's own thread count)."""
-    n = os.cpu_count() or 2
+    """MPI ranks on this computer: the physical cores less about 20 % (the rule of FOCEX's own thread count)."""
+    n = physical_cores()
     return max(1, n - max(1, n // 5))
 
 
@@ -1261,7 +1283,8 @@ def api_system():
             s = load_system()
         v = vasp_version_of(s['vasp_exec']) if s['mode'] == 'workstation' else ''
         return ok(system=s, checks=check_system(s), run_mode=run_mode(s), sbatch=shutil.which('sbatch') is not None,
-                  cores=os.cpu_count(), vasp_found=v, vasp_major=vasp_major(s), saved=os.path.isfile(system_file()),
+                  cores=(f'{physical_cores()}' + (f' ({os.cpu_count()} hardware threads)'
+                                                   if (os.cpu_count() or 0) > physical_cores() else '')), vasp_found=v, vasp_major=vasp_major(s), saved=os.path.isfile(system_file()),
                   file=system_file(), defaults=settings_defaults(s))
     except Exception as e:
         return err(e)
