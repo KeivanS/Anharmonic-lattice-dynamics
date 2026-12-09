@@ -1374,21 +1374,36 @@ class Agent:
                            'forces of the undistorted supercell would differ from those of the relaxed cell; set KMESH: '
                            'n1 n2 n3 in the instructions to a primitive mesh the supercell matrix divides, and relax '
                            'again (or give a KPOINTS_snaps block to override)')
-        # ISYM=0, time reversal only: k and -k are one point, except the points with k = -k (2 per
-        # even mesh direction of a Gamma mesh); VASP 5.4.4 IBZKPT counts on Si for 1,2,3,4,5 and mixed
-        # meshes agree (2x2x2: 8, not (8+1)//2 = 4)
-        ntrim = int(np.prod([2 if m_ % 2 == 0 else 1 for m_ in mesh]))
-        nk = max(1, (int(np.prod(mesh)) + ntrim) // 2)
+        kp = self.fx['blocks'].get('kpoints_snaps') or (
+            f'Gamma mesh commensurate with the primitive {Np} (focex-agent)\n0\nGamma\n'
+            f'{mesh[0]} {mesh[1]} {mesh[2]}\n0 0 0\n')
+        # k-points of the supercell runs, from the KPOINTS they get (a KPOINTS_snaps block may differ from sc_kmesh).
+        # ISYM=0, time reversal only: k and -k are one point, except the points with k = -k (2 per even direction of
+        # a Gamma mesh, none on a shifted mesh); VASP 5.4.4 IBZKPT counts on Si for 1,2,3,4,5 and mixed meshes agree
+        # (2x2x2: 8, not (8+1)//2 = 4)
+        kl = kp.splitlines()
+        try:
+            nlist = int(kl[1].split()[0])
+            if nlist > 0:
+                nk = nlist
+            else:
+                km = [int(x) for x in kl[3].split()[:3]]
+                gam = kl[2].strip()[:1].upper() == 'G'
+                ntrim = int(np.prod([(2 if m_ % 2 == 0 else 1) if gam else (1 if m_ % 2 else 0) for m_ in km]))
+                nk = max(1, (int(np.prod(km)) + ntrim) // 2)
+        except (IndexError, ValueError):
+            ntrim = int(np.prod([2 if m_ % 2 == 0 else 1 for m_ in mesh]))
+            nk = max(1, (int(np.prod(mesh)) + ntrim) // 2)
         base = read_vasp_cell(snaps[0])
         np_ = self.inst.get('mpi_np') or 1
         extra = ['IBRION = -1', 'NSW = 0', 'ISIF = 1', 'ISYM = 0', 'LWAVE = .FALSE.', 'LCHARG = .FALSE.']
         inst_k = {}
         if np_ > 1 and not (self.inst.get('kpar') or self.inst.get('ncore')):
-            kpar, ncore = VASPInputGenerator._auto_kpar_ncore(np_, nk)
+            # the rule of bundle.kpar_ncore: k-point rounds and band parallelism weighed for a large cell
+            sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+            import bundle
+            kpar, ncore = bundle.kpar_ncore(np_, nk, sum(base['counts']))
             inst_k = {'relax_kpar': kpar, 'relax_ncore': ncore}
-        kp = self.fx['blocks'].get('kpoints_snaps') or (
-            f'Gamma mesh commensurate with the primitive {Np} (focex-agent)\n0\nGamma\n'
-            f'{mesh[0]} {mesh[1]} {mesh[2]}\n0 0 0\n')
         for f in snaps:
             i = f.rsplit('_', 1)[1]
             d = os.path.join(top, 'snap_' + i)

@@ -20,6 +20,7 @@ Everything run on the cluster is bash or python3 with the standard library only.
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import shlex
@@ -93,6 +94,168 @@ def save_hpc(proj, h):
 
 def ranks(h):
     return int(h['nodes']) * int(h['ntasks_per_node'])
+
+
+def _divisors(n):
+    return [x for x in range(1, n + 1) if n % x == 0]
+
+
+def kpar_ncore(n, nk, natoms=1):
+    """(KPAR, NCORE) for n MPI ranks, nk irreducible k-points and natoms atoms.
+    KPAR: the k-points are dealt round-robin to KPAR groups of n/KPAR ranks (VASP wiki, KPAR), so the time goes as
+    ceil(nk/KPAR) rounds, each shared by the n/KPAR ranks of a group. A small cell (< 20 atoms: few bands) gains little
+    from more ranks on one k-point: the largest divisor of n <= nk (VASP-Flow's rule). A larger cell (the supercells)
+    is parallel over bands and plane waves too: the divisor with the shortest time ceil(nk/KPAR) / (n/KPAR)^0.8 (0.8:
+    an assumed efficiency of the band/FFT parallelization, not measured); with 14 ranks and 8 k-points: KPAR 2 (4
+    rounds of 7 ranks) rather than 7 (2 rounds of 2 ranks, six groups idle in the second).
+    NCORE: the largest divisor of n/KPAR <= its square root (VASP wiki, NCORE: ~sqrt of the ranks of a group)."""
+    n, nk = max(1, int(n)), max(1, int(nk))
+    cand = [x for x in _divisors(n) if x <= nk] or [1]
+    if natoms >= 20:
+        kpar = min(cand, key=lambda x: (math.ceil(nk / x) / (n // x) ** 0.8, -x))
+    else:
+        kpar = max(cand)
+    r = n // kpar
+    return kpar, max(x for x in _divisors(r) if x <= math.sqrt(r))
+
+
+def _incar_tags(lines):
+    """{TAG: value string} of INCAR lines (comments dropped; the last line of a tag wins)."""
+    out = {}
+    for l in lines:
+        l = re.split('[!#]', l)[0]
+        if '=' in l:
+            t, v = l.split('=', 1)
+            out[t.strip().upper()] = v.strip()
+    return out
+
+
+def count_kpoints(d):
+    """Irreducible k-points of the run in d (KPOINTS, POSCAR, INCAR), or None when unknown. An automatic mesh with
+    symmetry: spglib's irreducible mesh with time reversal (needs numpy and spglib, else None); ISYM = 0: time reversal
+    only, (N + number of k = -k points) / 2; ISYM = -1: all N. An explicit list: its count; line mode: points x segments."""
+    try:
+        L = open(os.path.join(d, 'KPOINTS')).read().splitlines()
+        tags = _incar_tags(open(os.path.join(d, 'INCAR')).read().splitlines())
+        n = int(L[1].split()[0])
+        mode = L[2].strip()[:1].upper()
+    except (OSError, IndexError, ValueError):
+        return None
+    if mode == 'L':                                   # line mode: n points per segment
+        segs = sum(1 for l in L[4:] if l.split()) // 2
+        return n * max(1, segs)
+    if n > 0:                                          # explicit list
+        return n
+    if mode not in 'GM':
+        return None
+    try:
+        mesh = [int(x) for x in L[3].split()[:3]]
+    except (IndexError, ValueError):
+        return None
+    N = mesh[0] * mesh[1] * mesh[2]
+    isym = tags.get('ISYM', '').split()[0] if tags.get('ISYM') else ''
+    gamma = mode == 'G'
+    if isym in ('0', '-1'):
+        if isym == '-1':
+            return N
+        # k = -k (mod G): on a Gamma mesh 2 such points per even direction, on a shifted (MP even) mesh none
+        ntrim = 1
+        for m in mesh:
+            ntrim *= (2 if m % 2 == 0 else 1) if gamma else (1 if m % 2 else 0)
+        return max(1, (N + ntrim) // 2)
+    try:
+        import numpy as np
+        import spglib
+        P = open(os.path.join(d, 'POSCAR')).read().splitlines()
+        s = float(P[1].split()[0])
+        A = np.array([[float(x) for x in P[i].split()[:3]] for i in (2, 3, 4)]) * s
+        k = 5
+        try:
+            counts = [int(x) for x in P[k].split()]
+        except ValueError:
+            k += 1
+            counts = [int(x) for x in P[k].split()]
+        k += 1
+        if P[k].strip()[:1].upper() == 'S':            # selective dynamics
+            k += 1
+        cart = P[k].strip()[:1].upper() in 'CK'
+        X = np.array([[float(x) for x in P[k + 1 + i].split()[:3]] for i in range(sum(counts))])
+        F = np.linalg.solve(A.T, (X * s).T).T if cart else X
+        types = [i for i, c in enumerate(counts) for _ in range(c)]
+        shift = [0 if gamma or m % 2 else 1 for m in mesh]
+        mapping, _ = spglib.get_ir_reciprocal_mesh(mesh, (A, F, types), is_shift=shift, is_time_reversal=True)
+        return len(set(mapping))
+    except Exception:
+        return None
+
+
+def natoms_of(d):
+    try:
+        P = open(os.path.join(d, 'POSCAR')).read().splitlines()
+        for k in (5, 6):
+            try:
+                return sum(int(x) for x in P[k].split())
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    return 1
+
+
+def user_parallel_tags(instr):
+    """KPAR / NCORE the user set in the instruction file (a KPAR = n line in an INCAR block, or a KPAR: keyword)."""
+    return {t for t in ('KPAR', 'NCORE') if re.search(r'^\s*' + t + r'\s*[=:]', instr, re.I | re.M)}
+
+
+def fit_parallel(d, n, keep=()):
+    """KPAR and NCORE of d/INCAR derived again for n MPI ranks (up or down: the inputs may have been written for
+    another count, or for 1 rank and then without the tags), from the run's own k-points and atoms (kpar_ncore).
+    DFPT (LEPSILON, LCALCEPS, IBRION 5-8): KPAR = NCORE = 1, as VASP-Flow writes it ("linear response / PEAD supports
+    neither"). LELF: KPAR 1. keep: tags given by the user (instruction INCAR blocks), kept (made a divisor). Without
+    a k-point count the old values are only made divisors (fit_kpar). Returns a note or ''."""
+    f = os.path.join(d, 'INCAR')
+    if not os.path.isfile(f) or n < 1:
+        return ''
+    L = open(f).read().splitlines()
+    tags = _incar_tags(L)
+    true = lambda t: tags.get(t, '').upper().startswith(('.T', 'T'))
+    old = {t: int(float(tags[t].split()[0])) for t in ('KPAR', 'NCORE') if tags.get(t, '').split()}
+    ibrion = tags.get('IBRION', '').split()
+    if true('LEPSILON') or true('LCALCEPS') or (ibrion and ibrion[0] in ('5', '6', '7', '8')):
+        new, why = (1, 1), 'DFPT'
+    else:
+        nk = count_kpoints(d)
+        if nk is None:
+            return fit_kpar(d, n)
+        new = kpar_ncore(n, 1 if true('LELF') else nk, natoms_of(d))
+        why = f'{nk} k-points, {natoms_of(d)} atoms'
+        if 'KPAR' in keep and 'KPAR' in old:
+            k = max(x for x in _divisors(n) if x <= old['KPAR'])
+            new = (k, max(x for x in _divisors(n // k) if x <= math.sqrt(n // k)))
+        if 'NCORE' in keep and 'NCORE' in old:
+            new = (new[0], max(x for x in _divisors(n // new[0]) if x <= old['NCORE']))
+    if n == 1 and not old:
+        return ''
+    if old.get('KPAR') == new[0] and old.get('NCORE') == new[1]:
+        return ''
+    out, done = [], set()
+    for l in L:
+        m = re.match(r'\s*(KPAR|NCORE)\s*=', l, re.I)
+        if m:
+            t = m.group(1).upper()
+            if t not in done:
+                out.append(f'{t} = {new[0] if t == "KPAR" else new[1]}   ! aladyn: from the MPI ranks ({why})')
+                done.add(t)
+            continue
+        out.append(l)
+    missing = [t for t in ('KPAR', 'NCORE') if t not in done]
+    if missing:
+        out += ['', f'# MPI parallelization (aladyn: from the MPI ranks; {why})'] + \
+               [f'{t} = {new[0] if t == "KPAR" else new[1]}' for t in missing]
+    with open(f, 'w') as fh:
+        fh.write('\n'.join(out) + '\n')
+    return (f'{os.path.basename(d)}: KPAR {old.get("KPAR", "-")}->{new[0]}, NCORE {old.get("NCORE", "-")}->{new[1]} '
+            f'for {n} ranks ({why})')
 
 
 def fit_kpar(d, n):
@@ -325,7 +488,7 @@ def prepare(proj, h=None):
     for rel in dirs:
         d = os.path.join(proj, rel)
         if kind != 'thermacond':
-            fit_kpar(d, ranks(h))
+            fit_parallel(d, ranks(h), keep=user_parallel_tags(instr))
         if kind == 'thermacond' and is_serial_tcond(h['tcond_exec']):
             # the serial build: one task, the node's cores as OpenMP threads (srun would start that many copies)
             body = (sbatch_header(h, f'{name}_tcond', h['time_thermacond'], cpus=int(h['ntasks_per_node'])) +

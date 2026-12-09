@@ -107,8 +107,23 @@ How it runs
   Import ``results_*.tar.gz`` on the Progress page: the run goes on by itself.
 
 For the supercells the last job runs ``04_supercells/collect.py`` (Python standard library), which does what
-``read_outcar.x`` does: ``FORCEDISP1``, ``POSCAR1`` and ``stress.params`` with the same checks. KPAR and NCORE
-in the INCARs are fitted to the number of ranks each job runs with.
+``read_outcar.x`` does: ``FORCEDISP1``, ``POSCAR1`` and ``stress.params`` with the same checks.
+
+KPAR and NCORE are set in every INCAR for the ranks the job runs with, and set again (up or down) when the
+ranks change before a step runs (``bundle.py``: ``kpar_ncore``, ``fit_parallel``):
+
+* relaxation, SCF (small cells): KPAR = the largest divisor of the ranks not above the irreducible k-points
+  (k-point groups scale almost perfectly); AlAs, 8x8x8 mesh, 29 k-points, 14 ranks: KPAR 14, NCORE 1;
+* supercells (20 atoms or more): the divisor with the shortest time, k-point rounds ceil(nk/KPAR) against the
+  ranks of a group (n/KPAR)^0.8 (an assumed band/FFT efficiency, not measured); 14 ranks, 8 k-points: KPAR 2
+  (4 rounds of 7 ranks), not 7 (2 rounds, half the groups idle in the second);
+* NCORE: the largest divisor of the ranks of a group not above its square root (VASP wiki, NCORE);
+* DFPT (LEPSILON or LCALCEPS): KPAR = NCORE = 1, as VASP-Flow writes it; the VASP wiki states no such limit,
+  so this is the safe choice, not a measured best;
+* KPAR or NCORE you give (an INCAR block line or a ``KPAR:`` keyword) are kept, made a divisor of the ranks.
+
+Which values are fastest on your machine is only shown by timing a run; 14 ranks have the divisors 1, 2, 7
+and 14 only, 12 or 16 ranks leave more choice.
 
 The k-mesh and the supercell
 ----------------------------

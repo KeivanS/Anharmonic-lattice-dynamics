@@ -1194,8 +1194,9 @@ def apply_run_mode(proj):
         dirs = (st.get('waiting') or {}).get('dirs', [])
         if 'relax' not in st.get('done', {}):
             dirs = dirs + ['01_relax']
-        for rel in dirs:
-            bd.fit_kpar(os.path.join(proj, rel), s['ranks'])
+        keep = bd.user_parallel_tags(read_instr(proj))
+        for rel in dirs:            # inputs written earlier, maybe for another number of ranks
+            bd.fit_parallel(os.path.join(proj, rel), s['ranks'], keep)
         if st.pop('waiting', None):                       # inputs written for the cluster: run them here
             save_state(proj, st)
     update_cfg(proj, run=mode)
