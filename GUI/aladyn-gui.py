@@ -2044,7 +2044,8 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
 
  <div class="card"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
   <div class="grid" style="grid-template-columns:2fr 1fr">
-   <div><label>POSCAR (choose a file or paste)</label><input type="file" id="s_file" onchange="readPos()" data-f="poscar">
+   <div><label>POSCAR (choose a file or paste)</label><button class="btn" type="button" onclick="choosePos()">Choose a POSCAR file…</button>
+    <input type="file" id="s_file" onchange="readPos()" style="display:none"><div id="s_posnote"></div>
     <textarea id="s_poscar" rows="9" placeholder="POSCAR" oninput="poscarChanged()" data-f="poscar"></textarea></div>
    <div><div id="s_info" class="muted">The structure is read as you paste it.</div>
     <label style="margin-top:10px"><input type="checkbox" id="s_relaxed" data-f="relaxed">Already relaxed with these same settings (skip the relaxation)</label></div>
@@ -2303,7 +2304,14 @@ function tcSolverUi(cur){const j=radioVal('tc_job')||'3',e=$('s_tc_solver');cur=
  $('tc_solver_box').style.display=j==='1'?'none':'';}
 function fnote(){const v=SYS&&SYS.vasp_major;$('s_fnote').textContent=$('s_functional').value==='R2SCAN'&&v==='5'?'r2SCAN needs VASP 6 (or 5.4.4 with the r2SCAN patch): VASP 5 runs PBE instead':
  ($('s_functional').value==='R2SCAN'&&!v?'r2SCAN needs VASP 6: give the VASP version on the System page':'');}
-function readPos(){const f=$('s_file').files[0];if(!f)return;f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value){$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');folderUi();}poscarChanged();});}
+// The file chooser is a button, not the bare <input type=file>: a disabled file input (POSCAR locked once the
+// relaxation is done or running) ignores clicks without a word. Locked: say why and offer a new project.
+function choosePos(){$('s_posnote').innerHTML='';
+ if(LOCKS.poscar){$('s_posnote').innerHTML='<p class="note">The POSCAR of this project can no longer change ('+esc(LOCKS.poscar)+
+  '). To start from another POSCAR: <button class="btn" type="button" onclick="newProject();choosePos()">New project</button> '+
+  '<button class="btn" type="button" onclick="newFromThis();choosePos()">New project with these settings</button></p>';return;}
+ $('s_file').click();}
+function readPos(){const f=$('s_file').files[0];if(!f)return;$('s_file').value='';f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value){$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');folderUi();}poscarChanged();});}
 function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
 async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
  const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}

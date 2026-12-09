@@ -52,7 +52,9 @@ The page checks each item (found / not found) before you go on.
 0. *Project*: open one, or give a name and the folder of the calculations (full path; default the work folder
    / name). The folder is made if it does not exist; a folder that already holds files is not used.
 1. *Structure*: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
-   cell at once. Tick "already relaxed" only if it was relaxed with the same settings.
+   cell at once. Tick "already relaxed" only if it was relaxed with the same settings. Once the relaxation of
+   the open project is done or running its POSCAR is fixed: *Choose a POSCAR file* then offers a new project
+   (default settings, or those of the open one) and opens the file chooser for it.
 2. *VASP*: functional, accuracy, k-mesh of the relaxation and SCF (coarse, fine or n1 n2 n3), and where the
    Born charges and epsilon_inf come from: DFPT when the SCF shows a gap (default), DFPT always, typed by
    you in ``dielectric.params``, or none. Below them, the INCAR and KPOINTS of the relaxation, the SCF and
