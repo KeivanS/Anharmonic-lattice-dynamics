@@ -189,7 +189,7 @@ Nodes, Tasks per node & per VASP job (1, 40); KPAR and NCORE are fitted to them 
 Walltime VASP, THERMACOND & \texttt{\#SBATCH -{}-time} (12:00:00, 24:00:00) \\
 Memory & \texttt{\#SBATCH -{}-mem}, optional \\
 MPI launcher & \cmd{srun}, or e.g.\ \cmd{mpirun} (then \cmd{-np} nodes $\times$ tasks) \\
-VASP / THERMACOND on the cluster & \cmd{vasp_std}, \cmd{~/ALADYN/bin/tcond-2.2.x}; a serial THERMACOND runs as
+VASP / THERMACOND on the cluster & \cmd{vasp_std}, \cmd{~/ALADYN/bin/tcond-<version>.x} (the version of this repository); a serial THERMACOND runs as
   one task on all cores of a node, as threads \\
 python3 on the cluster & for \cmd{collect.py} and the DFPT helpers \\
 Lines before VASP & e.g.\ \cmd{module load vasp/6.4.2} \\

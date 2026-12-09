@@ -547,6 +547,9 @@ def full_instruction(s, keys, pdir, sysd, keep_blocks):
     for name, body in keep_blocks.items():
         if name not in managed:
             text = set_block(text, name.upper(), body)
+    kp = keep_blocks.get('kpoints_snaps') or ''
+    if kp.startswith(KP_AUTO) and not s.get('kpoints_snaps'):   # the GUI's own mesh (supercell_kpoints): keep it
+        text = set_block(text, 'KPOINTS_SNAPS', kp)
     return text
 
 

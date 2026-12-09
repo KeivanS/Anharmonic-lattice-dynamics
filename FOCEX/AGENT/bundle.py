@@ -27,10 +27,21 @@ import shutil
 import subprocess
 import tarfile
 
+def _tcond_version():
+    """THERMACOND's version (ver = ... in THERMACOND/Makefile of this repository), for the default binary name."""
+    mk = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))),
+                      'THERMACOND', 'Makefile')
+    try:
+        m = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M)
+        return m.group(1) if m else '2.3'
+    except OSError:
+        return '2.3'
+
+
 HPC_DEFAULTS = {
     'partition': 'standard', 'account': '', 'nodes': 1, 'ntasks_per_node': 40, 'time': '12:00:00',
     'time_thermacond': '24:00:00', 'mem': '', 'mpi_cmd': 'srun', 'vasp_exec': 'vasp_std',
-    'tcond_exec': '~/ALADYN/bin/tcond-2.2.x', 'python': 'python3',
+    'tcond_exec': f'~/ALADYN/bin/tcond-{_tcond_version()}.x', 'python': 'python3',
     'modules': '',            # lines run before VASP, e.g. "module load vasp/6.4.2"
     'extra_sbatch': '',       # further #SBATCH lines
 }
