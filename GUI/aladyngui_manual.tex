@@ -172,7 +172,7 @@ file), so this page is done once per computer; the GUI opens on page 2 afterward
 \thead Field & Meaning (default) \\ \midrule
 VASP command & e.g.\ \cmd{vasp_std} or its full path (from VASP-Flow's \cmd{site.env} if there is one) \\
 VASP version & read from the binary; r$^2$SCAN needs VASP 6, so with VASP 5 the default functional is PBEsol \\
-MPI launcher, ranks & e.g.\ \cmd{mpirun -np}; ranks: the physical cores (not the hardware threads of Hyper-Threading) less about 20\,\% \\
+MPI launcher, ranks & e.g.\ \cmd{mpirun -np}; ranks: the physical cores (not the hardware threads of Hyper-Threading) less 2 \\
 THERMACOND binary & the newest \cmd{~/ALADYN/bin/tcond-*.x} \\
 \bottomrule
 \end{tabularx}

@@ -37,7 +37,7 @@ Three pages
 
 * *This workstation*: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
   VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the physical
-  cores less about 20 %; hardware threads of Hyper-Threading are not counted, VASP gains nothing from them),
+  cores less 2, left for other work; hardware threads of Hyper-Threading are not counted, VASP gains nothing from them),
   the THERMACOND binary.
 * *HPC cluster (SLURM)*: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
   the VASP and THERMACOND commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.

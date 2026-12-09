@@ -148,9 +148,10 @@ def physical_cores():
 
 
 def default_ranks():
-    """MPI ranks on this computer: the physical cores less about 20 % (the rule of FOCEX's own thread count)."""
+    """MPI ranks on this computer: the physical cores less 2, left for other work (less 1 with 4 cores or fewer;
+    user, 2026-12-09: 14 of 16, an even number)."""
     n = physical_cores()
-    return max(1, n - max(1, n // 5))
+    return max(1, n - (2 if n > 4 else 1))
 
 
 def system_defaults():
