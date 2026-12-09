@@ -3,10 +3,16 @@
 #   kappa_wigner_modes-NAME.pdf    Wigner kappa from the lowest bands, stacked: TA1, TA1+TA2, TA1+TA2+LA, all
 #   kappa_cumul_mfp_T<T>-NAME.pdf  cumulative kappa versus mean free path, one file per temperature
 #   kappa_cumul_freq_T<T>-NAME.pdf cumulative kappa versus frequency, one file per temperature
+#   scattering_rates_T<T>-NAME.pdf scattering rates 1/tau versus frequency (tau_RTA.dat), one file per temperature
+# 'Wigner full' (THERMACOND 2.3, 2026-12-09) = full solution + kappa_C: drawn only when the files have its columns
 # Every curve is the average (xx+yy+zz)/3. Data (THERMACOND 2.2): kappa_summary.dat (T, RTA avg xx yy zz,
 # full avg xx yy zz, Wigner avg xx yy zz), kappa_wigner_modes.dat (T, then avg xx yy zz of TA1, TA1+TA2,
 # TA1+TA2+LA, all), kappa_cumul_mfp_T*.dat (mfp RTA, RTA avg xx yy zz, mfp eff, full avg xx yy zz, mfp RTA,
-# Wigner avg xx yy zz), kappa_cumul_freq_T*.dat (omega 1/cm, THz, RTA avg xx yy zz, full ..., Wigner ...).
+# Wigner avg xx yy zz), kappa_cumul_freq_T*.dat (omega 1/cm, THz, RTA avg xx yy zz, full ..., Wigner ...); since
+# 2.3 each ends with Wigner full (summary col 14, mfp cols 16 and 17, freq col 15). tau_RTA.dat: T, ibz, k(3), mode,
+# omega (1/cm), n0, tau_N, tau_U, tau (s; tau = 1/(sum of all rates), elastic ones included).
+# number of data columns of a file (0 if none): decides whether the Wigner full curve is drawn
+ncol(f) = int(system("awk '!/^ *#/ && NF>0 {print NF; exit}' ".f." 2>/dev/null; echo"))
 set term pdfcairo font 'Arial,12' size 5.5in,4in
 set grid
 set key top right
@@ -15,9 +21,11 @@ set output 'kappa_T-NAME.pdf'
 set title 'NAME: thermal conductivity, (xx+yy+zz)/3'
 set xlabel 'T (K)'
 set ylabel 'kappa (W/mK)'
+wf = (ncol('kappa_summary.dat') >= 17)
 plot 'kappa_summary.dat' u 1:2 w lp pt 7 ps 0.6 lw 2 t 'RTA', \
      ''                  u 1:6 w lp pt 5 ps 0.6 lw 2 t 'full solution', \
-     ''                  u 1:10 w lp pt 9 ps 0.6 lw 2 t 'Wigner (P + C)'
+     ''                  u 1:10 w lp pt 9 ps 0.6 lw 2 t 'Wigner (P + C)', \
+     ''                  u 1:(wf ? $14 : 1/0) w lp pt 11 ps 0.6 lw 2 dt 2 t (wf ? 'Wigner full (full + C)' : '')
 
 set output 'kappa_wigner_modes-NAME.pdf'
 set title 'NAME: Wigner kappa summed over the lowest bands'
@@ -43,9 +51,11 @@ do for [f in fm] {
    # from 0.1 nm (user, 2026-11-23): a mean free path below an interatomic distance is meaningless; the curves start
    # at the kappa of the modes with mfp < 0.1 nm (cumulative, so they are included, not dropped)
    set xrange [0.1:*]
+   wf = (ncol(f) >= 20)
    plot f u ($1 >= 0.1 ? $1 : 1/0):2   w l lw 2 t 'RTA', \
         f u ($6 >= 0.1 ? $6 : 1/0):7   w l lw 2 t 'full solution (tau_{eff})', \
-        f u ($11 >= 0.1 ? $11 : 1/0):12 w l lw 2 t 'Wigner (P + C)'
+        f u ($11 >= 0.1 ? $11 : 1/0):12 w l lw 2 t 'Wigner (P + C)', \
+        f u (wf && $16 >= 0.1 ? $16 : 1/0):(wf ? $17 : 1/0) w l lw 2 dt 2 t (wf ? 'Wigner full (full + C)' : '')
 }
 set autoscale x
 unset logscale x
@@ -57,8 +67,39 @@ do for [f in ff] {
    set output 'kappa_cumul_freq_T'.t.'-NAME.pdf'
    set title 'NAME: cumulative kappa versus frequency, T = '.t.' K'
    set key bottom right
+   wf = (ncol(f) >= 18)
    plot f u 1:3  w l lw 2 t 'RTA', \
         f u 1:7  w l lw 2 t 'full solution', \
-        f u 1:11 w l lw 2 t 'Wigner (P + C)'
+        f u 1:11 w l lw 2 t 'Wigner (P + C)', \
+        f u 1:(wf ? $15 : 1/0) w l lw 2 dt 2 t (wf ? 'Wigner full (full + C)' : '')
+}
+
+# scattering rates (user, 2026-12-09): 1/tau in 1/ps versus frequency at every IBZ point and mode, one file per T:
+# normal (1/tau_N), umklapp (1/tau_U), total (1/tau, the RTA linewidth Gamma = 2 Im Sigma in angular units), and the
+# elastic part (isotopes, point defects, FC2 disorder) = total - N - U when it is there. Modes below 1 1/cm (the
+# acoustic modes at Gamma, whose zero rates THERMACOND writes as tau = 1e-10 s) are left out.
+if (ncol('tau_RTA.dat') >= 11) {
+   set logscale y
+   set format y '10^{%T}'
+   set xlabel 'frequency (1/cm)'
+   set ylabel 'scattering rate 1/tau (1/ps)'
+   set key bottom right samplen 1
+   tlist = system("awk '!/^ *#/ && NF>10 {print $1}' tau_RTA.dat | sort -gu")
+   el = 1e-12                                    # 1/s -> 1/ps
+   do for [ts in tlist] {
+      tt = ts + 0.
+      t = (abs(tt - int(tt + 0.5)) < 1e-6) ? sprintf('%d', int(tt + 0.5)) : sprintf('%.1f', tt)
+      set output 'scattering_rates_T'.t.'-NAME.pdf'
+      set title 'NAME: phonon scattering rates, T = '.t.' K'
+      nel = int(system("awk -v t=".ts." '!/^ *#/ && NF>10 && ($1-t)^2<1e-6 && $7>1 && (1/$11-1/$9-1/$10)*$11 > 2e-3 {n++} END {print n+0}' tau_RTA.dat"))
+      # the elastic part only where it is above 2e-3 of the total: tau_RTA.dat has 5 figures, so below that it is print rounding
+      plot 'tau_RTA.dat' u (abs($1-tt) < 1e-3 && $7 > 1 ? $7 : 1/0):(el/$11) w p pt 7 ps 0.6 lc rgb 'black' t 'total', \
+           ''            u (abs($1-tt) < 1e-3 && $7 > 1 ? $7 : 1/0):(el/$9)  w p pt 6 ps 0.6 lc rgb '#2171b5' t 'normal', \
+           ''            u (abs($1-tt) < 1e-3 && $7 > 1 ? $7 : 1/0):(el/$10) w p pt 4 ps 0.6 lc rgb '#e6550d' t 'umklapp', \
+           ''            u (abs($1-tt) < 1e-3 && $7 > 1 && (1/$11-1/$9-1/$10) > 2e-3/$11 ? $7 : 1/0):(el*(1/$11-1/$9-1/$10)) \
+                           w p pt 8 ps 0.6 lc rgb '#31a354' t (nel > 0 ? 'elastic (isotopes, defects)' : '')
+   }
+   unset logscale y
+   set format y '% h'
 }
 unset output

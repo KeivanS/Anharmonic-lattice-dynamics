@@ -1226,7 +1226,8 @@
  &   ' with degenerate modes as blocks), the full solution (job 2 direct, job 3 iterative; same block form)'
     write(usum,'(a)')'# and Wigner = kappa_P + kappa_C (Simoncelli-Marzari-Mauri). Per mode and cumulative: kappa_modes_T*.dat,'// &
  &   ' kappa_cumul_mfp_T*.dat, kappa_cumul_freq_T*.dat'
-    write(usum,'(a)')'# T(K)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz'
+    write(usum,'(a)')'# Wigner full = full solution + kappa_C (populations from the full BTE, coherences with RTA linewidths)'
+    write(usum,'(a)')'# T(K)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz   Wigner full: avg xx yy zz'
     open(newunit=uwm,file='kappa_wigner_modes.dat',status='replace')
     write(uwm,'(a)')'# Wigner kappa (W/mK) summed over the lowest bands at every q (TA1 = band 1, TA2 = band 2,'// &
  &   ' LA = band 3; by frequency): band 1, bands 1-2, bands 1-3, all bands (= the total)'
@@ -1625,18 +1626,25 @@
 !! 2.1 (2026-11-09): mode-resolved and cumulative kappa at this temperature, from the per-IBZ-point tensors
 !! (each star summed, so the components are symmetrized), with the totals of kappa_vs_T.dat and
 !! kappa_wigner.dat:  RTA = kappa_P per mode (wP_k),  full = full solution + kappa_P - RTA per mode
-!! (kappa_k + wP_k - cR_k, the block form of kappa_vs_T.dat),  Wigner = kappa_P + kappa_C (wP_k + wC_k).
+!! (kappa_k + wP_k - cR_k, the block form of kappa_vs_T.dat),  Wigner = kappa_P + kappa_C (wP_k + wC_k),
+!! Wigner full = full + kappa_C (kappa_k + wP_k - cR_k + wC_k; 2026-12-09, user): the populations part from the full
+!! solution of the BTE, the coherences with the RTA linewidths (Simoncelli, Marzari, Mauri, PRX 12, 041011 (2022)).
+!! Its columns come last in every file, so the older columns keep their numbers.
 !! Mean free path |v| tau in nm: tau = 1/tau_RTA for RTA and Wigner, 1/tau_eff of the full solution for full
 !! (mode_kappa: tau_eff = tau_RTA (F_RTA.v)/(F.v)); 0 where the rate is not positive. Cumulative: modes sorted by their mean free path (each kind
 !! separately) or by frequency (without the 3 acoustic modes at Gamma, gamma_acoustic), added from the smallest.
+!! Kinds k = 1..4: RTA, full, Wigner, Wigner full; c(mode, avg/xx/yy/zz, kind), mfp(mode, kind) (Wigner full: tau_eff).
+!! Writes kappa_modes_T*.dat, kappa_cumul_mfp_T*.dat, kappa_cumul_freq_T*.dat, a line of kappa_wigner_modes.dat (unit
+!! uwm) and of kappa_summary.dat (unit usum).
  integer u,i,ii,m,n,k,o,lst
  character(len=40) tl
  real(8), allocatable :: om(:),vn(:),mfp(:,:),c(:,:,:),cum(:)
  integer, allocatable :: ord(:,:)
  logical, allocatable :: ac(:)
- real(8) t(3),cs(4,3),wm(4,4)
+ real(8) t(3),cs(4,4),wm(4,4)
+ integer, parameter :: nk=4                                  ! kinds: RTA, full, Wigner (RTA + C), Wigner full (full + C)
  n=nibz*ndyn
- allocate(om(n),vn(n),mfp(n,3),c(n,4,3),ord(n,3),cum(4),ac(n))
+ allocate(om(n),vn(n),mfp(n,nk),c(n,4,nk),ord(n,nk),cum(4),ac(n))
  m=0
  do i=1,nibz ; do ii=1,ndyn
     m=m+1
@@ -1645,11 +1653,12 @@
     vn(m)=sqrt(sum(veloc(:,ii,mapinv(i))**2))*c_light       ! veloc is in units of c (veltest.dat: x c_light = m/s)
     t(1)=0 ; if (tauinvR(i,ii).gt.0) t(1)=1/tauinvR(i,ii)
     t(2)=0 ; if (tauinv_eff(i,ii).gt.0) t(2)=1/tauinv_eff(i,ii)
-    mfp(m,1)=vn(m)*t(1)*1d9 ; mfp(m,2)=vn(m)*t(2)*1d9 ; mfp(m,3)=mfp(m,1)      ! nm
+    mfp(m,1)=vn(m)*t(1)*1d9 ; mfp(m,2)=vn(m)*t(2)*1d9 ; mfp(m,3)=mfp(m,1) ; mfp(m,4)=mfp(m,2)   ! nm
     do k=1,3
        c(m,k+1,1)=wP_k(i,ii,k,k)
        c(m,k+1,2)=kappa_k(i,ii,k,k)+wP_k(i,ii,k,k)-cR_k(i,ii,k,k)
        c(m,k+1,3)=wP_k(i,ii,k,k)+wC_k(i,ii,k,k)
+       c(m,k+1,4)=c(m,k+1,2)+wC_k(i,ii,k,k)                 ! full solution + kappa_C
     enddo
     c(m,1,:)=(c(m,2,:)+c(m,3,:)+c(m,4,:))/3
  enddo ; enddo
@@ -1665,31 +1674,32 @@
  write(u,'(a)')'# mean free paths mfp = |v| tau in nanometres (nm): tau_RTA for RTA and Wigner, tau_eff = tau_RTA (F_RTA.v)/(F.v) of the'// &
  &   ' full solution for full (mfp 0 where tau_eff <= 0 or v = 0); kappa_C half to each mode of a pair'
  write(u,'(a)')'# ibz mode omega(1/cm) omega(THz) |v|(m/s) tau_RTA(ps) tau_eff(ps) mfp_RTA(nm) mfp_eff(nm)'// &
- &   '  RTA: avg xx yy zz  full: avg xx yy zz  Wigner: avg xx yy zz'
+ &   '  RTA: avg xx yy zz  full: avg xx yy zz  Wigner: avg xx yy zz  Wigner full (full + C): avg xx yy zz'
  m=0
  do i=1,nibz ; do ii=1,ndyn
     m=m+1
     t=0
     if (tauinvR(i,ii).gt.0) t(1)=1d12/tauinvR(i,ii)
     if (tauinv_eff(i,ii).gt.0) t(2)=1d12/tauinv_eff(i,ii)
-    write(u,'(i6,i4,7(1x,es11.4),12(1x,es11.4))') i,ii,om(m),om(m)*c_light*100*1d-12,vn(m),t(1),t(2),mfp(m,1),mfp(m,2), &
-         c(m,:,1),c(m,:,2),c(m,:,3)
+    write(u,'(i6,i4,7(1x,es11.4),16(1x,es11.4))') i,ii,om(m),om(m)*c_light*100*1d-12,vn(m),t(1),t(2),mfp(m,1),mfp(m,2), &
+         c(m,:,1),c(m,:,2),c(m,:,3),c(m,:,4)
  enddo ; enddo
  close(u)
  ! cumulative versus mean free path, each kind sorted by its own mfp
- do k=1,3
+ do k=1,nk
     call sort_real(n,mfp(:,k),ord(:,k))
  enddo
  open(newunit=u,file='kappa_cumul_mfp_'//trim(tl)//'.dat',status='replace')
  write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK) versus mean free path (in nanometres, nm), modes sorted by'// &
  &   ' their mean free path, each kind by its own; the last line holds the totals'
- write(u,'(a)')'# mfp_RTA(nm)  RTA: avg xx yy zz   mfp_eff(nm)  full: avg xx yy zz   mfp_RTA(nm)  Wigner: avg xx yy zz'
+ write(u,'(a)')'# mfp_RTA(nm)  RTA: avg xx yy zz   mfp_eff(nm)  full: avg xx yy zz   mfp_RTA(nm)  Wigner: avg xx yy zz'// &
+ &   '   mfp_eff(nm)  Wigner full (full + C): avg xx yy zz'
  cs=0
  do o=1,n
-    do k=1,3
+    do k=1,nk
        cs(:,k)=cs(:,k)+c(ord(o,k),:,k)
     enddo
-    write(u,'(3(es11.4,4(1x,es11.4),2x))') (mfp(ord(o,k),k),cs(:,k),k=1,3)
+    write(u,'(4(es11.4,4(1x,es11.4),2x))') (mfp(ord(o,k),k),cs(:,k),k=1,nk)
  enddo
  close(u)
  ! cumulative versus frequency
@@ -1697,13 +1707,14 @@
  open(newunit=u,file='kappa_cumul_freq_'//trim(tl)//'.dat',status='replace')
  write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK), modes sorted by frequency (the acoustic modes at Gamma left out);'// &
  &   ' the last line holds the totals'
- write(u,'(a)')'# omega(1/cm) omega(THz)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz (no acoustic modes at Gamma)'
+ write(u,'(a)')'# omega(1/cm) omega(THz)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz'// &
+ &   '   Wigner full (full + C): avg xx yy zz (no acoustic modes at Gamma)'
  cs=0
  do o=1,n
     m=ord(o,1)
     if (ac(m)) cycle                                     ! acoustic modes at Gamma (omega ~ 0, no heat)
     cs=cs+c(m,:,:)
-    write(u,'(2(es11.4,1x),3(4(1x,es11.4),1x))') om(m),om(m)*c_light*100*1d-12,cs(:,1),cs(:,2),cs(:,3)
+    write(u,'(2(es11.4,1x),4(4(1x,es11.4),1x))') om(m),om(m)*c_light*100*1d-12,cs(:,1),cs(:,2),cs(:,3),cs(:,4)
  enddo
  close(u)
  ! Wigner over the lowest bands, and the summary line
@@ -1718,14 +1729,14 @@
  enddo ; enddo
  write(uwm,'(f8.2,16(1x,es11.4))') tempk,wm(:,1),wm(:,2),wm(:,3),wm(:,4)
  flush(uwm)
- do k=1,3
+ do k=1,nk
     cum=0
     do m=1,n
        cum=cum+c(m,:,k)
     enddo
     cs(:,k)=cum
  enddo
- write(usum,'(f8.2,12(1x,es11.4))') tempk,cs(:,1),cs(:,2),cs(:,3)
+ write(usum,'(f8.2,16(1x,es11.4))') tempk,cs(:,1),cs(:,2),cs(:,3),cs(:,4)
  flush(usum)
  deallocate(om,vn,mfp,c,ord,cum,ac)
  end subroutine write_modes

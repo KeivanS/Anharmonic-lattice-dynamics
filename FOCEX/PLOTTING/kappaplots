@@ -6,6 +6,9 @@
   kappa_wigner_modes_mpl-NAME.pdf    Wigner kappa from the lowest bands, stacked: TA1, TA1+TA2, TA1+TA2+LA, all
   kappa_cumul_mfp_T<T>_mpl-NAME.pdf  cumulative kappa versus mean free path, one file per temperature
   kappa_cumul_freq_T<T>_mpl-NAME.pdf cumulative kappa versus frequency, one file per temperature
+  scattering_rates_T<T>_mpl-NAME.pdf scattering rates 1/tau versus frequency (tau_RTA.dat), one file per temperature
+
+'Wigner full' = full solution + kappa_C (THERMACOND 2.3, 2026-12-09), drawn when the files have its columns.
 
 Every curve is (xx+yy+zz)/3. The data are THERMACOND's (2.2) kappa_summary.dat, kappa_wigner_modes.dat,
 kappa_cumul_mfp_T*.dat and kappa_cumul_freq_T*.dat (their column layout is in their headers). NAME: --name, else
@@ -62,6 +65,8 @@ def main(argv):
         fig, ax = plt.subplots(figsize=(5.5, 4))
         for col, lab, m in ((1, 'RTA', 'o'), (5, 'full solution', 's'), (9, 'Wigner (P + C)', 'D')):
             ax.plot(S[:, 0], S[:, col], marker=m, ms=3, lw=2, label=lab)
+        if S.shape[1] >= 17:
+            ax.plot(S[:, 0], S[:, 13], marker='^', ms=3, lw=2, ls='--', label='Wigner full (full + C)')
         ax.set(xlabel='T (K)', ylabel=r'$\kappa$ (W/mK)', title=f'{name}: thermal conductivity, (xx+yy+zz)/3')
         ax.grid(alpha=.3)
         ax.legend()
@@ -86,11 +91,14 @@ def main(argv):
         t = re.search(r'_T([\d.]+)\.dat', f).group(1)
         C = rows(f)
         fig, ax = plt.subplots(figsize=(5.5, 4))
-        for x, y, lab in ((0, 1, 'RTA'), (5, 6, r'full solution ($\tau_{eff}$)'), (10, 11, 'Wigner (P + C)')):
+        kinds = [(0, 1, 'RTA'), (5, 6, r'full solution ($\tau_{eff}$)'), (10, 11, 'Wigner (P + C)')]
+        if C.shape[1] >= 20:
+            kinds.append((15, 16, 'Wigner full (full + C)'))
+        for x, y, lab in kinds:
             # from 0.1 nm (user, 2026-11-23): a mean free path below an interatomic distance is meaningless; the
             # curves start at the kappa of the modes with mfp < 0.1 nm (cumulative: included, not dropped)
             ok = C[:, x] >= 0.1
-            ax.plot(C[ok, x], C[ok, y], lw=2, label=lab)
+            ax.plot(C[ok, x], C[ok, y], lw=2, label=lab, ls='--' if x == 15 else '-')
         ax.set_xscale('log')
         ax.set_xlim(left=0.1)
         ax.set(xlabel='mean free path (nanometres)', ylabel=r'cumulative $\kappa$ (W/mK)',
@@ -104,11 +112,37 @@ def main(argv):
         fig, ax = plt.subplots(figsize=(5.5, 4))
         for y, lab in ((2, 'RTA'), (6, 'full solution'), (10, 'Wigner (P + C)')):
             ax.plot(C[:, 0], C[:, y], lw=2, label=lab)
+        if C.shape[1] >= 18:
+            ax.plot(C[:, 0], C[:, 14], lw=2, ls='--', label='Wigner full (full + C)')
         ax.set(xlabel='frequency (1/cm)', ylabel=r'cumulative $\kappa$ (W/mK)',
                title=f'{name}: cumulative $\\kappa$ versus frequency, T = {t} K')
         ax.grid(alpha=.3)
         ax.legend(loc='lower right')
         save(fig, f'kappa_cumul_freq_T{t}')
+    # scattering rates (user, 2026-12-09): 1/tau (1/ps) versus frequency, every IBZ point and mode; normal, umklapp,
+    # total and the elastic rest (isotopes, defects, FC2 disorder) when there is one; modes below 1 1/cm left out
+    # (THERMACOND writes the zero rates of the acoustic modes at Gamma as tau = 1e-10 s)
+    f = os.path.join(d, 'tau_RTA.dat')
+    R = rows(f) if os.path.isfile(f) else np.zeros((0, 0))
+    if R.ndim == 2 and R.shape[0] and R.shape[1] >= 11:
+        for T in np.unique(R[:, 0]):
+            r = R[(np.abs(R[:, 0] - T) < 1e-3) & (R[:, 6] > 1)]
+            t = f'{int(round(T))}' if abs(T - round(T)) < 1e-6 else f'{T:.1f}'
+            fig, ax = plt.subplots(figsize=(5.5, 4))
+            tot, gn, gu = 1e-12 / r[:, 10], 1e-12 / r[:, 8], 1e-12 / r[:, 9]
+            ax.plot(r[:, 6], tot, 'o', ms=2.5, color='black', label='total')
+            ax.plot(r[:, 6], gn, 'o', ms=2.5, mfc='none', color='#2171b5', label='normal')
+            ax.plot(r[:, 6], gu, 's', ms=2.5, mfc='none', color='#e6550d', label='umklapp')
+            ge = tot - gn - gu
+            ok = ge > 2e-3 * tot          # tau_RTA.dat has 5 figures: below that, print rounding
+            if ok.any():
+                ax.plot(r[ok, 6], ge[ok], 'D', ms=2.5, mfc='none', color='#31a354', label='elastic (isotopes, defects)')
+            ax.set_yscale('log')
+            ax.set(xlabel='frequency (1/cm)', ylabel=r'scattering rate $1/\tau$ (1/ps)',
+                   title=f'{name}: phonon scattering rates, T = {t} K')
+            ax.grid(alpha=.3, which='both')
+            ax.legend(loc='lower right')
+            save(fig, f'scattering_rates_T{t}')
     print(f'kappaplots: {d}  NAME={name}: ' + (' '.join(made) if made else 'no THERMACOND kappa files here'))
     return 0 if made else 1
 

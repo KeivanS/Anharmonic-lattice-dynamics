@@ -157,12 +157,18 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 ``FOCEX/PLOTTING/kappa.plt``) or ``kappaplots`` (matplotlib; ``_mpl`` in the names) makes, as
 (xx+yy+zz)/3:
 
-* ``kappa_T-NAME.pdf``: RTA, full solution and Wigner versus temperature;
+* ``kappa_T-NAME.pdf``: RTA, full solution, Wigner and Wigner full versus temperature;
 * ``kappa_wigner_modes-NAME.pdf``: Wigner kappa from TA1, TA1+TA2, TA1+TA2+LA and all bands, stacked;
 * ``kappa_cumul_mfp_T<T>-NAME.pdf``: cumulative kappa versus mean free path (nm, logarithmic, from
   0.1 nm: a mean free path below an interatomic distance is meaningless; the curves start at the kappa of
   the modes with shorter mean free paths, which the cumulative sum includes), one file per temperature;
-* ``kappa_cumul_freq_T<T>-NAME.pdf``: cumulative kappa versus frequency, one file per temperature.
+* ``kappa_cumul_freq_T<T>-NAME.pdf``: cumulative kappa versus frequency, one file per temperature;
+* ``scattering_rates_T<T>-NAME.pdf``: scattering rates 1/tau (1/ps, logarithmic) of every irreducible point
+  and mode versus frequency, from ``tau_RTA.dat``: total, normal, Umklapp, and the elastic part (isotopes,
+  point defects, FC2 disorder: total minus normal minus Umklapp) when it is above 0.2 % of the total
+  (``tau_RTA.dat`` has 5 figures). Modes below 1 1/cm (the acoustic modes at Gamma) are left out.
+
+The Wigner full curves (dashed) are drawn when the files have their columns (version 2.3).
 
 .. code-block:: bash
 
@@ -313,6 +319,10 @@ How it is computed
   usual RTA term, in a form that does not depend on the eigenvector basis) and kappa_C from
   the coherences between different modes. kappa_C is negligible for simple crystals and
   matters for complex or strongly anharmonic ones.
+* Wigner full (jobs 2 and 3): kappa_P replaced by the full solution of the BTE, kappa_C kept with the
+  RTA linewidths, as in Simoncelli, Marzari and Mauri, Phys. Rev. X 12, 041011 (2022): Wigner full =
+  full solution + kappa_C. In ``kappa_summary.dat``, ``kappa_modes_T<T>.dat`` and the cumulative files it
+  is the last group of columns (its mean free path is that of the full solution, abs(v) tau_eff).
 
 Output files
 ------------
@@ -337,7 +347,9 @@ file                           contents
                                kappa_P + kappa_C (Wigner, RTA linewidths), xx yy zz xy xz yz
 ``distribution_F.dat``         jobs 2, 3: distribution function F (IBZ point, mode, x y z), RTA
                                and final, for each temperature
-``tau_RTA.dat``                lifetimes (total, normal, Umklapp) in the irreducible wedge
+``tau_RTA.dat``                lifetimes (normal, Umklapp, total) in seconds in the irreducible wedge, per
+                               temperature (the total includes the elastic rates); 1/tau is plotted in
+                               ``scattering_rates_T<T>-NAME.pdf``
 ``Qvalue.dat``                 Q and the three-phonon scattering rates in the irreducible wedge
 ``kappa_direct.dat``           job 2: conductivity per band from the direct solution
 ``tau_RTAandeff.dat``          job 2: RTA and effective lifetimes
@@ -348,17 +360,19 @@ file                           contents
 ``lw-selfenergy.dat``          job 1: linewidths along the path, one line per mode and k
 ``lw-selfenergy2.dat``         job 1: the same, one line per k
 ``V3DELTA/``                   V3*delta, one file per irreducible k-point (line 10 = 0)
-``kappa_summary.dat``          jobs 2, 3 (version 2.2): one line per temperature: RTA, full solution and
-                               Wigner (kappa_P + kappa_C), each as (xx+yy+zz)/3, xx, yy, zz (W/mK)
+``kappa_summary.dat``          jobs 2, 3 (version 2.2): one line per temperature: RTA, full solution,
+                               Wigner (kappa_P + kappa_C) and Wigner full (full + kappa_C), each as
+                               (xx+yy+zz)/3, xx, yy, zz (W/mK)
 ``kappa_wigner_modes.dat``     jobs 2, 3: Wigner kappa summed over band 1 (TA1), bands 1-2, bands 1-3
                                (TA1+TA2+LA) and all bands, per temperature (bands by frequency; kappa_C
                                of a pair half to each mode)
 ``kappa_modes_T<T>.dat``       jobs 2, 3, one file per temperature: per irreducible point and mode
                                (star summed): frequency, abs(v) (m/s), tau_RTA and tau_eff (ps), mean free
-                               paths (nm) and the RTA, full and Wigner contributions; they add up to the
+                               paths (nm) and the RTA, full, Wigner and Wigner full contributions; they add up to the
                                totals of ``kappa_summary.dat``
 ``kappa_cumul_mfp_T<T>.dat``   jobs 2, 3: cumulative kappa versus mean free path in nm (abs(v) tau_RTA for
-                               RTA and Wigner, abs(v) tau_eff for the full solution), each sorted by its own
+                               RTA and Wigner, abs(v) tau_eff for the full solution and Wigner full), each
+                               sorted by its own
 ``kappa_cumul_freq_T<T>.dat``  jobs 2, 3: cumulative kappa versus frequency (the acoustic modes at Gamma
                                left out)
 ``phonlog.dat``                log of the run
@@ -496,6 +510,9 @@ Version history
    (``point_defects.dat``); a one-value line 11 means isotopes only, as before. The isotope rate was too
    large by the number of k-points (missing 1/N), and isotopes stopped jobs 2 and 3 before. The conversion
    constant to cm\ :sup:`-1` is 521.4709264 (was 521.1099): frequencies 0.069 % higher.
+   2026-12-09: Wigner full = full solution + kappa_C, as the last columns of ``kappa_summary.dat``,
+   ``kappa_modes_T*`` and the cumulative files (the other columns unchanged); scattering-rate plots
+   (``scattering_rates_T*``).
 
 2.2
    2026-11-09: mode-resolved and cumulative conductivity (``kappa_summary.dat``, ``kappa_wigner_modes.dat``,
