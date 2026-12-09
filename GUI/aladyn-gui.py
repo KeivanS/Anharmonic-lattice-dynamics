@@ -374,7 +374,7 @@ def settings_defaults(s=None):
             'incar_all': '', 'incar_relax': '', 'incar_scf': '', 'incar_dfpt': '', 'incar_snaps': '', 'kpoints_snaps': '',
             'job': 'focex_tc', 'supercell': 'SMALL', 'snapshots': 50, 'disp_mode': 'target', 'disp_target': 0.02,
             'temperature': 300, 'ranks': '1 1 1 0 0 0 0 0', 'range': '6 2 1 0 0 0 0', 'fc2range': 0,
-            'tc_job': 3, 'tc_mesh': '', 'tc_T': '', 'tc_solver': '', 'extra': ''}
+            'tc_job': 3, 'tc_mesh': '', 'tc_T': '100 900 9', 'tc_solver': '', 'extra': ''}
 
 
 def settings_from_instr(text, done=None):
@@ -617,14 +617,92 @@ def update_cfg(proj, **kw):
         return c
 
 
+def registry_file():
+    """Projects made in folders outside the work folder, one path per entry (next to the system settings)."""
+    return os.path.join(os.path.dirname(system_file()), 'gui-projects.json')
+
+
+def register_project(proj):
+    f = registry_file()
+    try:
+        L = json.load(open(f)) if os.path.isfile(f) else []
+    except ValueError:
+        L = []
+    if proj not in L:
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, 'w') as fh:
+            json.dump(L + [proj], fh, indent=1)
+
+
 def list_projects():
-    out = []
-    for f in sorted(glob.glob(os.path.join(WORKDIR, '*', 'state.json')) + glob.glob(os.path.join(WORKDIR, '*', '*', 'state.json'))):
-        d = os.path.dirname(f)
-        if os.path.basename(d).startswith('.'):
+    found = glob.glob(os.path.join(WORKDIR, '*', 'state.json')) + glob.glob(os.path.join(WORKDIR, '*', '*', 'state.json'))
+    try:
+        found += [os.path.join(p, 'state.json') for p in json.load(open(registry_file()))]
+    except (OSError, ValueError):
+        pass
+    out, seen = [], set()
+    for f in found:
+        d = os.path.realpath(os.path.dirname(f))
+        if d in seen or os.path.basename(d).startswith('.') or not os.path.isfile(f):
             continue
-        out.append({'path': d, 'name': os.path.relpath(d, WORKDIR), 'mtime': os.path.getmtime(f)})
+        seen.add(d)
+        r = os.path.relpath(d, WORKDIR)
+        out.append({'path': d, 'name': d if r.startswith('..') else r, 'mtime': os.path.getmtime(f)})
     return sorted(out, key=lambda x: -x['mtime'])
+
+
+def new_project_folder(folder, name):
+    """The folder of a new project: the one given (absolute, ~ or relative to the work folder), else the work
+    folder / name. An existing folder is used only when empty (never overwritten); its parents are made."""
+    slug = re.sub(r'[^A-Za-z0-9_.-]+', '_', name).strip('._') or 'project'
+    p = os.path.expanduser((folder or '').strip()) or slug
+    p = os.path.realpath(p if os.path.isabs(p) else os.path.join(WORKDIR, p))
+    if os.path.isfile(os.path.join(p, 'state.json')):
+        raise ValueError(f'{p} is a project already: open it (Open, above), or give another folder')
+    if os.path.exists(p) and (not os.path.isdir(p) or os.listdir(p)):
+        raise ValueError(f'{p} exists and is not empty: it is not overwritten; give another folder')
+    os.makedirs(p, exist_ok=True)
+    return p
+
+
+INPUTS = 'inputs'
+
+
+def write_inputs(proj, job):
+    """Copies of the input files as they stand, in <proj>/inputs/ (written at every save): the POSCAR given, the
+    relaxation's INCAR/KPOINTS/POSCAR, the five FOCEX files and THERMACOND's latdyn.params. The runs do not read
+    them (the agent writes each step's files when the step starts, from the instruction file). Returns the files
+    whose content changed (overwritten)."""
+    files = {'README': 'Copies of the input files as they stand at the last save of aladyn-gui. The runs do not read\n'
+                       'this folder: change the inputs on the page (or in focex-agent-instructions.txt) and save.\n'
+                       'The SCF, DFPT and supercell INCARs are made from relax/INCAR when those steps start.\n'}
+    if os.path.isfile(os.path.join(proj, 'POSCAR.input')):
+        files['POSCAR'] = open(os.path.join(proj, 'POSCAR.input')).read()
+    for f in ('INCAR', 'KPOINTS', 'POSCAR'):
+        p = os.path.join(proj, '01_relax', f)
+        if os.path.isfile(p):
+            files['relax/' + f] = open(p).read()
+    try:
+        p, _ = params_now(proj)
+        for n, v in p.items():
+            files['focex/' + n.replace('_params', '.params')] = v['text']
+        if job == 'focex_tc':
+            files['thermacond/latdyn.params'] = tc_params_now(proj)['text']
+    except (Exception, SystemExit):
+        pass
+    changed = []
+    for rel, text in files.items():
+        text = text if text.endswith('\n') else text + '\n'
+        path = os.path.join(proj, INPUTS, rel)
+        if os.path.isfile(path):
+            if open(path).read() == text:
+                continue
+            if rel != 'README':
+                changed.append(rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            fh.write(text)
+    return changed
 
 
 def agent_cmd(*args):
@@ -661,7 +739,7 @@ def setup_project(proj, s, poscar, keep_blocks, force):
     os.makedirs(setup)
     try:
         with open(os.path.join(setup, INSTR), 'w') as fh:
-            fh.write(full_instruction(s, keys, f'../{slug}', sysd, keep_blocks))
+            fh.write(full_instruction(s, keys, proj, sysd, keep_blocks))
         with open(os.path.join(setup, 'POSCAR'), 'w') as fh:
             fh.write(poscar.rstrip('\n') + '\n')
         if force:
@@ -672,7 +750,7 @@ def setup_project(proj, s, poscar, keep_blocks, force):
         shutil.rmtree(setup, ignore_errors=True)
     if r.returncode != 0 or not os.path.isfile(os.path.join(proj, 'state.json')):
         raise RuntimeError('focex-agent could not set up the project:\n' + (r.stdout + r.stderr)[-2000:])
-    write_instr(proj, read_instr(proj).replace(f'PROJECT_DIR: ../{slug}', 'PROJECT_DIR: .'))
+    write_instr(proj, read_instr(proj).replace(f'PROJECT_DIR: {proj}', 'PROJECT_DIR: .'))
     return (r.stdout + r.stderr)[-3000:]
 
 
@@ -753,14 +831,19 @@ def inspect_poscar(text):
     for kind, v in sc.items():                    # the relax/SCF mesh with that supercell, per density
         if 'natoms' in v:
             S = fa.choose_supercell(c, n, kind.lower())[0]
-            v['kmesh'] = {}
+            v['kmesh'], v['sc_kpoints'] = {}, {}
             for dens in ('coarse', 'fine'):
                 N0 = density_mesh(c['V'], n, dens)
                 N = commensurate_mesh(S, c['V'], N0)
                 v['kmesh'][dens] = {'N0': 'x'.join(map(str, N0)), 'N': 'x'.join(map(str, N)) if N else None}
+                # the Gamma mesh the supercell runs get (the agent's sc_kmesh of the relax/SCF mesh actually used)
+                v['sc_kpoints'][dens] = ' '.join(map(str, fa.sc_kmesh(S, c['V'], N or N0)))
     return {'formula': formula, 'natoms_input': n_in, 'natoms': n, 'species': p['species'], 'sg': c['sg'],
             'latp': [round(x, 4) for x in c['latp']], 'nconv': nconv, 'note': note.lstrip('; '),
-            'metal_guess': all(s.split('_')[0] in fa.METALS for s in p['species']), 'supercells': sc}
+            'metal_guess': all(s.split('_')[0] in fa.METALS for s in p['species']), 'supercells': sc,
+            # THERMACOND q mesh suggested for a new project: the coarse density (1000 k-points per atom); FOCEX's own
+            # mesh (fine, 6000) is often too dense for the three-phonon sums
+            'tc_mesh': ' '.join(map(str, density_mesh(c['V'], n, 'coarse')))}
 
 
 def canonical_of(text):
@@ -1347,10 +1430,8 @@ def plan_kmesh(poscar, s):
     if plan is None:
         return []
     N0, N = plan['N0'], plan['N']
-    if N is None:
-        return [f"k-mesh {'x'.join(map(str, N0))} ({s['kmesh']}): no Gamma mesh of the primitive cell unfolds exactly onto a "
-                'mesh of this supercell (fcc/bcc lattice, supercell of the cubic cell); the supercells get a Gamma mesh of the '
-                'same k-spacing (written before the supercell runs, noted in report.log)']
+    if N is None:      # fcc/bcc: shown with the supercell KPOINTS in section 4 (not repeated at every save)
+        return []
     if tuple(N) != tuple(N0):
         s['kmesh_auto'] = ' '.join(map(str, N))
         return [f"k-mesh: the {s['kmesh']} mesh {'x'.join(map(str, N0))} does not fit the supercell; "
@@ -1415,16 +1496,22 @@ def api_save():
         if not d.get('project'):
             if not s['name'] or not poscar:
                 return err('a project name and a POSCAR are needed')
-            slug = re.sub(r'[^A-Za-z0-9_.-]+', '_', s['name']).strip('._') or 'project'
-            proj = os.path.join(WORKDIR, slug)
-            if os.path.exists(os.path.join(proj, 'state.json')):
-                return err(f'{proj} exists: choose another name, or open it (Project list above)')
             inspect_poscar(poscar)
             notes += plan_kmesh(poscar, s)
-            setup_project(proj, s, poscar, {}, force=False)
+            proj = new_project_folder(d.get('folder'), s['name'])
+            try:
+                setup_project(proj, s, poscar, {}, force=False)
+            except Exception:
+                if not os.listdir(proj):            # made for this project and still empty
+                    os.rmdir(proj)
+                raise
+            if os.path.relpath(proj, WORKDIR).startswith('..'):
+                register_project(proj)
             notes.append(f'project created in {proj}')
+            instr_before = None
         else:
             proj = proj_path(d['project'])
+            instr_before = read_instr(proj)
             st = load_state(proj)
             cur = settings_from_instr(read_instr(proj), st.get('done'))
             cur_poscar = open(os.path.join(proj, 'POSCAR.input')).read().strip() \
@@ -1473,6 +1560,14 @@ def api_save():
             saved = save_params(proj, p)
             if saved:
                 notes.append('your edited files kept: ' + ', '.join(x.replace('_params', '.params') for x in saved))
+        if instr_before is not None and read_instr(proj) != instr_before:
+            notes.append(f'overwritten: {INSTR} (the settings)')
+        first = not os.path.isdir(os.path.join(proj, INPUTS))
+        changed = write_inputs(proj, s['job'])
+        if changed:
+            notes.append(f'overwritten in {os.path.join(proj, INPUTS)}: ' + ', '.join(changed))
+        elif first:
+            notes.append(f'input files written to {os.path.join(proj, INPUTS)}')
         if s['born'] == 'typed':
             b = get_blocks(proj).get('dielectric_params', '')
             if not b or not fa.Agent.block_has_charges(b):
@@ -1761,8 +1856,10 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
  <div class="card"><div class="ct">Project</div>
   <div class="grid">
    <div><label>Open</label><select id="plist" onchange="pickProject()"></select></div>
-   <div><label>Name (the folder in __WORKDIR__)</label><input id="s_name" placeholder="e.g. AlAs"></div>
-  </div><div id="c_notes"></div></div>
+   <div><label>Name of the project</label><input id="s_name" placeholder="e.g. AlAs" oninput="folderUi()"></div>
+  </div>
+  <div style="margin-top:8px"><label>Folder of the calculations (full path; made if it does not exist; an existing folder that holds files is not used)</label>
+   <input id="s_folder" placeholder="__WORKDIR__/<name>" oninput="this.dataset.user=this.value?1:''"></div><div id="c_notes"></div></div>
 
  <div class="card"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
   <div class="grid" style="grid-template-columns:2fr 1fr">
@@ -1786,15 +1883,13 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
     <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
     <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
    </div></div>
-  <details id="d_incar"><summary>INCAR tags and KPOINTS of each step (optional)</summary>
-   <p class="muted" style="margin:6px 0">TAG = value lines added to (or replacing) the generated INCAR. Tags such as MAGMOM, ISPIN, LDAU* given in any box apply to every step.</p>
+  <details id="d_incar"><summary>INCAR tags of the relaxation, SCF and DFPT (optional)</summary>
+   <p class="muted" style="margin:6px 0">TAG = value lines added to (or replacing) the generated INCAR. Tags such as MAGMOM, ISPIN, LDAU* given in any box apply to every step, the supercell runs included. The supercell runs have their own box in section 4.</p>
    <div class="grid" style="grid-template-columns:1fr 1fr">
     <div><label>every step <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="3" data-f="incar_all" placeholder="e.g. ISPIN = 2"></textarea></div>
     <div><label>relaxation <span class="lock" id="lk_incar_relax"></span></label><textarea id="s_incar_relax" rows="3" data-f="incar_relax" placeholder="e.g. ISIF = 3"></textarea></div>
     <div><label>SCF <span class="lock" id="lk_incar_scf"></span></label><textarea id="s_incar_scf" rows="3" data-f="incar_scf"></textarea></div>
     <div><label>DFPT <span class="lock" id="lk_incar_dfpt"></span></label><textarea id="s_incar_dfpt" rows="3" data-f="incar_dfpt"></textarea></div>
-    <div><label>supercell snapshots <span class="lock" id="lk_incar_snaps"></span></label><textarea id="s_incar_snaps" rows="3" data-f="incar_snaps"></textarea></div>
-    <div><label>KPOINTS of the supercells (whole file; empty: commensurate with the primitive mesh)</label><textarea id="s_kpoints_snaps" rows="3" data-f="kpoints_snaps"></textarea></div>
    </div>
    <details><summary>the relaxation's INCAR and KPOINTS as generated</summary><p class="muted" id="pv_later" style="margin:6px 0"></p>
     <div class="grid" style="grid-template-columns:1fr 1fr"><textarea id="pv_incar" rows="14" readonly></textarea><textarea id="pv_kpoints" rows="14" readonly></textarea></div></details>
@@ -1818,6 +1913,13 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <div class="radios"><label><input type="radio" name="disp_mode" value="target" data-f="disp_mode">rms displacement <input id="s_disp_target" data-f="disp_target" style="width:80px"> Å <small>(the temperature is tuned to it; default 0.02 Å)</small></label>
    <label><input type="radio" name="disp_mode" value="temperature" data-f="disp_mode">temperature <input id="s_temperature" data-f="temperature" style="width:80px"> K <small>(effective phonons at that temperature)</small></label></div></div>
   <details><summary>more: FC2 range</summary><div class="grid" style="margin-top:6px"><div><label>FC2 range (0: from the supercell)</label><input id="s_fc2range" data-f="fc2range"></div></div></details>
+  <details id="d_sc"><summary>VASP of the supercell runs: INCAR tags and KPOINTS (optional)</summary>
+   <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:6px">
+    <div><label>INCAR tags of the supercell runs <span class="lock" id="lk_incar_snaps"></span></label><textarea id="s_incar_snaps" rows="5" data-f="incar_snaps" placeholder="none: the generated static INCAR as it is&#10;e.g. NELM = 150"></textarea>
+     <div class="muted">TAG = value lines added to (or replacing) the generated INCAR of the supercell runs.</div></div>
+    <div><label>KPOINTS of the supercell runs <span class="lock" id="lk_kpoints_snaps"></span></label><textarea id="s_kpoints_snaps" rows="5" data-f="kpoints_snaps" placeholder="appears when the POSCAR is read" oninput="kpHint()"></textarea>
+     <div class="muted" id="s_kphint"></div></div>
+   </div></details>
   <div style="margin-top:10px"><div class="ct" style="margin-bottom:2px">The five FOCEX input files <small>as FOCEX will read them; edit what you need</small></div>
    <div id="f_none" class="muted">They appear once the project exists: <button class="btn" onclick="save(false)">Create the project and show them</button></div>
    <div id="f_box" style="display:none"><div id="f_notes"></div><div class="tabs" id="f_tabs"></div>
@@ -1827,13 +1929,13 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
   </div></div>
 
  <div class="card" id="c-tc"><div class="ct">5 · THERMACOND</div>
-  <div class="radios"><label><input type="radio" name="tc_job" value="3">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
-   <label><input type="radio" name="tc_job" value="2">thermal conductivity: RTA and full (direct) solution</label>
-   <label><input type="radio" name="tc_job" value="1">phonon linewidths on the band path only</label></div>
+  <div class="radios"><label><input type="radio" name="tc_job" value="3" onchange="tcSolverUi()">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
+   <label><input type="radio" name="tc_job" value="2" onchange="tcSolverUi()">thermal conductivity: RTA and full (direct) solution</label>
+   <label><input type="radio" name="tc_job" value="1" onchange="tcSolverUi()">phonon linewidths on the band path only</label></div>
   <div class="grid" style="margin-top:8px">
-   <div><label>q mesh (empty: that of FOCEX's latdyn.params)</label><input id="s_tc_mesh" placeholder="e.g. 8 8 8"></div>
-   <div><label>Temperatures Tmin Tmax number (empty: line 6 of latdyn.params)</label><input id="s_tc_T" placeholder="e.g. 100 900 9"></div>
-   <div><label>Solver (latdyn line 9; empty = 0)</label><input id="s_tc_solver" placeholder="job 3: 0 iteration, 2 GMRES"></div>
+   <div><label>q mesh n1 n2 n3</label><input id="s_tc_mesh" placeholder="appears when the POSCAR is read"><div class="muted" id="s_tc_meshhint"></div></div>
+   <div><label>Temperatures: Tmin Tmax number (K)</label><input id="s_tc_T" placeholder="100 900 9"></div>
+   <div id="tc_solver_box"><label>Solver of the full solution</label><select id="s_tc_solver"></select></div>
   </div>
   <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>
  </div>
@@ -1874,7 +1976,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
 
 <script>
 const $=id=>document.getElementById(id);
-let SYS=null,P=null,INFO=null,PAR=null,CUR='structure_params',LOCKS={},PAGE='sys',timer=null,STAT=null,LOGTAB='job',GF=null,GCUR='structure_params',inspT=null;
+const WORKDIR='__WORKDIR__';let SYS=null,P=null,INFO=null,PAR=null,CUR='structure_params',LOCKS={},PAGE='sys',timer=null,STAT=null,LOGTAB='job',GF=null,GCUR='structure_params',inspT=null;
 async function api(u,o){try{const r=await fetch(u,o);try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}}}catch(e){return {ok:false,error:'no answer from the GUI ('+e+')'}}}
 const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -1908,39 +2010,68 @@ async function projects(sel){const j=await api('/api/projects');$('plist').inner
  j.projects.map(p=>`<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');$('plist').value=sel||P||'';}
 function pickProject(){const v=$('plist').value;if(v)openProject(v);else newProject();}
 function newProject(){P=null;PAR=null;INFO=null;LOCKS={};setSettings(SYS.defaults);$('s_poscar').value='';$('s_info').textContent='The structure is read as you paste it.';
- $('c_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;}
+ $('c_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;
+ $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();}
+function folderUi(){if(P||$('s_folder').dataset.user)return;const n=$('s_name').value.trim().replace(/[^A-Za-z0-9_.-]+/g,'_').replace(/^[._]+|[._]+$/g,'');
+ $('s_folder').value=n?WORKDIR+'/'+n:'';}
 async function openProject(path){const j=await api('/api/project?project='+q(path));if(!j.ok){$('c_err').textContent=j.error;return;}
  P=j.project;$('hdrproj').textContent='project: '+j.name;$('plist').value=P;INFO=j.info;LOCKS=j.locks;setSettings(j.settings);$('s_poscar').value=j.poscar;
- $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);
+ $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);fillDefaults();
  $('tc_text').value=j.tc?j.tc.text:'';$('tc_src').textContent=j.tc?j.tc.source:'';
  $('pv_incar').value=j.previews.relax_INCAR;$('pv_kpoints').value=j.previews.relax_KPOINTS;$('pv_later').textContent=j.previews.later;
- $('s_name').disabled=true;applyLocks();eqHint();}
+ $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;applyLocks();eqHint();}
 function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
  if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
  radio('born',s.born);for(const k of ['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','extra'])$('s_'+k).value=s[k]||'';
- if(['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps'].some(k=>s[k]))$('d_incar').open=true;
+ if(['incar_all','incar_relax','incar_scf','incar_dfpt'].some(k=>s[k]))$('d_incar').open=true;if(s.incar_snaps||s.kpoints_snaps)$('d_sc').open=true;
  setJob(s.job);$('s_snapshots').value=s.snapshots;delete $('s_snapshots').dataset.user;$('s_ranks').value=s.ranks;$('s_range').value=s.range;$('s_fc2range').value=s.fc2range;
  radio('disp_mode',s.disp_mode);$('s_disp_target').value=s.disp_target;$('s_temperature').value=s.temperature;
- radio('tc_job',String(s.tc_job));$('s_tc_mesh').value=s.tc_mesh||'';$('s_tc_T').value=s.tc_T||'';$('s_tc_solver').value=s.tc_solver||'';
+ radio('tc_job',String(s.tc_job));$('s_tc_mesh').value=s.tc_mesh||'';$('s_tc_T').value=s.tc_T||'';tcSolverUi(s.tc_solver||'0');
+ for(const id of ['s_kpoints_snaps','s_tc_mesh','s_tc_T']){delete $(id).dataset.auto;delete $(id).dataset.send;}
  scOptions(s.supercell);fnote();}
 function getSettings(){const km=$('s_kmesh').value==='custom'?$('s_kmesh_c').value:$('s_kmesh').value;
  const sc=$('s_supercell').value==='custom'?$('s_supercell_c').value:$('s_supercell').value;
  return {name:$('s_name').value,relaxed:$('s_relaxed').checked,functional:$('s_functional').value,accuracy:$('s_accuracy').value,kmesh:km,born:radioVal('born'),
   incar_all:$('s_incar_all').value,incar_relax:$('s_incar_relax').value,incar_scf:$('s_incar_scf').value,incar_dfpt:$('s_incar_dfpt').value,
-  incar_snaps:$('s_incar_snaps').value,kpoints_snaps:$('s_kpoints_snaps').value,job:JOB,supercell:sc,snapshots:$('s_snapshots').value,
+  incar_snaps:$('s_incar_snaps').value,kpoints_snaps:sendVal('s_kpoints_snaps'),job:JOB,supercell:sc,snapshots:$('s_snapshots').value,
   disp_mode:radioVal('disp_mode'),disp_target:$('s_disp_target').value,temperature:$('s_temperature').value,ranks:$('s_ranks').value,range:$('s_range').value,
-  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:$('s_tc_mesh').value,tc_T:$('s_tc_T').value,tc_solver:$('s_tc_solver').value,extra:$('s_extra').value};}
+  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:sendVal('s_tc_mesh'),tc_T:sendVal('s_tc_T'),tc_solver:radioVal('tc_job')==='1'||$('s_tc_solver').value==='0'?'':$('s_tc_solver').value,extra:$('s_extra').value};}
 let JOB='focex_tc';
 function setJob(j){JOB=j;$('o-focex').classList.toggle('on',j==='focex');$('o-focex_tc').classList.toggle('on',j==='focex_tc');$('c-tc').style.display=j==='focex_tc'?'':'none';
  if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();}
 function kmeshUi(){$('s_kmesh_c').style.display=$('s_kmesh').value==='custom'?'':'none';khint();}
 function khint(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.supercells[$('s_supercell').value];let t='';
  if(LOCKS.kmesh&&P)t='as used by the relaxation (01_relax/KPOINTS)';
- else if(v&&v.kmesh&&v.kmesh[d]){const k=v.kmesh[d];t=k.N===k.N0?`${k.N0} for this cell`:k.N?`${k.N0} for this cell; ${k.N} used: it fits the supercell`:`${k.N0} for this cell; no Γ mesh of it unfolds onto a supercell mesh (fcc/bcc): the supercells get the same k-spacing`;}
- $('s_khint').textContent=t;}
+ else if(v&&v.kmesh&&v.kmesh[d]){const k=v.kmesh[d];t=k.N===k.N0?`${k.N0} for this cell`:k.N?`${k.N0} for this cell; ${k.N} used: it fits the supercell`:`${k.N0} for this cell; no Γ mesh of it unfolds onto a supercell mesh (fcc/bcc): see the KPOINTS of the supercell runs in section 4`;}
+ $('s_khint').textContent=t;fillDefaults();}
+// A default shown in a box: put in when the box is empty or still holds the previous default. Unless send is set, an
+// unchanged default is not saved (the agent makes the same value itself).
+function autoFill(id,val,send){const e=$(id);if(e.disabled)return;if(e.value===''||e.value===e.dataset.auto)e.value=val||'';e.dataset.auto=val||'';e.dataset.send=send?1:'';}
+function sendVal(id){const e=$(id);return e.value===e.dataset.auto&&!e.dataset.send?'':e.value;}
+function latdynLine(n){const t=PAR&&PAR.latdyn_params&&(PAR.latdyn_params.edit||PAR.latdyn_params.text);if(!t)return '';
+ const l=t.split('\n')[n-1];return l?l.split('#')[0].trim().split(/\s+/).join(' '):'';}
+function fillDefaults(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.supercells[$('s_supercell').value];
+ const m=d!=='custom'&&v&&v.sc_kpoints&&v.sc_kpoints[d];
+ autoFill('s_kpoints_snaps',m?`Gamma mesh of the supercells (same k-spacing as the relaxation and SCF)\n0\nGamma\n${m}\n0 0 0\n`:'');
+ if(P){autoFill('s_tc_mesh',latdynLine(1));autoFill('s_tc_T',latdynLine(6));}
+ else{autoFill('s_tc_mesh',INFO&&INFO.tc_mesh||'',true);}
+ $('s_tc_meshhint').textContent=P?($('s_tc_mesh').value===$('s_tc_mesh').dataset.auto?'that of FOCEX (latdyn.params line 1)':''):
+  (INFO?'about 1000 k-points per atom; denser meshes cost much more (the three-phonon sums grow as the square)':'');kpHint();}
+function kpHint(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.supercells[$('s_supercell').value],e=$('s_kpoints_snaps');let t='';
+ if(e.value&&e.value===e.dataset.auto)t=v&&v.kmesh&&v.kmesh[d]&&!v.kmesh[d].N?
+  'fcc/bcc: no supercell mesh unfolds exactly onto the Γ mesh of the primitive cell; this one has the same k-spacing (the GUI writes it before the supercell runs)':
+  'the mesh the supercell runs get from the relaxation and SCF mesh; edit it to use your own';
+ else if(e.value)t='your own KPOINTS: the whole file';
+ else if(d==='custom')t='empty: the supercell mesh is made from your k-mesh (n1 n2 n3) of section 2';
+ $('s_kphint').textContent=t;}
+function tcSolverUi(cur){const j=radioVal('tc_job')||'3',e=$('s_tc_solver');cur=cur===undefined?e.value:String(cur);
+ const o=j==='2'?[['0','GMRES on the full collision matrix (default)'],['1','SVD of the full collision matrix (slower; a check)']]:
+  [['0','iteration (default)'],['2','matrix-free GMRES (converges further, to 1e-8)']];
+ e.innerHTML=o.map(([k,t])=>`<option value="${k}">${k}: ${t}</option>`).join('');e.value=o.some(x=>x[0]===cur)?cur:'0';
+ $('tc_solver_box').style.display=j==='1'?'none':'';}
 function fnote(){const v=SYS&&SYS.vasp_major;$('s_fnote').textContent=$('s_functional').value==='R2SCAN'&&v==='5'?'r2SCAN needs VASP 6 (or 5.4.4 with the r2SCAN patch): VASP 5 runs PBE instead':
  ($('s_functional').value==='R2SCAN'&&!v?'r2SCAN needs VASP 6: give the VASP version on the System page':'');}
-function readPos(){const f=$('s_file').files[0];if(!f)return;f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value)$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');poscarChanged();});}
+function readPos(){const f=$('s_file').files[0];if(!f)return;f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value){$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');folderUi();}poscarChanged();});}
 function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
 async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
  const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}
@@ -1961,7 +2092,7 @@ function eqHint(){const v=INFO&&INFO.supercells[$('s_supercell').value];const n=
  if(v&&!$('s_snapshots').dataset.user&&!LOCKS.snapshots){$('s_snapshots').value=suggest(n);}
  $('s_snhint').textContent=n?`${parseInt($('s_snapshots').value)||0} × ${n} atoms × 3 = ${(3*n*(parseInt($('s_snapshots').value)||0)).toLocaleString()} force components (suggested: ${suggest(n)})`:'';}
 function applyLocks(){document.querySelectorAll('[data-f]').forEach(e=>{const f=e.dataset.f;e.disabled=!!LOCKS[f];});
- for(const f of ['poscar','functional','born','incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','supercell','snapshots','disp_mode']){const e=$('lk_'+f);if(e)e.textContent=LOCKS[f]?'🔒 '+LOCKS[f]:'';}
+ for(const f of ['poscar','functional','born','incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','supercell','snapshots','disp_mode']){const e=$('lk_'+f);if(e)e.textContent=LOCKS[f]?'🔒 '+LOCKS[f]:'';}
  const dft=!!LOCKS.functional;for(const id of ['s_accuracy','s_kmesh','s_kmesh_c'])$(id).disabled=dft;}
 function showFiles(notes){if(!PAR){$('f_none').style.display='';$('f_box').style.display='none';return;}$('f_none').style.display='none';$('f_box').style.display='';
  for(const k in PAR)PAR[k].edit=PAR[k].text;$('f_notes').innerHTML=(notes||[]).map(n=>`<p class="note">${esc(n)}</p>`).join('');
@@ -1972,7 +2103,7 @@ function resetFile(){$('f_text').value=PAR[CUR].generated;}
 function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textContent={here:`Runs here: VASP with ${s.ranks} MPI ranks (${s.mpi_launch}), then FOCEX${JOB==='focex_tc'?' and THERMACOND':''}, without stopping.`,
  submit:`Each stage is submitted to SLURM (${h.partition}, ${h.nodes} node × ${h.ntasks_per_node} tasks); the GUI goes on when the jobs are done.`,
  bundle:'Each stage becomes a bundle to run on the cluster and import back.'}[SYS.run_mode]+' (System page)';}
-async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,start:!!start};
+async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,folder:P?'':$('s_folder').value,start:!!start};
  if(PAR){PAR[CUR].edit=$('f_text').value;b.params={};for(const k in PAR)b.params[k]=PAR[k].edit;}
  if(!P&&(!b.settings.name||!b.poscar.trim())){$('c_err').textContent='Give a name and a POSCAR first.';return;}
  $('c_run').textContent=P?'saving ...':'setting up the project (POTCAR, k-mesh, relaxation inputs) ...';

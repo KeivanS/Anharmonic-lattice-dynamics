@@ -47,19 +47,30 @@ The page checks each item (found / not found) before you go on.
 
 **2 Calculation**: one page, top to bottom.
 
+0. *Project*: open one, or give a name and the folder of the calculations (full path; default the work folder
+   / name). The folder is made if it does not exist; a folder that already holds files is not used.
 1. *Structure*: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
    cell at once. Tick "already relaxed" only if it was relaxed with the same settings.
 2. *VASP*: functional, accuracy, k-mesh of the relaxation and SCF (coarse, fine or n1 n2 n3), and where the
    Born charges and epsilon_inf come from: DFPT when the SCF shows a gap (default), DFPT always, typed by
-   you in ``dielectric.params``, or none. Optional INCAR tags for every step, the relaxation, the SCF, DFPT
-   and the supercells, and the KPOINTS of the supercells.
+   you in ``dielectric.params``, or none. Optional INCAR tags for every step, the relaxation, the SCF and DFPT.
 3. *What to compute*: FOCEX, or FOCEX + THERMACOND (this switches the cubic force constants on).
 4. *FOCEX*: the supercell (small or large, shown with its size and face distance, or your 9 integers), the
    number of snapshots (suggested from the supercell size and the force-constant ranks: about 15000
    force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or
-   temperature), the force-constant ranks and shells, and the five FOCEX input files, editable.
-5. *THERMACOND*: RTA + iterative or direct solution, or linewidths only; the q mesh, temperatures, solver.
+   temperature), the force-constant ranks and shells, and the five FOCEX input files, editable. Under
+   "VASP of the supercell runs": their INCAR tags and their KPOINTS. The KPOINTS box shows the Gamma mesh the
+   supercells get (same k-spacing as the relaxation and SCF; for fcc/bcc no supercell mesh unfolds exactly onto
+   the primitive one, and the GUI writes this mesh before the supercell runs); edit it to use your own.
+5. *THERMACOND*: RTA + iterative or direct solution, or linewidths only. The q mesh (shown: about 1000
+   k-points per atom), the temperatures (Tmin Tmax number, shown: 100 900 9) and the solver of the full
+   solution, a menu that follows the choice: iterative (0, default) or matrix-free GMRES (2) for the iterative
+   job; GMRES on the full collision matrix (0, default) or SVD (1) for the direct one; none for linewidths.
 
+**Save** writes the settings and copies of the input files as they stand to ``<project>/inputs/``: the
+POSCAR given, ``relax/INCAR``, ``relax/KPOINTS``, ``relax/POSCAR``, ``focex/*.params`` and
+``thermacond/latdyn.params``. The runs do not read that folder (each step writes its own files when it starts);
+change the inputs on the page. Every file whose content a save changes is named in the notes ("overwritten").
 **Save and start** runs every step without stopping. Settings of a step that is done (or under way) are
 locked; changing the relaxation settings before the relaxation has run writes its inputs again and moves
 the old outputs to ``01_relax/previous_<k>/``.

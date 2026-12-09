@@ -209,11 +209,15 @@ At the top, a project list: \emph{new project}, or any agent project of the work
 by hand or by GUI 0.1; its settings are read from its instruction file. Below it, five sections, each with
 defaults that work for a first calculation.
 
-\paragraph{1. Structure.} A project name and the POSCAR (choose the file or paste it). The GUI shows at once
+\paragraph{Project.} A name, and the folder of the calculations: a full path, by default the working folder
+followed by the name. The folder is made if it does not exist; a folder that already holds files is not used
+(nothing is overwritten). A project outside the working folder stays in the project list.
+
+\paragraph{1. Structure.} The POSCAR (choose the file or paste it). The GUI shows at once
 the formula, space group, primitive and conventional cell. Tick \emph{already relaxed} only if it was
 relaxed with these same VASP settings: the supercell runs must use the settings of the relaxation.
 
-\paragraph{2. VASP.} The settings of the relaxation, SCF, DFPT and supercell runs:
+\paragraph{2. VASP.} The settings of the relaxation, SCF and DFPT (those of the supercell runs are in section 4):
 
 \medskip\noindent
 \begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
@@ -224,8 +228,7 @@ k-mesh & of the relaxation and SCF: coarse, fine, or three integers (\cmd{KMESH_
   see Section~\ref{sec:kmesh} \\
 Born charges & where $Z^*$ and $\varepsilon_\infty$ come from: DFPT when the SCF shows a gap (default), DFPT
   always, given by you (\emph{I give them}: typed in \cmd{dielectric.params}), or none (\cmd{DFPT}) \\
-INCAR tags & optional, for every step, the relaxation, the SCF, DFPT and the supercells
-  (\cmd{INCAR}, \cmd{INCAR_RELAX}, \dots); the KPOINTS of the supercells (\cmd{KPOINTS_SNAPS}) \\
+INCAR tags & optional, for every step, the relaxation, the SCF and DFPT (\cmd{INCAR}, \cmd{INCAR_RELAX}, \dots) \\
 \bottomrule
 \end{tabularx}
 
@@ -246,18 +249,30 @@ Force-constant ranks & harmonic; + cubic; + quartic (\cmd{RANKS}) \\
 Shells for ranks 2..8 & neighbour shells of each rank (\cmd{RANGE}) \\
 FC2 range & 0: from the supercell; else the shells (\cmd{FC2RANGE}) \\
 Input files & the five FOCEX input files, editable (Section~\ref{sec:params}) \\
+Supercell runs & under \emph{VASP of the supercell runs}: their INCAR tags (\cmd{INCAR_SNAPS}) and KPOINTS
+  (\cmd{KPOINTS_SNAPS}). The KPOINTS box shows the Gamma mesh the supercells get, with the k-spacing of the
+  relaxation and SCF; for fcc/bcc no supercell mesh unfolds exactly onto the primitive one and the GUI writes
+  this mesh before the supercell runs. Edit it to use your own; unchanged, it is not saved as yours \\
 \bottomrule
 \end{tabularx}
 
 \paragraph{5. THERMACOND} (only with FOCEX + THERMACOND). The job: RTA and full solution, iterative (default)
-or direct, or the phonon linewidths on the band path only; the q mesh, the temperatures (min, max, number) and the solver.
+or direct, or the phonon linewidths on the band path only. The boxes are filled with defaults:
+the q mesh (about 1000 k-points per atom; \cmd{THERMACOND_MESH}), the temperatures Tmin Tmax number (100 900 9;
+\cmd{THERMACOND_T}) and the solver of the full solution (\cmd{THERMACOND_SOLVER}), a menu that follows the job:
+iterative job: 0 iteration (default) or 2 matrix-free GMRES; direct job: 0 GMRES on the full collision matrix
+(default) or 1 SVD; none for the linewidths.
 
 \paragraph{More.} Any further keyword of the agent or VASP-Flow (\cmd{MAGMOM}, \cmd{GGA_U}, \dots) as lines
 of the instruction file.
 
 \medskip
 \btn{Save and start $\triangleright$} (at the bottom, always visible) makes the project --- POTCAR, k-mesh, relaxation
-inputs, the five draft input files --- and starts the run; \btn{Save} only saves. Settings of a step that is
+inputs, the five draft input files --- and starts the run; \btn{Save} only saves. Each save also writes
+copies of the input files as they stand to \cmd{<project>/inputs/}: the POSCAR given, \cmd{relax/INCAR},
+\cmd{relax/KPOINTS}, \cmd{relax/POSCAR}, \cmd{focex/*.params}, \cmd{thermacond/latdyn.params}. The runs do not read
+them (each step writes its own files when it starts): change the inputs on the page. Every file whose content
+a save changes is named in the notes (\emph{overwritten}). Settings of a step that is
 done or under way are locked (greyed, with a note). Changing the relaxation settings before the relaxation
 has finished writes its inputs again and moves the old outputs to \cmd{01_relax/previous_<k>/}.
 
