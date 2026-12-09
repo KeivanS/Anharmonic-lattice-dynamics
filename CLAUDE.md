@@ -912,6 +912,15 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
 
 ## Things that bite
 
+- FIXED 2026-12-09 (user's AlAs: chi had off-diagonal elements in a cubic crystal): common/ewald.f90
+  ewald_2nd_deriv_hat cut its real-space sum on |R| (a sphere about R = 0) instead of the pair distance |dta+R|.
+  With eta 2.2264 (the "MAIN before LD" Ewald setup) the cut is |R| < 8.1 A, and AlAs's POSCAR0 puts As at
+  (3/4,-3/4,3/4)a, |dta| = 7.4 A: near pairs on one side were dropped, the q = 0 blocks became anisotropic along
+  dta (dyn_naq0 off-diagonal +-0.141, TO modes 352.55 x2 + 360.70 instead of 353.56 x3, chi off-diagonal 1.5 %).
+  Python Ewald (scratch ewald_zb.py): pair cut isotropic to 1e-16, FOCEX's cut reproduces the pattern. Now cut on
+  the pair distance, warning if the R grid is too short. Fit (fc*.dat) unchanged; AlAs bands up to 7.1 1/cm; BZO
+  born 2 <= 0.0015 1/cm (dta small); Ge byte-identical. THERMACOND does not use this routine.
+
 - No GNU-extension intrinsics: `transform_input_structure` (`common/lattice.f90`) used
   `dcosd/dsind`, which Rivanna's gfortran does not have (`Function 'dcosd' has no IMPLICIT
   type`; the Mac's gfortran 10.3 accepts them, so it built here). Standard `cos/sin` with

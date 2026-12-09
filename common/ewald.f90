@@ -188,7 +188,16 @@
 !! calculates the second derivative of the Ewald potential to be used in the Non-analytical correction; 
 !! step(non-smooth) phase; no Born charge and no mass denominator
 !! input: two atoms tau and taup, output is the 3x3 block D^EW_{tau,taup}(q) which goes to D^NA for q \to 0
+!! q(3): wave vector (1/Ang, Cartesian); rgrid(3,nr), ggrid(3,ng): lattice and reciprocal vectors of the
+!! primitive cell (make_grid_shell_ewald); etaew: Ewald parameter (1/Ang, in the eps metric).
+!! d2ew(3,3) out: sum_G (q+G)(q+G) term - sum_R H(dta+R) e^{iq.R} (step phase, dta = taup - tau);
+!! d3ew(3,3,3) out: its q-derivative. The real-space sum keeps the pairs with eta |dta+R|_eps < sumcut, a
+!! sphere about the pair vector (2026-12-09: the cut was on |R|, a sphere about R = 0; with |dta| comparable to
+!! the cutoff -- AlAs, As at (3/4,-3/4,3/4)a, 7.4 A, cutoff 8.1 A -- near pairs were dropped on one side and the
+!! q = 0 blocks of a cubic crystal came out anisotropic: TO modes split 2+1, chi off-diagonal). Writes one
+!! warning to ulog if rgrid is too short for that sphere.
  use constants, only : eps0scale,pi
+ use ios, only : ulog
  use geometry, only : v2a,det,trace
  use born , only : epsil,epsinv
  use atoms_force_constants, only : atom0
@@ -198,9 +207,10 @@
  complex(r15), intent(out) :: d2ew(3,3),d3ew(3,3,3)
  integer igrid,al,be,ga
  real(r15) sd(3),del(3),dd,my_erfc,geg,ep,vd(3),dta(3),qpg(3), &
-&          qal(3),qbe(3),dum(3),ep3,tol,sumcut,dd2
+&          qal(3),qbe(3),dum(3),ep3,tol,sumcut,dd2,rmax
  complex(r15) hout(3,3),gout(3,3,3),zz,gsum,rpgsum,consta,hmac(3,3),gmac(3,3,3)
  integer, external :: delta_k
+ logical, save :: warned = .false.
 
  dta = v2a(atom0(taup)%equilibrium_pos)-v2a(atom0(tau)%equilibrium_pos)
  tol=1d-14; sumcut=sqrt(log(1d0/tol))
@@ -232,14 +242,22 @@
 
 ! real space term  
     hout=0
+    rmax=0
+    do igrid=1,nr
+       rmax=max(rmax,sqrt(dot_product(rgrid(:,igrid),matmul(epsinv,rgrid(:,igrid)))))
+    enddo
+    dd2=sqrt(dot_product(dta,matmul(epsinv,dta)))      ! |dta| in the eps metric
+    if (.not.warned .and. etaew*(rmax-dd2).lt.sumcut) then
+       warned=.true.
+       write(ulog,*)'WARNING EWALD_2ND_DERIV_HAT: R grid (',rmax,') too short for the pair sphere ', &
+ &                  sumcut/etaew,' + |dta| ',dd2,' (eps metric): real-space sum truncated'
+    endif
     do igrid=1,nr
        sd=(dta+rgrid(:,igrid))
        del=matmul(epsinv,sd)
        dd=sqrt(dot_product(sd,del))
-       dd2=sqrt(dot_product(rgrid(:,igrid),matmul(epsinv,rgrid(:,igrid))))
        if(dd.lt.1d-8) cycle ! exclude self-interactions
- !     if (etaew*dd.gt.6) cycle
-       if (etaew*dd2.gt.sumcut) cycle ! to keep sums even in Rgrid
+       if (etaew*dd.gt.sumcut) cycle ! pair distance |dta+R|: terms beyond are below tol (was |R|: anisotropic)
        zz = exp( ci*dot_product(q,rgrid(:,igrid)))  !-dta)) 
        hout= hfunc(etaew*del,etaew*dd) * zz *ep3
        d2ew=d2ew - hout
