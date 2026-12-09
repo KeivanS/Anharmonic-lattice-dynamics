@@ -1038,17 +1038,95 @@ def check_instr(proj, text):
         os.remove(tmp)
 
 
-def dft_previews(proj):
-    """The relaxation's INCAR and KPOINTS as written, and a note on how the later steps differ."""
+STEP_DIRS = {'relax': '01_relax', 'scf': '02_scf', 'dfpt': '06_dfpt'}
+STEP_FIELDS = {'relax': 'incar_relax', 'scf': 'incar_scf', 'dfpt': 'incar_dfpt'}
+
+
+def generate_step_inputs(s, poscar, blocks, sysd):
+    """{step: {'INCAR', 'KPOINTS'}} for relax, scf, dfpt as the agent writes them for the settings s and the POSCAR
+    text (agent code: Agent.gen, as t_relax / t_scf / write_dfpt; nothing written outside a temporary folder).
+    The SCF is shown as a fresh start (ISTART 0, ICHARG 2): it reads the relaxation's CHGCAR/WAVECAR when the
+    relaxation kept the cell; DFPT gets EFIELD_PEAD from the SCF band gap when it starts."""
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, INSTR), 'w') as fh:
+            fh.write(full_instruction(s, run_keys(sysd), '.', sysd, blocks))
+        f = os.path.join(tmp, 'POSCAR.input')
+        with open(f, 'w') as fh:
+            fh.write(poscar.rstrip('\n') + '\n')
+        old = dict(os.environ)
+        os.environ.update(agent_env(sysd))
+        try:
+            a = fa.Agent(tmp)
+            p = fa.read_vasp_cell(f)
+            p, _ = fa.primitive_input(p, fa.input_moments(a.inst, a.fx, len(p['F'])))
+            c = fa.canonical_cell(p)
+            pos = os.path.join(tmp, 'POSCAR.init')
+            fa.write_poscar(pos, 'preview', c['V'], p['species'], p['counts'], c['F'])
+            out = {}
+            g = a.gen(pos, 'relax')
+            out['relax'] = {'INCAR': g._generate_incar_relax(), 'KPOINTS': g.kpoints_text('relax')}
+            g = a.gen(pos, 'scf', ['IBRION = -1', 'NSW = 0', 'ISIF = 1'])
+            incar = fa.set_tags(g._generate_incar_relax(), {'ISTART': 0, 'ICHARG': 2, 'LWAVE': '.TRUE.', 'LCHARG': '.TRUE.'})
+            out['scf'] = {'INCAR': fa.static_incar(incar, '# SCF on POSCAR0 (focex-agent)'), 'KPOINTS': out['relax']['KPOINTS']}
+            g = a.gen(pos, 'dfpt')
+            out['dfpt'] = {'INCAR': g._generate_incar_dfpt(), 'KPOINTS': g.kpoints_text('dfpt')}
+            return out
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
+def incar_previews(s, poscar, proj=None):
+    """What page 2 shows of the relaxation, SCF and DFPT inputs: {step: {'INCAR', 'KPOINTS', 'base', 'locked',
+    'source'}}. INCAR: generated from the settings (the step's own tag lines included); base: the same without the
+    step's own lines (the page saves the difference of the edited INCAR to base as those lines). A step that is done
+    or under way shows the files it ran with, read-only."""
+    sysd = load_system()
+    blocks = get_blocks(proj) if proj else {}
+    lk = locks(proj) if proj else {}
+    s = dict(s)
+    if proj and 'kmesh' in lk:
+        s['kmesh_auto'] = settings_from_instr(read_instr(proj), load_state(proj).get('done'))['kmesh_auto']
+    else:
+        plan_kmesh(poscar, s)
+    full = generate_step_inputs(s, poscar, blocks, sysd)
+    if any(s.get(f) for f in STEP_FIELDS.values()):
+        base = generate_step_inputs(dict(s, **{f: '' for f in STEP_FIELDS.values()}), poscar, blocks, sysd)
+    else:
+        base = full
     out = {}
-    for f in ('INCAR', 'KPOINTS'):
-        p = os.path.join(proj, '01_relax', f)
-        out['relax_' + f] = open(p).read() if os.path.isfile(p) else ''
-    out['later'] = ('SCF: the relaxation INCAR with IBRION = -1, NSW = 0, ISIF = 1 (and your SCF tags), same KPOINTS. '
-                    'DFPT: LEPSILON / LCALCEPS on the SCF charge density (and your DFPT tags). '
-                    'Supercells: the SCF INCAR with ISYM = 0, LWAVE/LCHARG off (ISIF = 2 for the undistorted snap_000), '
-                    'a Gamma mesh commensurate with the primitive one (and your supercell tags).')
+    for st, v in full.items():
+        e = {'INCAR': v['INCAR'], 'KPOINTS': v['KPOINTS'], 'base': base[st]['INCAR'], 'locked': '',
+             'source': 'generated from the settings above'}
+        f = STEP_FIELDS[st]
+        if f in lk:
+            d = os.path.join(proj, STEP_DIRS[st])
+            if os.path.isfile(os.path.join(d, 'INCAR')):
+                e['INCAR'] = open(os.path.join(d, 'INCAR')).read()
+                e['KPOINTS'] = open(os.path.join(d, 'KPOINTS')).read() if os.path.isfile(os.path.join(d, 'KPOINTS')) else ''
+                e['source'] = f'{STEP_DIRS[st]}/INCAR as it ran'
+            else:
+                e['source'] = 'not run (the step was skipped): shown as it would have been'
+            e['locked'] = lk[f]
+        out[st] = e
     return out
+
+
+@app.route('/api/incar_preview', methods=['POST'])
+def api_incar_preview():
+    """The relaxation, SCF and DFPT INCAR/KPOINTS for the page's present settings (not saved)."""
+    d = request.json or {}
+    try:
+        s, _ = clean_settings(d.get('settings') or {})
+        proj = proj_path(d['project']) if d.get('project') else None
+        poscar = (d.get('poscar') or '').strip()
+        if not poscar and proj and os.path.isfile(os.path.join(proj, 'POSCAR.input')):
+            poscar = open(os.path.join(proj, 'POSCAR.input')).read()
+        if not poscar:
+            return err('no POSCAR yet')
+        return ok(steps=incar_previews(s, poscar, proj))
+    except (Exception, SystemExit) as e:
+        return err(f'{e}')
 
 
 # ── running ───────────────────────────────────────────────────────────────────
@@ -1414,7 +1492,7 @@ def api_project():
         except (Exception, SystemExit) as e:
             p, notes, tc = None, [f'input files: {e}'], None
         return ok(project=proj, name=os.path.basename(proj), settings=s, poscar=poscar, info=info, locks=locks(proj),
-                  params=p, notes=notes, tc=tc, previews=dft_previews(proj), started=bool(st.get('done') or st.get('waiting')
+                  params=p, notes=notes, tc=tc, started=bool(st.get('done') or st.get('waiting')
                                                                                             or st.get('failed')))
     except Exception as e:
         return err(e)
@@ -1883,16 +1961,17 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
     <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
     <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
    </div></div>
-  <details id="d_incar"><summary>INCAR tags of the relaxation, SCF and DFPT (optional)</summary>
-   <p class="muted" style="margin:6px 0">TAG = value lines added to (or replacing) the generated INCAR. Tags such as MAGMOM, ISPIN, LDAU* given in any box apply to every step, the supercell runs included. The supercell runs have their own box in section 4.</p>
-   <div class="grid" style="grid-template-columns:1fr 1fr">
-    <div><label>every step <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="3" data-f="incar_all" placeholder="e.g. ISPIN = 2"></textarea></div>
-    <div><label>relaxation <span class="lock" id="lk_incar_relax"></span></label><textarea id="s_incar_relax" rows="3" data-f="incar_relax" placeholder="e.g. ISIF = 3"></textarea></div>
-    <div><label>SCF <span class="lock" id="lk_incar_scf"></span></label><textarea id="s_incar_scf" rows="3" data-f="incar_scf"></textarea></div>
-    <div><label>DFPT <span class="lock" id="lk_incar_dfpt"></span></label><textarea id="s_incar_dfpt" rows="3" data-f="incar_dfpt"></textarea></div>
+  <details id="d_incar"><summary>INCAR and KPOINTS of the relaxation, SCF and DFPT (generated from the choices above; the INCARs are editable)</summary>
+   <p class="muted" style="margin:6px 0">Each INCAR follows the functional, accuracy, k-mesh and Born-charge choices as you change them. Edit a step's INCAR directly: the lines you change or add are kept as yours and the rest keeps following the choices above. Tags such as MAGMOM, ISPIN, LDAU* apply to every step, the supercell runs included (those have their own box in section 4).</p>
+   <div class="tabs" id="pv_tabs"><div class="tab on" id="pvt-relax" onclick="pvPick('relax')">relaxation</div><div class="tab" id="pvt-scf" onclick="pvPick('scf')">SCF</div><div class="tab" id="pvt-dfpt" onclick="pvPick('dfpt')">DFPT</div></div>
+   <div class="grid" style="grid-template-columns:3fr 2fr">
+    <div><label>INCAR <span class="lock" id="pv_lock"></span> <span class="muted" id="pv_src"></span></label><textarea id="pv_incar" rows="18" spellcheck="false" oninput="pvEdited()" onchange="pvRefresh()"></textarea>
+     <div class="muted" id="pv_mine"></div><button class="btn" type="button" onclick="pvReset()">Back to generated</button></div>
+    <div><label>KPOINTS <span class="muted">(from the k-mesh box)</span></label><textarea id="pv_kpoints" rows="8" readonly></textarea>
+     <label style="margin-top:8px">INCAR tags for every step, the supercell runs included <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="4" data-f="incar_all" placeholder="e.g. ISPIN = 2" onchange="pvRefresh()"></textarea></div>
    </div>
-   <details><summary>the relaxation's INCAR and KPOINTS as generated</summary><p class="muted" id="pv_later" style="margin:6px 0"></p>
-    <div class="grid" style="grid-template-columns:1fr 1fr"><textarea id="pv_incar" rows="14" readonly></textarea><textarea id="pv_kpoints" rows="14" readonly></textarea></div></details>
+   <p class="muted" id="pv_later" style="margin:6px 0"></p>
+   <textarea id="s_incar_relax" data-f="incar_relax" hidden></textarea><textarea id="s_incar_scf" data-f="incar_scf" hidden></textarea><textarea id="s_incar_dfpt" data-f="incar_dfpt" hidden></textarea>
   </details></div>
 
  <div class="card"><div class="ct">3 · What to compute</div>
@@ -2018,7 +2097,6 @@ async function openProject(path){const j=await api('/api/project?project='+q(pat
  P=j.project;$('hdrproj').textContent='project: '+j.name;$('plist').value=P;INFO=j.info;LOCKS=j.locks;setSettings(j.settings);$('s_poscar').value=j.poscar;
  $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);fillDefaults();
  $('tc_text').value=j.tc?j.tc.text:'';$('tc_src').textContent=j.tc?j.tc.source:'';
- $('pv_incar').value=j.previews.relax_INCAR;$('pv_kpoints').value=j.previews.relax_KPOINTS;$('pv_later').textContent=j.previews.later;
  $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;applyLocks();eqHint();}
 function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
  if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
@@ -2028,7 +2106,7 @@ function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.
  radio('disp_mode',s.disp_mode);$('s_disp_target').value=s.disp_target;$('s_temperature').value=s.temperature;
  radio('tc_job',String(s.tc_job));$('s_tc_mesh').value=s.tc_mesh||'';$('s_tc_T').value=s.tc_T||'';tcSolverUi(s.tc_solver||'0');
  for(const id of ['s_kpoints_snaps','s_tc_mesh','s_tc_T']){delete $(id).dataset.auto;delete $(id).dataset.send;}
- scOptions(s.supercell);fnote();}
+ scOptions(s.supercell);fnote();pvRefresh();}
 function getSettings(){const km=$('s_kmesh').value==='custom'?$('s_kmesh_c').value:$('s_kmesh').value;
  const sc=$('s_supercell').value==='custom'?$('s_supercell_c').value:$('s_supercell').value;
  return {name:$('s_name').value,relaxed:$('s_relaxed').checked,functional:$('s_functional').value,accuracy:$('s_accuracy').value,kmesh:km,born:radioVal('born'),
@@ -2044,6 +2122,30 @@ function khint(){const d=$('s_kmesh').value,v=INFO&&INFO.supercells&&INFO.superc
  if(LOCKS.kmesh&&P)t='as used by the relaxation (01_relax/KPOINTS)';
  else if(v&&v.kmesh&&v.kmesh[d]){const k=v.kmesh[d];t=k.N===k.N0?`${k.N0} for this cell`:k.N?`${k.N0} for this cell; ${k.N} used: it fits the supercell`:`${k.N0} for this cell; no Γ mesh of it unfolds onto a supercell mesh (fcc/bcc): see the KPOINTS of the supercell runs in section 4`;}
  $('s_khint').textContent=t;fillDefaults();}
+// The relaxation, SCF and DFPT inputs, generated by the server from the page's present settings (/api/incar_preview).
+// PV[step]: INCAR (with the step's own lines), base (without them), KPOINTS, source, locked. The INCAR box is
+// editable: the tags that differ from base become the step's own lines (hidden s_incar_<step>, saved as INCAR_<STEP>).
+let PV=null,PVS='relax',pvT=null;
+const PV_TRIG=['s_functional','s_accuracy','s_kmesh','s_kmesh_c','s_supercell','s_supercell_c','s_relaxed','s_ranks'];
+function pvRefresh(){clearTimeout(pvT);pvT=setTimeout(pvLoad,400);}
+async function pvLoad(){const t=$('s_poscar').value.trim();if(!t&&!P){PV=null;$('pv_incar').value='';$('pv_kpoints').value='';$('pv_src').textContent='(appears when the POSCAR is read)';$('pv_mine').textContent='';return;}
+ const j=await post('/api/incar_preview',{project:P,settings:getSettings(),poscar:t});
+ if(!j.ok){$('pv_src').textContent='(not generated: '+j.error+')';return;}PV=j.steps;pvShow();}
+function pvTags(t){const m={};for(const l of (t||'').split('\n')){const x=l.replace(/[!#].*/,'');const i=x.indexOf('=');if(i<0)continue;
+ const k=x.slice(0,i).trim().toUpperCase();if(/^[A-Z][A-Z_0-9]*$/.test(k))m[k]=x.slice(i+1).trim().replace(/\s+/g,' ');}return m;}
+function pvShow(){if(!PV)return;const v=PV[PVS],e=$('pv_incar');if(document.activeElement!==e)e.value=v.INCAR;e.readOnly=!!v.locked;
+ $('pv_kpoints').value=v.KPOINTS;$('pv_src').textContent='('+v.source+')';$('pv_lock').textContent=v.locked?'🔒 '+v.locked:'';pvMine([]);
+ $('pv_later').textContent={relax:'',scf:'Shown as a fresh start (ISTART 0, ICHARG 2); when the relaxation kept the cell the SCF reads its CHGCAR and WAVECAR (ISTART 1, ICHARG 1).',
+  dfpt:radioVal('born')==='typed'||radioVal('born')==='none'?'Not run with these Born-charge choices (typed or none).':'EFIELD_PEAD is set from the SCF band gap when DFPT starts (half of the Zener limit).'}[PVS];}
+function pvMine(gone){const m=$('s_incar_'+PVS).value.trim();
+ $('pv_mine').innerHTML=(m?'your lines (kept when the choices above change): <b>'+esc(m.split('\n').join('; '))+'</b>':'as generated')+
+  (gone.length?'<br><span class="err">removed: '+esc(gone.join(', '))+' — a generated tag cannot be removed; it comes back. Give it another value instead.</span>':'');}
+function pvEdited(){if(!PV||PV[PVS].locked)return;const b=pvTags(PV[PVS].base),e=pvTags($('pv_incar').value),mine=[],gone=[];
+ for(const k in e)if(b[k]===undefined||b[k].toUpperCase()!==e[k].toUpperCase())mine.push(`${k} = ${e[k]}`);
+ for(const k in b)if(!(k in e))gone.push(k);$('s_incar_'+PVS).value=mine.join('\n');pvMine(gone);}
+function pvPick(st){PVS=st;document.querySelectorAll('#pv_tabs .tab').forEach(x=>x.classList.toggle('on',x.id==='pvt-'+st));$('pv_incar').blur();pvShow();}
+function pvReset(){if(PV&&PV[PVS].locked)return;$('s_incar_'+PVS).value='';$('pv_incar').blur();pvRefresh();}
+document.addEventListener('change',e=>{const x=e.target;if(PV_TRIG.includes(x.id)||x.name==='born')pvRefresh();});
 // A default shown in a box: put in when the box is empty or still holds the previous default. Unless send is set, an
 // unchanged default is not saved (the agent makes the same value itself).
 function autoFill(id,val,send){const e=$(id);if(e.disabled)return;if(e.value===''||e.value===e.dataset.auto)e.value=val||'';e.dataset.auto=val||'';e.dataset.send=send?1:'';}
@@ -2075,7 +2177,7 @@ function readPos(){const f=$('s_file').files[0];if(!f)return;f.text().then(t=>{$
 function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
 async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
  const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}
- INFO=j.info;showInfo();scOptions($('s_supercell').value);}
+ INFO=j.info;showInfo();scOptions($('s_supercell').value);pvRefresh();}
 function showInfo(){if(!INFO){return;}const i=INFO,l=i.latp;
  $('s_info').innerHTML=`<div class="summary"><b>${esc(i.formula)}</b>, space group <b>${esc(i.sg)}</b><br>${i.natoms} atoms in the primitive cell`+
   (i.natoms!==i.natoms_input?` (your cell: ${i.natoms_input})`:'')+`, ${i.nconv} in the conventional cell<br>a b c = ${l.slice(0,3).join(' ')} Å; ${l.slice(3).join(' ')}°`+
