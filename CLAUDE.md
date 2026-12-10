@@ -571,6 +571,10 @@ takes the one-SE lam (always reported in lasso.dat; lost more true FC3 on the no
 32). Same lam as the full grid on AlAs (86 vs 226 solves) and 6+4 exact cubic cases (mkcubic CaF2/ZnO, noise 0,
 0.003, 0.03; rule 0 and 1). IPM (238a18f): start scale zs_ipm = max|Q t_full| (old max|c|/<G_jj> was inflated by the
 filter penalty: 52.7 -> 16 iterations/solve); stop on round-off once the gap converged; z0 round-off at lam_max.
+Refit (refit_support small_support): Q orthonormal => null(Q_off) in range(Q_sel^T); QR of n x nsel instead of n x m
+(FOCEX_LASSO_REFIT=old = full QR); form_gqdq builds the lower triangle only (byte-identical). AlAs 2046 FCs / kernel
+1288 (8 threads): LASSO 3011 s (user's run, 26 threads, full grid) -> 1004 (search) -> 577 s; same k46, 1216 kept,
+0.097 %; null space 380 -> 74 s, FCs equal to 2e-9. Left: IPM Cholesky 223 s, forming M 128 s (no BLAS linked).
 LASSO lam rule and filter (2026-11-06, user): default.params line 6 = 1 -> noise test (largest lam whose
 refit satisfies RSS - RSS_full <= s^2 (dp + 2 sqrt(2 dp)), dp from the trace of the filtered hat matrix);
 line 7 = 1 -> L2 prior (s^2/N) sum x^2/(2 tau_rank^2), tau = rms per rank of the LS FCs (FOCEX_L2_TAU env

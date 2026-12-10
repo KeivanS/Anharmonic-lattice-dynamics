@@ -223,10 +223,10 @@
  real(dp) dt(n), ds(nx), da(nx), db(nx), dal(nx), dbe(nx), A1(nx), B1(nx), Dpl(nx), Dm(nx), Dd(nx)
  real(dp) daa(nx), dba(nx), dala(nx), dbea(nx)
  real(dp), allocatable :: M(:,:), L(:,:), Qt(:,:)
- real(dp) mu, mua, sig, st, sca, zs, tr, obj, tip0, tipl, stp
+ real(dp) mu, mua, sig, st, sca, zs, tr, obj, tip0, tipl, stp, tf0, tfm, tch
  integer it, j
  conv = .false.
- tip0 = wsec() ; tipl = tip0 ; stp = 0
+ tip0 = wsec() ; tipl = tip0 ; stp = 0 ; tfm = 0 ; tch = 0
 ! lam >= ||Q c||_inf: t = 0 is the solution (nu = Q c is dual feasible); an interior
 ! point cannot reach that boundary, so return it directly
  if (maxval(abs(z0)) <= z0_round*zs_ipm .and. maxval(abs(matmul(Q, c))) <= lam) then
@@ -282,8 +282,11 @@
        endif
     endif
     A1 = al/a ; B1 = be/bv ; Dpl = A1 + B1 ; Dm = A1 - B1 ; Dd = 4*A1*B1/Dpl
+    tf0 = wsec()
     call form_gqdq(n, nx, G, Q, Qt, Dd, M)     ! M = G + Q^T diag(Dd) Q
+    tfm = tfm + wsec() - tf0 ; tf0 = wsec()
     call chol_fac(n, M, 0d0, L)
+    tch = tch + wsec() - tf0
 ! predictor (affine scaling)
     ra = -al*a ; rb = -be*bv
     call newton
@@ -309,6 +312,11 @@
     stp = st
  enddo
  z = z0 + matmul(Q, t)
+ if (ltiming()) then
+    write(*,'(a,i5,a,f8.2,a,f8.2,a,f8.2,a)') ' LASSO timing:   IPM it', nit, ': M = G + Q^T D Q ', tfm, &
+&     ' s, Cholesky ', tch, ' s, rest ', wsec() - tip0 - tfm - tch, ' s'
+    flush(6)
+ endif
  deallocate(M, L, Qt)
  contains
     subroutine newton
@@ -345,6 +353,13 @@
 !! t = tp + N s, N the null space of B = Q(not sel,:), tp = pinv(B) (-z0(not sel)) (0 if z0 = 0);
 !! s = pinv(N^T G N) N^T (c - G tp) (cutoff refit_cut relative on the eigenvalues of N^T G N;
 !! minimum norm in the rest).
+!! Small support (2026-12-09): Q has orthonormal columns (classo_setup), so Q^T Q = I = Q_s^T Q_s + Q_o^T Q_o
+!! (s = support rows, o = the others) and every t with Q_o t = 0 obeys t = Q_s^T Q_s t: N lies in
+!! range(Q_s^T). With ns = |support| < n: Y = orthonormal basis of range(Q_s^T) (pivoted QR, n x ns),
+!! N = Y null(Q_o Y), and tp = Y a + (1 - Y Y^T) Q_o^T g, a = least squares of (Q_o Y) a = g, g = -z0(o)
+!! (Q_o^T Q_o is the identity off range(Y) and maps range(Y) into itself). Cost ~ n ns^2 + m n ns instead of
+!! ~ n m (n - p) for the pivoted QR of Q_o^T (AlAs, 2046 FCs, kernel 1288: 2-4 s per refit, also at p = 3).
+!! FOCEX_LASSO_REFIT=old: always the full QR (test switch).
  integer, intent(in) :: n, nx
  real(dp), intent(in) :: G(n,n), c(n), Q(nx,n), z0(nx)
  logical, intent(in) :: sel(nx)
@@ -356,10 +371,19 @@
  real(dp), allocatable :: B(:,:), Nb(:,:), Hm(:,:), Vh(:,:), wh(:), hv(:), s(:), tp(:), Hd(:,:)
  integer m, i, j, p
  real(dp) tq0, tq1, tr0, tr1, tr2
+ character(len=4) ev_
  m = count(.not. sel)
  tq0 = wsec() ; tq1 = tq0
  t = 0
  allocate(tp(n)) ; tp = 0
+ ev_ = ' '
+ call get_environment_variable('FOCEX_LASSO_REFIT', ev_)
+ if (m > 0 .and. nx - m < n .and. ev_(1:3) /= 'old') then
+    allocate(Nb(n,n))
+    call small_support(p)
+    tq1 = wsec()
+    if (p == 0) then ; t = tp ; if (present(pf)) pf = 0 ; return ; endif
+ else
  if (m > 0 .and. any(z0 /= 0)) call shift_part(tp)
  if (m == 0) then
     p = n ; allocate(Nb(n,n)) ; Nb = 0
@@ -377,6 +401,7 @@
     tq1 = wsec()
     deallocate(B)
     if (p == 0) then ; t = tp ; if (present(pf)) pf = 0 ; return ; endif
+ endif
  endif
  allocate(Hm(p,p), Vh(p,p), wh(p), hv(p), s(p))
  tr0 = wsec()
@@ -413,49 +438,78 @@
  contains
     subroutine shift_part(tq)
 ! a least-squares tq of Q(i,:) tq = -z0(i), i off the support (any one: two differ by a
-! vector of the null space N, which the refit optimises over). Basic solution of a
-! Householder QR with column pivoting of these rows, rank cut null_tol as in null_space_qr.
+! vector of the null space N, which the refit optimises over): ls_pivqr on these rows.
 ! (An SVD of B B^T, B = Q(off,:)^T, did not converge in 18 of 242 calls on the exact wurtzite
 ! model: its eigenvalues cluster at 0 and 1.)
     real(dp), intent(out) :: tq(n)
-    real(dp), allocatable :: Cm(:,:), g(:), cn(:), v(:), y(:), col(:)
-    integer, allocatable :: piv(:)
-    real(dp) cmax0, al, vn
-    integer ii, k, j, jp, r, it
-    allocate(Cm(m,n), g(m), cn(n), v(m), y(n), col(m), piv(n))
+    real(dp), allocatable :: Cm(:,:), g(:)
+    integer ii, j
+    allocate(Cm(m,n), g(m))
     j = 0
     do ii = 1, nx
        if (sel(ii)) cycle
        j = j + 1 ; Cm(j,:) = Q(ii,:) ; g(j) = -z0(ii)
     enddo
-    do k = 1, n ; piv(k) = k ; cn(k) = sqrt(sum(Cm(:,k)**2)) ; enddo
-    cmax0 = maxval(cn) ; r = 0
-    do k = 1, min(m, n)
-       do j = k, n ; cn(j) = sqrt(sum(Cm(k:m,j)**2)) ; enddo
-       jp = k - 1 + maxloc(cn(k:n), 1)
-       if (cn(jp) <= null_tol*cmax0) exit
-       if (jp /= k) then
-          col = Cm(:,k) ; Cm(:,k) = Cm(:,jp) ; Cm(:,jp) = col
-          it = piv(k) ; piv(k) = piv(jp) ; piv(jp) = it
-       endif
-       v = 0 ; v(k:m) = Cm(k:m,k)
-       al = -sign(sqrt(sum(v(k:m)**2)), v(k))
-       v(k) = v(k) - al
-       vn = sqrt(sum(v(k:m)**2)) ; v(k:m) = v(k:m)/vn
-       do j = k, n
-          Cm(k:m,j) = Cm(k:m,j) - 2*v(k:m)*dot_product(v(k:m), Cm(k:m,j))
-       enddo
-       g(k:m) = g(k:m) - 2*v(k:m)*dot_product(v(k:m), g(k:m))
-       r = k
-    enddo
-    y = 0                                    ! R11 y(1:r) = (H^T g)(1:r), rest 0
-    do k = r, 1, -1
-       y(k) = (g(k) - dot_product(Cm(k,k+1:r), y(k+1:r)))/Cm(k,k)
-    enddo
-    tq = 0
-    do k = 1, n ; tq(piv(k)) = y(k) ; enddo
-    deallocate(Cm, g, cn, v, y, col, piv)
+    call ls_pivqr(m, n, Cm, g, null_tol, tq)
+    deallocate(Cm, g)
     end subroutine shift_part
+    subroutine small_support(pn)
+! the small-support route (see the header): Nb(:,1:pn) and tp
+    integer, intent(out) :: pn
+    real(dp), allocatable :: Bs(:,:), Y(:,:), Qo(:,:), C(:,:), Ct(:,:), Ny(:,:), g(:), h(:), a(:)
+    real(dp) c_old, c_new
+    integer ii, j, k, ns, ry, py
+    ns = nx - m
+    allocate(Bs(n,ns), Qo(m,n), g(m))
+    j = 0 ; k = 0
+    do ii = 1, nx
+       if (sel(ii)) then
+          j = j + 1 ; Bs(:,j) = Q(ii,:)
+       else
+          k = k + 1 ; Qo(k,:) = Q(ii,:) ; g(k) = -z0(ii)
+       endif
+    enddo
+    allocate(Y(n,ns))
+    call range_space_qr(n, ns, Bs, null_tol, ry, Y)
+    deallocate(Bs)
+    pn = 0
+    if (ry > 0) then
+       allocate(C(m,ry), Ct(ry,m), Ny(ry,ry))
+       call pmatmul(m, n, ry, Qo, Y(:,1:ry), C)
+! rank cut as in the full route: null_tol relative to the largest row of Q_o (C's rows are their
+! projections on range(Y))
+       c_old = 0 ; c_new = 0
+       do k = 1, m
+          c_old = max(c_old, sqrt(sum(Qo(k,:)**2))) ; c_new = max(c_new, sqrt(sum(C(k,:)**2)))
+       enddo
+       if (c_new <= 0) then
+          py = ry ; Ny = 0
+          do j = 1, ry ; Ny(j,j) = 1 ; enddo
+       else
+          Ct = transpose(C)
+          call null_space_qr(ry, m, Ct, null_tol*c_old/c_new, py, Ny)
+       endif
+       pn = py
+       if (py > 0) call pmatmul(n, ry, py, Y(:,1:ry), Ny(:,1:py), Nb(:,1:py))
+    endif
+    if (any(g /= 0)) then
+! tp = Y a + (1 - Y Y^T) Q_o^T g
+       allocate(h(n))
+       h = matmul(g, Qo)
+       if (ry > 0) then
+          h = h - matmul(Y(:,1:ry), matmul(h, Y(:,1:ry)))
+          allocate(a(ry))
+          call ls_pivqr(m, ry, C, g, null_tol, a)
+          tp = h + matmul(Y(:,1:ry), a)
+          deallocate(a)
+       else
+          tp = h
+       endif
+       deallocate(h)
+    endif
+    if (allocated(C)) deallocate(C, Ct, Ny)
+    deallocate(Y, Qo, g)
+    end subroutine small_support
  end subroutine refit_support
 !-------------------------------------------------------------------------------
  subroutine classo_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, Gd, kg)
@@ -1040,18 +1094,59 @@
  deallocate(R, row, V, sv, tmp)
  end subroutine resolved_kernel
 !-------------------------------------------------------------------------------
- subroutine null_space_qr(n, m, Bt, tol, p, Nb)
-!! orthonormal basis Nb(:,1:p) of the null space of B (m x n), given Bt = B^T (n x m,
-!! overwritten): Householder QR of Bt with column pivoting; the rank r is where the
-!! largest remaining column norm drops below tol (relative to the largest initial
-!! one); the null space is spanned by columns r+1..n of the orthogonal factor.
+ subroutine ls_pivqr(m, n, Cm, g, tol, y)
+!! a least-squares solution y (n) of Cm y = g (Cm: m x n, overwritten; g overwritten): the basic
+!! solution of a Householder QR with column pivoting, rank where the largest remaining column norm
+!! drops below tol times the largest initial one (the code of refit_support's shift_part until
+!! 2026-12-09, unchanged)
+ integer, intent(in) :: m, n
+ real(dp), intent(inout) :: Cm(m,n), g(m)
+ real(dp), intent(in) :: tol
+ real(dp), intent(out) :: y(n)
+ real(dp), allocatable :: cn(:), v(:), yy(:), col(:)
+ integer, allocatable :: piv(:)
+ real(dp) cmax0, al, vn
+ integer k, j, jp, r, it
+ allocate(cn(n), v(m), yy(n), col(m), piv(n))
+ do k = 1, n ; piv(k) = k ; cn(k) = sqrt(sum(Cm(:,k)**2)) ; enddo
+ cmax0 = maxval(cn) ; r = 0
+ do k = 1, min(m, n)
+    do j = k, n ; cn(j) = sqrt(sum(Cm(k:m,j)**2)) ; enddo
+    jp = k - 1 + maxloc(cn(k:n), 1)
+    if (cn(jp) <= tol*cmax0) exit
+    if (jp /= k) then
+       col = Cm(:,k) ; Cm(:,k) = Cm(:,jp) ; Cm(:,jp) = col
+       it = piv(k) ; piv(k) = piv(jp) ; piv(jp) = it
+    endif
+    v = 0 ; v(k:m) = Cm(k:m,k)
+    al = -sign(sqrt(sum(v(k:m)**2)), v(k))
+    v(k) = v(k) - al
+    vn = sqrt(sum(v(k:m)**2)) ; v(k:m) = v(k:m)/vn
+    do j = k, n
+       Cm(k:m,j) = Cm(k:m,j) - 2*v(k:m)*dot_product(v(k:m), Cm(k:m,j))
+    enddo
+    g(k:m) = g(k:m) - 2*v(k:m)*dot_product(v(k:m), g(k:m))
+    r = k
+ enddo
+ yy = 0                                    ! R11 yy(1:r) = (H^T g)(1:r), rest 0
+ do k = r, 1, -1
+    yy(k) = (g(k) - dot_product(Cm(k,k+1:r), yy(k+1:r)))/Cm(k,k)
+ enddo
+ y = 0
+ do k = 1, n ; y(piv(k)) = yy(k) ; enddo
+ deallocate(cn, v, yy, col, piv)
+ end subroutine ls_pivqr
+!-------------------------------------------------------------------------------
+ subroutine pivqr_reflectors(n, m, Bt, tol, r, V)
+!! Householder QR with column pivoting of Bt (n x m, overwritten): reflectors I - 2 v v^T in V(:,1:r),
+!! r = the rank where the largest remaining column norm drops below tol times the largest initial one
  integer, intent(in) :: n, m
  real(dp), intent(inout) :: Bt(n,m)
  real(dp), intent(in) :: tol
- integer, intent(out) :: p
- real(dp), intent(out) :: Nb(n,n)
- real(dp) V(n,min(n,m)), cn(m), cmax0, al, vn, e(n), col(n)
- integer k, j, jp, r, i
+ integer, intent(out) :: r
+ real(dp), intent(out) :: V(n,max(min(n,m),1))
+ real(dp) cn(m), cmax0, al, vn, col(n)
+ integer k, j, jp
  r = 0
  do j = 1, m ; cn(j) = sqrt(sum(Bt(:,j)**2)) ; enddo
  cmax0 = maxval(cn)
@@ -1080,6 +1175,23 @@
        r = k
     enddo
  endif
+ end subroutine pivqr_reflectors
+!-------------------------------------------------------------------------------
+ subroutine null_space_qr(n, m, Bt, tol, p, Nb)
+!! orthonormal basis Nb(:,1:p) of the null space of B (m x n), given Bt = B^T (n x m,
+!! overwritten): Householder QR of Bt with column pivoting; the rank r is where the
+!! largest remaining column norm drops below tol (relative to the largest initial
+!! one); the null space is spanned by columns r+1..n of the orthogonal factor.
+ integer, intent(in) :: n, m
+ real(dp), intent(inout) :: Bt(n,m)
+ real(dp), intent(in) :: tol
+ integer, intent(out) :: p
+ real(dp), intent(out) :: Nb(n,n)
+ real(dp), allocatable :: V(:,:)
+ real(dp) e(n)
+ integer j, r, i
+ allocate(V(n,max(min(n,m),1)))           ! on the heap (n = 1288: 13 MB)
+ call pivqr_reflectors(n, m, Bt, tol, r, V)
  p = n - r
 !$omp parallel do schedule(static) private(e,i) if(p > 16)
  do j = 1, p
@@ -1090,7 +1202,33 @@
     Nb(:,j) = e
  enddo
 !$omp end parallel do
+ deallocate(V)
  end subroutine null_space_qr
+!-------------------------------------------------------------------------------
+ subroutine range_space_qr(n, m, Bt, tol, r, Y)
+!! orthonormal basis Y(:,1:r) of the column space of Bt (n x m, overwritten), r its rank: columns
+!! 1..r of the orthogonal factor of the pivoted QR (rank cut as in null_space_qr)
+ integer, intent(in) :: n, m
+ real(dp), intent(inout) :: Bt(n,m)
+ real(dp), intent(in) :: tol
+ integer, intent(out) :: r
+ real(dp), intent(out) :: Y(n,m)
+ real(dp), allocatable :: V(:,:)
+ real(dp) e(n)
+ integer j, i
+ allocate(V(n,max(min(n,m),1)))
+ call pivqr_reflectors(n, m, Bt, tol, r, V)
+!$omp parallel do schedule(static) private(e,i) if(r > 16)
+ do j = 1, r
+    e = 0 ; e(j) = 1
+    do i = r, 1, -1                      ! H_1 ... H_r e_j
+       e = e - 2*V(:,i)*dot_product(V(:,i), e)
+    enddo
+    Y(:,j) = e
+ enddo
+!$omp end parallel do
+ deallocate(V)
+ end subroutine range_space_qr
 !-------------------------------------------------------------------------------
  subroutine pmatmul(m, k, n, A, B, C)
 !! C = A B (m x k times k x n), OpenMP over blocks of columns of B
@@ -1121,6 +1259,7 @@
  end subroutine sandwich
 !-------------------------------------------------------------------------------
  subroutine form_gqdq(n, nx, G, Q, Qt, d, M)
+!! lower triangle (by blocks; upper part of M is 0 above the diagonal blocks) of
 !! M = G + Q^T diag(d) Q (n x n), by blocks of columns: M(:,blk) = G(:,blk) + Qt (d*Q(:,blk)), with
 !! Qt = Q^T; OpenMP over the blocks (2026-11-12: the column-by-column vector-matrix products made the
 !! IPM of a 2600-parameter fit take days)
@@ -1130,12 +1269,15 @@
  integer, parameter :: nb = 64
  real(dp), allocatable :: W(:,:)
  integer jb, je, j
+! Only rows jb..n of each block (2026-12-09): chol_fac, the one user, reads the lower triangle only;
+! the rest of M is set to 0.
 !$omp parallel do schedule(dynamic) private(jb,je,j,W)
  do jb = 1, n, nb
     je = min(jb+nb-1, n)
     allocate(W(nx, je-jb+1))
     do j = jb, je ; W(:,j-jb+1) = d*Q(:,j) ; enddo
-    M(:,jb:je) = G(:,jb:je) + matmul(Qt, W)
+    M(jb:n,jb:je) = G(jb:n,jb:je) + matmul(Qt(jb:n,:), W)
+    M(1:jb-1,jb:je) = 0
     deallocate(W)
  enddo
 !$omp end parallel do
