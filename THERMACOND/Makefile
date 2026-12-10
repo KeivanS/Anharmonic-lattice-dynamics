@@ -32,7 +32,7 @@ FLAGS = $(OPT) -fopenmp -ffree-line-length-0
 vpath %.f90 ../common
 COMMON = constants.f90 params.f90 geometry.f90 ios_mod.f90 born.f90 ibz.f90 omp_threads.f90
 # shared sources that use THERMACOND's own modules (lattice, atoms_force_constants): after them
-COMMON2 = tools.f90 ewald.f90 nonanal.f90 dielectric.f90 phonons.f90 gruneisen.f90
+COMMON2 = tools.f90 ewald.f90 nonanal.f90 dielectric.f90 phonons.f90 gruneisen.f90 band_path.f90
 SRC  = $(COMMON) modules.f90 $(COMMON2) zhegv.f force_constants.f90 sub.f90 rest.f90 extratools.f90 svd.f90 \
        tetrahedron.f90 cg.f90 emissivity.f90
 OBJS = $(addsuffix .o,$(basename $(SRC)))

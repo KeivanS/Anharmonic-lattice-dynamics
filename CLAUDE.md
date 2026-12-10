@@ -930,7 +930,20 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   dta (dyn_naq0 off-diagonal +-0.141, TO modes 352.55 x2 + 360.70 instead of 353.56 x3, chi off-diagonal 1.5 %).
   Python Ewald (scratch ewald_zb.py): pair cut isotropic to 1e-16, FOCEX's cut reproduces the pattern. Now cut on
   the pair distance, warning if the R grid is too short. Fit (fc*.dat) unchanged; AlAs bands up to 7.1 1/cm; BZO
-  born 2 <= 0.0015 1/cm (dta small); Ge byte-identical. THERMACOND does not use this routine.
+  born 2 <= 0.0015 1/cm (dta small); Ge byte-identical. THERMACOND uses it too (common/nonanal.f90): a tcond built
+  before 946e63e splits the AlAs TO at Gamma (352.05/357.06/389.21 vs 353.05 x2/387.22) -- rebuild it.
+
+## Band path: one set of routines (common/band_path.f90, 2026-12-10, user)
+
+make_kp_bs_path (kpbs.params -> path, KPOINT.BS, KTICS.BS; path length in units of |g01|), band_sort_bs (+ its
+private helpers), write_all_eigenvalues (bs_freq.dat), write_bands_dat (bands.dat), write_bs_grun (bs_grun.dat): FOCEX's
+code moved unchanged; FOCEX outputs byte-identical (Ge example, AlAs LASSO3). THERMACOND calls them (kappa.f90, velocities
+x c_light to m/s), so it writes FOCEX's files (bs_freqs.dat gone; path was 1/Ang; bs_grun.dat had no frequencies and
+all.plt drew gamma as frequencies). Its module lattice (modules.f90) supplies the same names; band_path is in COMMON2
+(after modules.o). AlAs 2046-FC case: KTICS.BS, KPOINT.BS identical; bs_grun/bs_freq/bands to fc-file rounding (3e-4),
+except the acoustic velocities at the Gamma points (8 values, up to 2.2 km/s): THERMACOND's own dynamical matrix/NA
+term at q ~ 5e-4 (degenerate TA, basis-dependent). Not shared: the mesh files (KPOINT.IBZ/FBZ/_tet.mp), times.dat,
+ewald_vecs.dat -- still overwritten when both codes run in one folder.
 
 - No GNU-extension intrinsics: `transform_input_structure` (`common/lattice.f90`) used
   `dcosd/dsind`, which Rivanna's gfortran does not have (`Function 'dcosd' has no IMPLICIT

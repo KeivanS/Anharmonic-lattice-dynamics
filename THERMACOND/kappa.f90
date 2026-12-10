@@ -21,6 +21,7 @@
  use ios, only : ulog,uposcar,uparams,utraj,ufco,umap,umatrx,utimes,ufc1,ufc2,ufc3,ufc4,ufc,ufit1,ufit2,ufit3,ufit4,uborn,write_out
  use tc_ios
  use kpoints
+ use band_path, only : make_kp_bs_path, band_sort_bs, write_all_eigenvalues, write_bands_dat
  use om_dos
  use atoms_force_constants
  use phi3
@@ -107,7 +108,6 @@
 
   open(ulog,file='phonlog.dat',status='unknown')
   open(utimes,file='times.dat' ,status='unknown')
-  open(ueiv,file='bs_freqs.dat',status='unknown')
   open(ucors,file='FBZ_freqs.dat',status='unknown')
   open(ugrun,file='bs_grun.dat',status='unknown')
   open(ugrun+1,file='FBZ_grun.dat',status='unknown')
@@ -145,12 +145,21 @@
 
 !---------------------------------------------------------------
 ! job 0 part, always done: band structure and Gruneisen along kpbs.params, mesh, IBZ, DOS
-  call make_kp_bs
+! the band path with FOCEX's routines (common/band_path.f90, 2026-12-10): the same KPOINT.BS, KTICS.BS, band
+! order (band_sort_bs), bs_freq.dat, bands.dat and bs_grun.dat as FOCEX (velocities passed in m/s)
+  call make_kp_bs_path(nkp_bs,kp_bs,dk_bs,kname_bs)
   call allocate_eig_bs(ndyn,nkp_bs,ndyn) !3rd index is for eivecs needed for gruneisen
-  call get_frequencies(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,ndyn,eigenvec_bs,ueiv,veloc,1)
+  call get_frequencies(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,ndyn,eigenvec_bs,0,veloc,1)
   open(1008,file='nkpbs.dat')
   write(1008,*)nkp_bs
   close(1008)
+  call band_sort_bs(nkp_bs,ndyn,kp_bs,eigenval_bs,eigenvec_bs,veloc)
+  if (root) then
+     open(ueiv,file='bs_freq.dat')
+     call write_all_eigenvalues(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,veloc*c_light,ueiv)
+     close(ueiv)
+     call write_bands_dat(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,veloc*c_light,ueiv)
+  endif
   call gruneisen(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,eigenvec_bs,ugrun,grun_bs)
   allocate(kpc(3,nkc),mappos(nkc),wk(nkc))
   call make_kp_reg(nc,g01,g02,g03,shft,kpc,wk)   ! integer fractions of the primitive reciprocal vectors
@@ -342,7 +351,7 @@
  complex(8) nselfs,uselfs
  real(8) kbss(3)
  lwse=531 ; lwse2=553 ; ll=532
- call make_kp_bs
+ call make_kp_bs_path(nkp_bs,kp_bs,dk_bs,kname_bs)
  nb=nkp_bs
  allocate(evlbs(ndyn,nb),evcbs(ndyn,ndyn,nb),vlcbs(3,ndyn,nb),om0(ndyn))
  call get_frequencies(nb,kp_bs,dk_bs,ndyn,evlbs,ndyn,evcbs,ll,vlcbs,0)   ! k itself: V3 sums

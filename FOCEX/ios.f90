@@ -2927,23 +2927,4 @@ write(ulog,*)'******* Trace for the harmonic FCs ********'
 
  end subroutine write_fc2matrix_5D
 !==========================================================
- subroutine write_all_eigenvalues(nk,kp,dk,n,eival,vg,uio)
- use constants
- use eigen, only : mysqrt
- use geometry
- implicit none
- integer, intent(in) :: n,uio,nk
- real(r15), intent(in) :: dk(nk),kp(3,nk),eival(n,nk),vg(3,n,nk)
- integer j,k
-
- write(uio,*)'# nk,nb,dk(i),kp(:,i), freq(nb,nk) ; velocity(nb,nk,:) ; |velocity| '
- do k=1,nk
- do j=1,n
-    write(uio,3)k,j,dk(k),kp(:,k),cnst*mysqrt(eival(j,k)),vg(:,j,k)/1000,length(vg(:,j,k))/1000
- enddo
- enddo
-
-2 format(i5,1x,4(1x,f8.3),999(1x,g11.4))
-3 format(2i5,1x,4(1x,f8.3),999(1x,g11.4))
-
- end subroutine write_all_eigenvalues
+! write_all_eigenvalues: in common/band_path.f90 since 2026-12-10

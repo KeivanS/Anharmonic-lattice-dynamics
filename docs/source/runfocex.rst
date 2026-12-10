@@ -596,8 +596,7 @@ bisection on the fits to all rows; the cross-validation runs only if no
 :math:`\lambda` of the grid passes.
 
 Environment switches: ``FOCEX_LASSO_GRID=full`` computes every :math:`\lambda`
-of the grid (and, for the noise test, scans from the top), as FOCEX did before
-December 2026; ``FOCEX_LASSO_1SE=1`` takes the one-standard-error
+of the grid (and, for the noise test, scans from the top); ``FOCEX_LASSO_1SE=1`` takes the one-standard-error
 :math:`\lambda`. On AlAs and on the exact models below, the coarse grid chose the
 same :math:`\lambda` as the full one (AlAs: 86 instead of 226 solves).
 

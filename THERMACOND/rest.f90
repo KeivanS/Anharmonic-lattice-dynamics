@@ -2555,7 +2555,9 @@ write(800,*)i
 ! do l=1,ndn
 !    write(uio,4)(eivc(l,j),j=1,ndn)
 ! enddo
-    call write_eigenvalues(i,dk(i),kp(:,i),eival(:,i),ndn,uio)
+! uio <= 0: nothing written (the band path: its files are written by the common writers in kappa.f90, and
+! write_eigenvalues would replace omega^2 < 0 by |omega^2| in eival)
+    if (uio.gt.0) call write_eigenvalues(i,dk(i),kp(:,i),eival(:,i),ndn,uio)
 !   write(uio,7)i,kp(:,i),(eivl(j),j=1,ndn)
 
  enddo kloop
@@ -2828,6 +2830,7 @@ endif
  use eigen
  use constants
  use gruneisen_rules, only : dynmat_routine, w_terms_set, internal_strain_trace, mode_gruneisen
+ use band_path, only : write_bs_grun
  implicit none
  integer, intent(in) :: nkp,ndn,ugr
  real(8), intent(in) :: kp(3,nkp),dk(nkp),eivl(ndn,nkp)
@@ -2870,15 +2873,7 @@ endif
 
  call mode_gruneisen(get_dynmat_tc,nkp,kp,1,ndn,natoms0,mass,volume_g**0.33333333d0,eivl,eivc,grn,ulog)
 
- write(ugr,*)'# nk,dk(nk),kp(:,nk),gruneisen(la,nk).la=1,ndyn)'
- do ik=1,nkp
-    do la=1,ndn
-       if (abs(aimag(grn(la,ik))) .gt. 1d-4) &
- &        write(ulog,*)' GRUNEISEN: ... has large imaginary part!! for nk,la=',ik,la,grn(la,ik)
-    enddo
-    write(ugr,8)ik,dk(ik),kp(:,ik),(real(grn(la,ik)),la=1,ndn)
- enddo
-8 format(i8,99(1x,g10.4))
+ call write_bs_grun(ugr,nkp,kp,dk,ndn,eivl,grn)   ! common/band_path.f90: FOCEX's bs_grun.dat writer
  end subroutine gruneisen
 !============================================================
  subroutine get_dynmat_tc(kp,ndn,dynmat)

@@ -330,9 +330,13 @@ Output files
 ============================== ======================================================================
 file                           contents
 ============================== ======================================================================
-``bs_freqs.dat``               band structure: index, path length, k, frequencies (1/cm)
-``bs_grun.dat``                Gruneisen parameters along the path (same routine as FOCEX; at Gamma the
-                               acoustic values are the limit along the path)
+``bs_freq.dat``, ``bands.dat`` band structure, written by the same routines as FOCEX's
+                               (``common/band_path.f90``): same layout, units (path length in units of
+                               :math:`|\mathbf{b}_1|`, frequencies in 1/cm, velocities in km/s) and band
+                               order (bands connected along the path)
+``bs_grun.dat``                frequencies and Gruneisen parameters along the path, FOCEX's file (same
+                               writer; at Gamma the acoustic values are the limit along the path)
+``KPOINT.BS``, ``KTICS.BS``    the path and the gnuplot labels, FOCEX's files (same routine)
 ``dos.dat``, ``dos_tet.dat``   DOS, Gaussian and tetrahedron
 ``KPOINT.FBZ``, ``KPOINT.IBZ`` k-mesh and irreducible wedge with weights
 ``veloc.dat``                  group velocities on the mesh (Hellmann-Feynman)
