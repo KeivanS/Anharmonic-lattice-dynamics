@@ -1492,7 +1492,8 @@ ShengBTE or phonopy can be run there and compared with FOCEX and THERMACOND
     phonopy's compact form), ``BORN`` (with Born charges), ``band.conf`` (the path of
     ``kpbs.params``), ``mesh.conf`` (the mesh of ``latdyn.params``; DOS and thermal properties) and
     ``phonopy.yaml`` (cell, supercell and masses, what phonopy 4 starts from) and ``README.txt``.
-    Both ``.conf`` files set FOCEX's masses and the frequency unit 1/cm, so that
+    Both ``.conf`` files set FOCEX's masses, the frequency unit 1/cm and ``FC_SYMMETRY = .FALSE.``
+    (phonopy then uses the force constants as FOCEX has them, without symmetrizing them), so that
     ``phonopy phonopy.yaml --config band.conf`` gives the bands of ``bs_freq.dat`` in ``band.yaml``
     (before version 4: ``phonopy -c POSCAR band.conf``). phonopy handles the second order only.
 

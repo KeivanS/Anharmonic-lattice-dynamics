@@ -455,8 +455,10 @@ complete so the program can be run there and compared with FOCEX/THERMACOND). 10
 - Tests (job scratch fcx/: py/phcheck.py, clicheck.py, g3check.py, t3check.py; not kept in the repo): Ge (67 earlier
   outputs byte-identical), AlAs born 2 (5^3), wurtzite ZnO exact model + charges with anisotropic eps, Z (3x3x2).
   phonopy 4.8.6 run from the folder as the README says: band.yaml = bs_freq.dat to its 4 printed digits (0.05 1/cm) at
-  all points off Gamma for Ge, AlAs; ZnO same except acoustic modes next to Gamma (0.22 1/cm at 3 1/cm: phonopy's
-  NAC interpolation) and 0.046 at the commensurate points without NAC. FC3 file read by an independent Python reader
+  all points off Gamma for Ge, AlAs, ZnO (with NAC, also between commensurate points). The .conf set FC_SYMMETRY =
+  .FALSE.: phonopy's default symmetrization moved ZnO's acoustic modes next to Gamma by 0.22 1/cm (FOCEX's Coulomb
+  part violates the ASR at Gamma: -1.5/+1.1 1/cm there). born_flag 2 regression: build of 8ad16a9 vs 10.0 on AlAs
+  (all ranks read), 72 files, only log/screen/times differ. FC3 file read by an independent Python reader
   (validated on ShengBTE's Test-flags example): every fc3.dat term found, values to rounding; ASR 5e-9; mode
   Gruneisen by ShengBTE's formula = bs_grun.dat to 5e-5 (Ge, AlAs; ZnO differs as expected: FOCEX adds the internal
   strain relaxation). NOT done: no real ShengBTE run (not installed); Z* transpose not exercised (all test Z symmetric;

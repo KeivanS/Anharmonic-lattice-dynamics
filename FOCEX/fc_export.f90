@@ -589,6 +589,8 @@
        write(u,'(a)') '  Total force constants of the periodic supercell: fitted short-range part + Coulomb (dipole-dipole)'
        write(u,'(a)') '  part of FOCEX, without the macroscopic field. They are to be used WITH the non-analytic'
        write(u,'(a)') '  correction (nonanalytic=.TRUE.; epsilon and the Born charges are in CONTROL).'
+       write(u,'(a)') '  They carry the small acoustic-sum-rule error of FOCEX''s Coulomb part at Gamma (FOCEX sets'
+       write(u,'(a)') '  the three translations to zero there; of the order of 1 1/cm in a wurtzite test).'
     endif
  else
     write(u,'(a,i0,a)') 'FORCE_CONSTANTS_2ND: not written (born_flag ',born_flag,' of this run; use 0 or 2).'
@@ -626,11 +628,13 @@
        write(u,'(a)') '  Total force constants of the periodic supercell: fitted short-range part + Coulomb (dipole-dipole)'
        write(u,'(a)') '  part of FOCEX, without the macroscopic field. They are to be used WITH the non-analytic'
        write(u,'(a)') '  correction (NAC = .TRUE.). BORN: epsilon, then the Born charges of the symmetry-independent'
-       write(u,'(a)') '  atoms. At wave vectors commensurate with the supercell phonopy gives FOCEX''s frequencies;'
-       write(u,'(a)') '  between them its interpolation of the Coulomb part differs slightly from FOCEX''s Ewald sum.'
+       write(u,'(a)') '  atoms.'
     endif
     write(u,'(a)') 'The .conf files set FOCEX''s masses (MASS) and FREQUENCY_CONVERSION_FACTOR so that the'
-    write(u,'(a)') 'frequencies are in 1/cm, as in FOCEX.'
+    write(u,'(a)') 'frequencies are in 1/cm, as in FOCEX, and FC_SYMMETRY = .FALSE.: phonopy then uses the force'
+    write(u,'(a)') 'constants as FOCEX has them. Without that line phonopy symmetrizes them (acoustic sum rule),'
+    write(u,'(a)') 'which moves the acoustic modes next to Gamma when the Coulomb part of FOCEX does not obey the'
+    write(u,'(a)') 'sum rule exactly (tenths of 1/cm in a wurtzite test).'
  else
     write(u,'(a,i0,a)') 'FORCE_CONSTANTS: not written (born_flag ',born_flag,' of this run; use 0 or 2).'
  endif
@@ -681,6 +685,8 @@
     write(u,'(a,3(1x,i0))') 'DIM =',nsc
     write(u,'(a)') 'PRIMITIVE_AXES = 1 0 0  0 1 0  0 0 1'
     write(u,'(a)') 'FORCE_CONSTANTS = READ'
+! phonopy symmetrizes the force constants it reads by default; switched off so that it uses FOCEX's as they are
+    write(u,'(a)') 'FC_SYMMETRY = .FALSE.'
     write(u,'(a,999(1x,f0.6))') 'MASS =',(atom0(i)%mass,i=1,natom_prim_cell)
     write(u,'(a,f0.7)') 'FREQUENCY_CONVERSION_FACTOR = ',cnst
     if (born_flag.ne.0) write(u,'(a)') 'NAC = .TRUE.'
