@@ -91,7 +91,7 @@ conventional cubic cell, :math:`a = 5.7022565` Å) and 36 snapshots.
    # after compiling (see the Installation chapter)
    mkdir -p ~/runs/Ge && cd ~/runs/Ge
    cp <path-to-repo>/FOCEX/example/Ge/{structure.params,dielectric.params,latdyn.params,kpbs.params,default.params,POSCAR1,FORCEDISP1} .
-   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-9.9.x
+   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-10.0.x
 
 On a single modern core the run takes a few minutes. It should end with
 
@@ -921,7 +921,7 @@ input files in one directory, ``cd`` into it and run the binary.
    ls
    # default.params  dielectric.params  kpbs.params  latdyn.params
    # structure.params  POSCAR1  FORCEDISP1
-   ~/ALADYN/bin/focex-9.9.x | tee focex.out
+   ~/ALADYN/bin/focex-10.0.x | tee focex.out
 
 The run is serial and memory-bound: the largest array is the fit matrix, of
 size (number of force components + constraints) × (number of independent FCs).
@@ -1473,10 +1473,52 @@ Copy ``lat_fc.dat`` together with ``fc1.dat``, ``fc2.dat``, ``fc3.dat`` (and
 :doc:`runthermacond` and :doc:`runscop8` for the additional input each of them
 needs.
 
+Using the results in ShengBTE and phonopy
+-----------------------------------------
+
+After the band structure FOCEX writes two folders in the run directory, each complete, so that
+ShengBTE or phonopy can be run there and compared with FOCEX and THERMACOND
+(``FOCEX/fc_export.f90``):
+
+``shengbte/``
+    ``CONTROL`` (cell, positions, supercell ``scell``, :math:`\epsilon_\infty` and Born charges,
+    ``ngrid`` = the mesh of ``latdyn.params``; ``T = 300`` and ``scalebroad = 1.0`` are placeholders),
+    ``FORCE_CONSTANTS_2ND``, ``FORCE_CONSTANTS_3RD`` (when rank 3 is in the run) and ``README.txt``.
+    Run ShengBTE in the folder. It takes the masses from the element names; the README lists the
+    ones FOCEX used.
+
+``phonopy/``
+    ``POSCAR`` (primitive cell), ``FORCE_CONSTANTS`` (the same second-order force constants in
+    phonopy's compact form), ``BORN`` (with Born charges), ``band.conf`` (the path of
+    ``kpbs.params``), ``mesh.conf`` (the mesh of ``latdyn.params``; DOS and thermal properties) and
+    ``phonopy.yaml`` (cell, supercell and masses, what phonopy 4 starts from) and ``README.txt``.
+    Both ``.conf`` files set FOCEX's masses and the frequency unit 1/cm, so that
+    ``phonopy phonopy.yaml --config band.conf`` gives the bands of ``bs_freq.dat`` in ``band.yaml``
+    (before version 4: ``phonopy -c POSCAR band.conf``). phonopy handles the second order only.
+
+The cell is FOCEX's primitive cell in the Cartesian frame of ``structure.params``, with the atoms in
+its order, folded into the cell. The second-order force constants are those of an
+:math:`N_1\times N_2\times N_3` supercell of the primitive cell, the smallest one whose
+Wigner-Seitz cell holds every fitted FC2 pair (written in the log, ``FC_EXPORT:``, and in the
+READMEs). They are obtained from FOCEX's own dynamical matrix on the wave vectors commensurate
+with that supercell, so with ``born_flag = 2`` they are the total force constants: the fitted
+short-range part plus the Coulomb (dipole-dipole) part, without the macroscopic field. Both
+programs add the non-analytic term themselves (``nonanalytic=.TRUE.``, ``NAC = .TRUE.``, already
+set). The second-order files are written for ``born_flag`` 0, 2, 3, 6, 7, 8.
+
+``FORCE_CONSTANTS_3RD`` holds the fitted cubic force constants, the ones THERMACOND reads from
+``fc3.dat``. With ``born_flag = 2`` the cubic terms of the Coulomb pair model that FOCEX subtracts
+from the forces are not in them.
+
+The full supercell file ShengBTE needs is large (Ge with a 7x7x7 supercell: 100 MB).
+
 Version history
 ---------------
 
-After 9.9 (not tagged)
+10.0 (2026-12-11)
+    Folders ``shengbte/`` and ``phonopy/``: the fitted force constants and the input files for
+    ShengBTE and phonopy (see *Using the results in ShengBTE and phonopy*).
+
     Line 12: a missing ``fcNflag`` now means ``0`` (two-body and collinear clusters out to the FC2
     range, others within the shells); write ``0 1 1 1 1 1 1`` for the earlier behaviour. A rank read
     with ``include_fc = 2`` uses exactly the clusters of its ``fcN.dat``, whatever line 12 and the

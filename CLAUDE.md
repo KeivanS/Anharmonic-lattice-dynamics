@@ -438,6 +438,31 @@ and every other file byte-identical (Ge 4^3, 5^3 job 3; AlAs 6^3, 7^3 job 2; MPI
   (~/bin/mpif90), gfortran = gfortran-mp-10. `make -C THERMACOND` works with OMPI_FC unset. Sphinx: none in ~/myenv,
   anaconda's lacks sphinx_toolbox (manual not built for this change).
 
+## Force constants for ShengBTE and phonopy (FOCEX 10.0, 2026-12-11, user; FOCEX/fc_export.f90)
+
+After set_band_structure focex.f90 calls export_fcs: two folders in the run directory (user: one per program, each
+complete so the program can be run there and compared with FOCEX/THERMACOND). 10.0 = the "after 9.9" items + this.
+- shengbte/: CONTROL (ngrid = latdyn mesh, T 300, scalebroad 1 placeholders; born(field, displacement, atom) =
+  transpose of FOCEX's charge), FORCE_CONSTANTS_2ND (all pairs of the supercell; Ge 7^3: 100 MB), FORCE_CONSTANTS_3RD,
+  README.txt. phonopy/: POSCAR, phonopy.yaml (phonopy 4 starts from it: `phonopy phonopy.yaml --config band.conf`;
+  `-c POSCAR` is gone in v4), FORCE_CONSTANTS (compact: rows of the cell at the origin), BORN (epsilon + Z* of the
+  symmetry-independent atoms only, field index first), band.conf (path of kpbs.params), mesh.conf, README.txt; the
+  .conf set MASS and FREQUENCY_CONVERSION_FACTOR = cnst (1/cm).
+- FC2 = back-transform of FOCEX's own get_dynmat on the q commensurate with N1 x N2 x N3 (smallest supercell whose WS
+  cell holds every kept FC2 pair strictly inside), ewald_no_macro at q = 0: total FCs (short range + dipole part), to
+  be used with the readers' NAC. Written for born_flag 0, 2, 3, 6, 7, 8. Born 0: Fourier route = direct sum of the
+  fitted FC2 (log check, 1e-14). FC3 = fitted FC3 (with born_flag 2 without the Coulomb pair model's cubic terms).
+- Tests (job scratch fcx/: py/phcheck.py, clicheck.py, g3check.py, t3check.py; not kept in the repo): Ge (67 earlier
+  outputs byte-identical), AlAs born 2 (5^3), wurtzite ZnO exact model + charges with anisotropic eps, Z (3x3x2).
+  phonopy 4.8.6 run from the folder as the README says: band.yaml = bs_freq.dat to its 4 printed digits (0.05 1/cm) at
+  all points off Gamma for Ge, AlAs; ZnO same except acoustic modes next to Gamma (0.22 1/cm at 3 1/cm: phonopy's
+  NAC interpolation) and 0.046 at the commensurate points without NAC. FC3 file read by an independent Python reader
+  (validated on ShengBTE's Test-flags example): every fc3.dat term found, values to rounding; ASR 5e-9; mode
+  Gruneisen by ShengBTE's formula = bs_grun.dat to 5e-5 (Ge, AlAs; ZnO differs as expected: FOCEX adds the internal
+  strain relaxation). NOT done: no real ShengBTE run (not installed); Z* transpose not exercised (all test Z symmetric;
+  read from both codes' sources: shengbte_input.f90, phonopy dynamical_matrix.py `np.dot(q, born)`); the folding
+  vectors nsh were 0 in every test (FOCEX's atompos is already inside the cell, also for a shifted Ge atom).
+
 ## fcflag default 0, read clusters, fit diagnostics (2026-11-11, user; not tagged, after 9.9)
 
 - Line 12 absent flags = 0 (ios.f90 read_structure; atoms_force_constants initializer 0): 2-body and collinear
