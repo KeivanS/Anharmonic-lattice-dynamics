@@ -430,7 +430,7 @@ and every other file byte-identical (Ge 4^3, 5^3 job 3; AlAs 6^3, 7^3 job 2; MPI
   tau_U of the Gamma optical modes is infinite. kappa.plt skips tau > 1e20.
 - calculate_tauRTA_mpi2 zeroed tauinv_N/U on every call (also during the iterations): tau_RTAandeff_iter.dat never had
   N, U lifetimes; zeroing removed (Qandtau sets them).
-- Tests (job scratch nutest/, not kept): standalone driver vs an independent Python rule on fcc, bcc, hexagonal,
+- Tests (THERMACOND/tests/umklapp, README there): standalone driver vs an independent Python rule on fcc, bcc, hexagonal,
   monoclinic, triclinic, rhombohedral, tetragonal x 5 meshes (even, odd, anisotropic): 0 of 2 x 600k pairs differ,
   invariant under all point-group operations; THERMACOND_DUMP_NU=1 writes nu_flags.dat (every pair) = Python on the
   Ge and AlAs runs. Job 1 (function_self_w3) still uses `inside`, but only the sum nself + uself is written.

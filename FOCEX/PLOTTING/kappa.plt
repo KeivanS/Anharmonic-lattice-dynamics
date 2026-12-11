@@ -79,7 +79,7 @@ do for [f in ff] {
 # elastic part (isotopes, point defects, FC2 disorder) = total - N - U when it is there. Modes below 1 1/cm (the
 # acoustic modes at Gamma) are left out. Normal / umklapp: Peierls' definition with q1, q2, q3 in the first
 # Brillouin zone (THERMACOND/umklapp.f90). A zero rate is written as tau = 1e30 s (e.g. the umklapp rate of a mode at
-# Gamma, where every process is normal) and is not drawn.
+# Gamma, where every process is normal) and is not drawn; the axis starts 4 decades below the smallest total rate.
 if (ncol('tau_RTA.dat') >= 11) {
    set logscale y
    set format y '10^{%T}'
@@ -94,6 +94,8 @@ if (ncol('tau_RTA.dat') >= 11) {
       set output 'scattering_rates_T'.t.'-NAME.pdf'
       set title 'NAME: phonon scattering rates, T = '.t.' K'
       nel = int(system("awk -v t=".ts." '!/^ *#/ && NF>10 && ($1-t)^2<1e-6 && $7>1 && (1/$11-1/$9-1/$10)*$11 > 2e-3 {n++} END {print n+0}' tau_RTA.dat"))
+      ymin = system("awk -v t=".ts." '!/^ *#/ && NF>10 && ($1-t)^2<1e-6 && $7>1 && $11>0 {r=1e-12/$11; if (m==0 || r<m) m=r} END {print m+0}' tau_RTA.dat") + 0.
+      if (ymin > 0) { set yrange [ymin*1e-4:*] } else { set yrange [*:*] }   # 4 decades below the smallest total rate; smaller N, U rates are off scale
       # the elastic part only where it is above 2e-3 of the total: tau_RTA.dat has 5 figures, so below that it is print rounding
       plot 'tau_RTA.dat' u (abs($1-tt) < 1e-3 && $7 > 1 ? $7 : 1/0):(el/$11) w p pt 7 ps 0.6 lc rgb 'black' t 'total', \
            ''            u (abs($1-tt) < 1e-3 && $7 > 1 && $9  < 1e20 ? $7 : 1/0):(el/$9)  w p pt 6 ps 0.6 lc rgb '#2171b5' t 'normal', \
@@ -101,6 +103,7 @@ if (ncol('tau_RTA.dat') >= 11) {
            ''            u (abs($1-tt) < 1e-3 && $7 > 1 && (1/$11-1/$9-1/$10) > 2e-3/$11 ? $7 : 1/0):(el*(1/$11-1/$9-1/$10)) \
                            w p pt 8 ps 0.6 lc rgb '#31a354' t (nel > 0 ? 'elastic (isotopes, defects)' : '')
    }
+   set yrange [*:*]
    unset logscale y
    set format y '% h'
 }
