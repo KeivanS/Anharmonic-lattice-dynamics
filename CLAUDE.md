@@ -417,6 +417,27 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
 - job 1 is slow: function_self_w3 recomputes V3 over the mesh for each (k, mode); use few
   points per segment in kpbs.params.
 
+## THERMACOND normal / umklapp split (THERMACOND/umklapp.f90, 2026-12-11, user)
+
+tau_N, tau_U of tau_RTA.dat (and tau_RTAandeff*.dat) were split by "q1 +- q2 inside the mesh parallelepiped"
+(get_k_info's inside: reduced coordinates in [-1/2,1/2) for even meshes, [0,1) for odd ones), not the Brillouin zone:
+16-23 % of the pairs wrong on even fcc meshes, 44 % on 7^3, and not invariant under the point group. Now module
+umklapp_rules: ws_setup_mesh (shortest images of every mesh point, once per mesh), ws_normal(n1,n2,n3,+-1): normal iff
+some shortest images a of q1, b of q2 give |a +- b| = shortest length of q3 (Peierls, closed zone: zone-surface points
+count as normal when any choice of images closes; point-group invariant). Only the split changes: total rates, kappa
+and every other file byte-identical (Ge 4^3, 5^3 job 3; AlAs 6^3, 7^3 job 2; MPI -np 3 = serial).
+- A zero rate is written as tau = 1d30 s (was 1d-10 s = a fake rate of 1e10 1/s): at Gamma every process is normal, so
+  tau_U of the Gamma optical modes is infinite. kappa.plt skips tau > 1e20.
+- calculate_tauRTA_mpi2 zeroed tauinv_N/U on every call (also during the iterations): tau_RTAandeff_iter.dat never had
+  N, U lifetimes; zeroing removed (Qandtau sets them).
+- Tests (job scratch nutest/, not kept): standalone driver vs an independent Python rule on fcc, bcc, hexagonal,
+  monoclinic, triclinic, rhombohedral, tetragonal x 5 meshes (even, odd, anisotropic): 0 of 2 x 600k pairs differ,
+  invariant under all point-group operations; THERMACOND_DUMP_NU=1 writes nu_flags.dat (every pair) = Python on the
+  Ge and AlAs runs. Job 1 (function_self_w3) still uses `inside`, but only the sum nself + uself is written.
+- Compilers on this Mac (2026-12-11): /opt/homebrew/bin/gfortran is gone; mpif90 = MacPorts openmpi-gcc10
+  (~/bin/mpif90), gfortran = gfortran-mp-10. `make -C THERMACOND` works with OMPI_FC unset. Sphinx: none in ~/myenv,
+  anaconda's lacks sphinx_toolbox (manual not built for this change).
+
 ## fcflag default 0, read clusters, fit diagnostics (2026-11-11, user; not tagged, after 9.9)
 
 - Line 12 absent flags = 0 (ios.f90 read_structure; atoms_force_constants initializer 0): 2-body and collinear

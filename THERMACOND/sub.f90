@@ -1873,6 +1873,7 @@ use ios, only : ulog,uposcar,uparams,utraj,ufco,umap,umatrx,utimes,ufc1,ufc2,ufc
 use tc_ios
 use kpoints
 implicit none
+real(8) tau_n_out,tau_u_out   ! tau_N, tau_U as written to tau_RTA.dat (1d30 for a zero rate)
 
 integer i,ii,j,jj,indx,ndn,iteration
 
@@ -1932,14 +1933,12 @@ nkF1_loop: do i=1,nibz
           omega=frequency(mapinv(i),ii)
           nb0=dist(mapinv(i),ii)
 
-           if(tauinv_U(i,ii) .eq. 0) then
-           tauinv_U(i,ii)=1.0d10
-           endif
-           if(tauinv_N(i,ii) .eq. 0) then
-           tauinv_N(i,ii)=1.0d10
-           endif
+! a zero rate (no normal, or no umklapp process: e.g. every process of a mode at Gamma is normal) is
+! written as tau = 1d30 s, i.e. infinite; the rates themselves are left as they are
+           tau_n_out = 1d30 ; if (tauinv_N(i,ii) .gt. 0) tau_n_out = 1/tauinv_N(i,ii)
+           tau_u_out = 1d30 ; if (tauinv_U(i,ii) .gt. 0) tau_u_out = 1/tauinv_U(i,ii)
 
-           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,1/tauinv_N(i,ii),1/tauinv_U(i,ii),1/tauinv_tot(i,ii),tauinv_eff(i,ii),veloc(:,ii,mapinv(i))!,(kappa_k(i,ii,j,j),j=1,3)
+           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,tau_n_out,tau_u_out,1/tauinv_tot(i,ii),tauinv_eff(i,ii),veloc(:,ii,mapinv(i))!,(kappa_k(i,ii,j,j),j=1,3)
 !,(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3)
 !          write(uRTA,10)
 !          tempk,i,kp(:,i),ii,omega,nb,1/tauinv_N(i,ii),1/tauinv_U(i,ii),1/tauinv_tot(i,ii),veloc(:,ii,i),(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3),&
@@ -7588,6 +7587,8 @@ use lattice
 use tetrahedron
 use kpoints
 
+use umklapp_rules, only : ws_setup_mesh, ws_normal
+
 implicit none
 
 integer i,ii,indx,ndn,j,jj,kk
@@ -7628,6 +7629,7 @@ tauinv_U(:,:)=0
 indx=0
 
 temp = tempk*k_b/(100*h_plank*c_light)   ! convert to cm^-1
+call ws_setup_mesh     ! shortest images of the mesh points, for the normal/umklapp split
 
 !write(*,*) 'entering cal_Qm2...'
 
@@ -7736,13 +7738,13 @@ nkF1_loop: do i=1,nk
 
                 Qvalue(i,ii)=Qvalue(i,ii) + P1(i,j,ii,jj,kk) + 0.5*P2(i,j,ii,jj,kk)
 
-                if (inside1 .eq. 1) then    ! normal process in coalescence process
+                if (ws_normal(i,j,nk3_proc1,1)) then    ! normal process in coalescence process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(i,ii)=Qvalue_N(i,ii) + P1(i,j,ii,jj,kk)
                 else
                     Qvalue_U(i,ii)=Qvalue_U(i,ii) + P1(i,j,ii,jj,kk)
                 endif
 
-                if (inside2 .eq. 1) then    ! normal process in decay process
+                if (ws_normal(i,j,nk3_proc2,-1)) then    ! normal process in decay process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(i,ii)=Qvalue_N(i,ii) + 0.5*P2(i,j,ii,jj,kk)
                 else
                     Qvalue_U(i,ii)=Qvalue_U(i,ii) + 0.5*P2(i,j,ii,jj,kk)
@@ -7811,6 +7813,8 @@ use lattice , only : g1,g2,g3
 use tetrahedron
 use kpoints
 
+use umklapp_rules, only : ws_setup_mesh, ws_normal
+
 implicit none
 
 integer i,ii,indx,ndn,j,jj,kk
@@ -7848,6 +7852,7 @@ tauinv_U(:,:)=0
 indx=0
 
 temp = tempk*k_b/(100*h_plank*c_light)   ! convert to cm^-1
+call ws_setup_mesh     ! shortest images of the mesh points, for the normal/umklapp split
 
 !write(*,*) 'entering cal_Qm2...'
 
@@ -7968,13 +7973,13 @@ nkI1_loop: do ibz=1,nibz
                 Qvalue(ibz,ii)=Qvalue(ibz,ii) + ( P1(ibz,j,ii,jj,kk)  &
                 &              + 0.5*P2(ibz,j,ii,jj,kk) ) 
 
-                if (inside1 .eq. 1) then    ! normal process in coalescence process
+                if (ws_normal(i,j,nk3_proc1,1)) then    ! normal process in coalescence process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(ibz,ii)=Qvalue_N(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 else
                     Qvalue_U(ibz,ii)=Qvalue_U(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 endif
 
-                if (inside2 .eq. 1) then    ! normal process in decay process
+                if (ws_normal(i,j,nk3_proc2,-1)) then    ! normal process in decay process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(ibz,ii)=Qvalue_N(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)
                 else
                     Qvalue_U(ibz,ii)=Qvalue_U(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)
@@ -8043,6 +8048,8 @@ use lattice , only : g1,g2,g3
 use tetrahedron
 use kpoints
 
+use umklapp_rules, only : ws_setup_mesh, ws_normal
+
 implicit none
 
 integer i,ii,indx,ndn,j,jj,kk
@@ -8079,11 +8086,12 @@ unt=9400
 Qvaluempi(:,:)=0    ! in cm^-1
 Qvalue_Nmpi(:,:)=0
 Qvalue_Umpi(:,:)=0
-tauinv_N(:,:)=0
-tauinv_U(:,:)=0
+! tauinv_N, tauinv_U are set by Qandtau from Qvalue_N, Qvalue_U; this routine is also called during the
+! iterations and must leave them (they were zeroed here: tau_RTAandeff_iter.dat had no N, U lifetimes)
 indx=0
 
 temp = tempk*k_b/(100*h_plank*c_light)   ! convert to cm^-1
+call ws_setup_mesh     ! shortest images of the mesh points, for the normal/umklapp split
 
 !write(*,*) 'entering cal_Qm2...'
 
@@ -8217,13 +8225,13 @@ nkI1_loop: do ibz=1,ksubsize3
 
 !write(*,*)Qvaluempi(ibz,ii),ibz,ii
 
-                if (inside1 .eq. 1) then    ! normal process in coalescence process
+                if (ws_normal(i,j,nk3_proc1,1)) then    ! normal process in coalescence process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_Nmpi(ibz,ii)=Qvalue_Nmpi(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 else
                     Qvalue_Umpi(ibz,ii)=Qvalue_Umpi(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 endif
 
-                if (inside2 .eq. 1) then    ! normal process in decay process
+                if (ws_normal(i,j,nk3_proc2,-1)) then    ! normal process in decay process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_Nmpi(ibz,ii)=Qvalue_Nmpi(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)
                 else
                     Qvalue_Umpi(ibz,ii)=Qvalue_Umpi(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)
@@ -8407,6 +8415,8 @@ use lattice , only : g1,g2,g3
 use tetrahedron
 use kpoints
 
+use umklapp_rules, only : ws_setup_mesh, ws_normal
+
 implicit none
 
 integer i,ii,indx,ndn,j,jj,kk
@@ -8444,6 +8454,7 @@ tauinv_U(:,:)=0
 indx=0
 
 temp = tempk*k_b/(100*h_plank*c_light)   ! convert to cm^-1
+call ws_setup_mesh     ! shortest images of the mesh points, for the normal/umklapp split
 
 !write(*,*) 'entering cal_Qm2...'
 
@@ -8564,13 +8575,13 @@ nkI1_loop: do ibz=1,nibz
                 Qvalue(ibz,ii)=Qvalue(ibz,ii) + ( P1(ibz,j,ii,jj,kk)  &
                 &              + 0.5*P2(ibz,j,ii,jj,kk) )
 
-                if (inside1 .eq. 1) then    ! normal process in coalescence process
+                if (ws_normal(i,j,nk3_proc1,1)) then    ! normal process in coalescence process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(ibz,ii)=Qvalue_N(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 else
                     Qvalue_U(ibz,ii)=Qvalue_U(ibz,ii) + P1(ibz,j,ii,jj,kk)
                 endif
 
-                if (inside2 .eq. 1) then    ! normal process in decay process
+                if (ws_normal(i,j,nk3_proc2,-1)) then    ! normal process in decay process (Wigner-Seitz rule, umklapp.f90)
                     Qvalue_N(ibz,ii)=Qvalue_N(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)
                 else
                     Qvalue_U(ibz,ii)=Qvalue_U(ibz,ii) + 0.5*P2(ibz,j,ii,jj,kk)

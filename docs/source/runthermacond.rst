@@ -166,7 +166,8 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 * ``scattering_rates_T<T>-NAME.pdf``: scattering rates 1/tau (1/ps, logarithmic) of every irreducible point
   and mode versus frequency, from ``tau_RTA.dat``: total, normal, Umklapp, and the elastic part (isotopes,
   point defects, FC2 disorder: total minus normal minus Umklapp) when it is above 0.2 % of the total
-  (``tau_RTA.dat`` has 5 figures). Modes below 1 1/cm (the acoustic modes at Gamma) are left out.
+  (``tau_RTA.dat`` has 5 figures). Modes below 1 1/cm (the acoustic modes at Gamma) and zero rates are
+  left out.
 
 The Wigner full curves (dashed) are drawn when the files have their columns (version 2.3).
 
@@ -353,7 +354,7 @@ file                           contents
                                and final, for each temperature
 ``tau_RTA.dat``                lifetimes (normal, Umklapp, total) in seconds in the irreducible wedge, per
                                temperature (the total includes the elastic rates); 1/tau is plotted in
-                               ``scattering_rates_T<T>-NAME.pdf``
+                               ``scattering_rates_T<T>-NAME.pdf``. Normal and Umklapp: see below
 ``Qvalue.dat``                 Q and the three-phonon scattering rates in the irreducible wedge
 ``kappa_direct.dat``           job 2: conductivity per band from the direct solution
 ``tau_RTAandeff.dat``          job 2: RTA and effective lifetimes
@@ -382,6 +383,17 @@ file                           contents
 ``phonlog.dat``                log of the run
 ``times.dat``                  CPU and elapsed time of each step (hours:minutes:seconds)
 ============================== ======================================================================
+
+**Normal and Umklapp processes.** The total rate of a mode is split into :math:`1/\tau_N + 1/\tau_U`
+with Peierls' definition: :math:`\mathbf{q}_1`, :math:`\mathbf{q}_2` and :math:`\mathbf{q}_3` are taken in
+the first Brillouin zone (the Wigner-Seitz cell of the reciprocal lattice), and a process
+:math:`\mathbf{q}_1 \pm \mathbf{q}_2 \to \mathbf{q}_3` is normal if
+:math:`\mathbf{q}_1 \pm \mathbf{q}_2 = \mathbf{q}_3` and Umklapp if a reciprocal lattice vector
+:math:`\mathbf{G} \neq 0` is needed. A mesh point on the zone surface has several equally short images;
+the process is counted as normal if the equation holds for some choice of them (the closed zone), which
+keeps the split invariant under the point group. A zero rate is written as :math:`\tau = 10^{30}` s:
+for a mode at :math:`\Gamma` every process is normal, so its :math:`\tau_U` is infinite. Only this split
+depends on the definition; the total rate and the conductivity do not.
 
 Checks
 ------

@@ -33,7 +33,7 @@ vpath %.f90 ../common
 COMMON = constants.f90 params.f90 geometry.f90 ios_mod.f90 born.f90 ibz.f90 omp_threads.f90
 # shared sources that use THERMACOND's own modules (lattice, atoms_force_constants): after them
 COMMON2 = tools.f90 ewald.f90 nonanal.f90 dielectric.f90 phonons.f90 gruneisen.f90 band_path.f90
-SRC  = $(COMMON) modules.f90 $(COMMON2) zhegv.f force_constants.f90 sub.f90 rest.f90 extratools.f90 svd.f90 \
+SRC  = $(COMMON) modules.f90 $(COMMON2) umklapp.f90 zhegv.f force_constants.f90 sub.f90 rest.f90 extratools.f90 svd.f90 \
        tetrahedron.f90 cg.f90 emissivity.f90
 OBJS = $(addsuffix .o,$(basename $(SRC)))
 
@@ -70,6 +70,8 @@ $(eval $(call chain,obj_mpi))
 $(eval $(call chain,obj_serial))
 $(addprefix obj_mpi/,$(filter-out modules.o,$(NONCOMMON))):    obj_mpi/modules.o $(addprefix obj_mpi/,$(COMMON2O))
 $(addprefix obj_serial/,$(filter-out modules.o,$(NONCOMMON))): obj_serial/modules.o $(addprefix obj_serial/,$(COMMON2O))
+obj_mpi/sub.o:    obj_mpi/umklapp.o
+obj_serial/sub.o: obj_serial/umklapp.o
 obj_mpi/kappa.o:    $(addprefix obj_mpi/,$(OBJS))
 obj_serial/kappa.o: $(addprefix obj_serial/,mpi_stub.o $(OBJS))
 
