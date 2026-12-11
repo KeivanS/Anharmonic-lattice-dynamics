@@ -1,0 +1,281 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10. ALADYN GUI: the whole calculation in a browser &mdash; ALADYN 0.1 documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=2709fde1"></script>
+      <script src="_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="11. FAQ" href="faq.html" />
+    <link rel="prev" title="9. FOCEX agent: from a crystal structure to phonons" href="runfocexagent.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            ALADYN
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="intro.html">1. Introduction</a></li>
+<li class="toctree-l1"><a class="reference internal" href="theory.html">2. Theory</a></li>
+<li class="toctree-l1"><a class="reference internal" href="install.html">3. Download and installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runscsnaps.html">4. Running SC-SNAPS</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runfocex.html">5. Running FOCEX</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runthermacond.html">6. Running THERMACOND</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runscop8.html">7. Running SCOP8</a></li>
+<li class="toctree-l1"><a class="reference internal" href="focexagent_guide.html">8. FOCEX agent: user’s guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runfocexagent.html">9. FOCEX agent: from a crystal structure to phonons</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">10. ALADYN GUI: the whole calculation in a browser</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#starting-it">10.1. Starting it</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#three-pages">10.2. Three pages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#how-it-runs">10.3. How it runs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#the-k-mesh-and-the-supercell">10.4. The k-mesh and the supercell</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#the-input-files">10.5. The input files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#projects">10.6. Projects</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="faq.html">11. FAQ</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">ALADYN</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active"><span class="section-number">10. </span>ALADYN GUI: the whole calculation in a browser</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/aladyngui.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="aladyn-gui-the-whole-calculation-in-a-browser">
+<span id="aladyn-gui"></span><h1><span class="section-number">10. </span>ALADYN GUI: the whole calculation in a browser<a class="headerlink" href="#aladyn-gui-the-whole-calculation-in-a-browser" title="Link to this heading"></a></h1>
+<p><code class="docutils literal notranslate"><span class="pre">aladyn-gui</span></code> (<code class="docutils literal notranslate"><span class="pre">GUI/aladyn-gui.py</span></code>, version 0.2, 2026-12-08) sets up and runs a calculation from a
+POSCAR to phonons and the thermal conductivity: VASP relaxation, SCF and Born charges, SC-SNAPS snapshots,
+the supercell VASP runs, FOCEX and THERMACOND. Underneath it is the FOCEX agent (<a class="reference internal" href="runfocexagent.html"><span class="doc">FOCEX agent: from a crystal structure to phonons</span></a>):
+each project is an agent project folder, and the GUI writes its instruction file and runs its tasks.</p>
+<p>The user’s guide, step by step: <code class="docutils literal notranslate"><span class="pre">GUI/aladyngui_manual.pdf</span></code> in the repository.</p>
+<section id="starting-it">
+<h2><span class="section-number">10.1. </span>Starting it<a class="headerlink" href="#starting-it" title="Link to this heading"></a></h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>./configure<span class="w">                       </span><span class="c1"># once (--install the first time); checks Flask too</span>
+make<span class="w">                              </span><span class="c1"># builds ALADYN and puts aladyngui (= aladyn-gui) in ~/ALADYN/bin</span>
+aladyngui<span class="w">                         </span><span class="c1"># from any folder</span>
+</pre></div>
+</div>
+<p>The page <a class="reference external" href="http://localhost:5070">http://localhost:5070</a> opens in your browser (if not, open it yourself; <code class="docutils literal notranslate"><span class="pre">--no-browser</span></code> to skip);
+the GUI runs in the terminal until Ctrl-C. Typed again while it runs, <code class="docutils literal notranslate"><span class="pre">aladyngui</span></code> only opens the page. The
+projects go in <code class="docutils literal notranslate"><span class="pre">~/calc</span></code> (made if missing); <code class="docutils literal notranslate"><span class="pre">aladyngui</span> <span class="pre">--workdir</span> <span class="pre">DIR</span></code> chooses another folder, which is
+then remembered for the next starts. The project opened last is opened again. It needs the agent’s Python environment (numpy, spglib, pymatgen,
+VASP-Flow) and Flask (<code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">flask</span></code> in that environment).</p>
+<p>On a cluster, start it on the login node and reach it from your computer through an ssh tunnel:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>ssh<span class="w"> </span>-L<span class="w"> </span><span class="m">5070</span>:localhost:5070<span class="w"> </span>you@cluster<span class="w">      </span><span class="c1"># then, on the cluster: aladyngui --workdir /scratch/you</span>
+<span class="w">                                            </span><span class="c1"># and open http://localhost:5070 on your computer</span>
+</pre></div>
+</div>
+</section>
+<section id="three-pages">
+<h2><span class="section-number">10.2. </span>Three pages<a class="headerlink" href="#three-pages" title="Link to this heading"></a></h2>
+<p><strong>1 System</strong>: where the calculations run, set once per computer (saved in <code class="docutils literal notranslate"><span class="pre">~/.aladyn/gui-system.json</span></code>).</p>
+<ul class="simple">
+<li><p><em>This workstation</em>: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
+VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the physical
+cores less 2, left for other work; hardware threads of Hyper-Threading are not counted, VASP gains nothing from them),
+the THERMACOND binary, the LOBSTER binary (only for the LOBSTER option).</p></li>
+<li><p><em>HPC cluster (SLURM)</em>: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
+the VASP, THERMACOND and LOBSTER commands on the cluster, <code class="docutils literal notranslate"><span class="pre">module</span> <span class="pre">load</span></code> lines and more <code class="docutils literal notranslate"><span class="pre">#SBATCH</span></code> lines.</p></li>
+<li><p>For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs.</p></li>
+</ul>
+<p>The page checks each item (found / not found) before you go on.</p>
+<p><strong>2 Calculation</strong>: one page, top to bottom.</p>
+<ol class="arabic simple" start="0">
+<li><p><em>Project</em>: open one, or give a name and the folder of the calculations (full path; default the work folder
+/ name). The folder is made if it does not exist; a folder that already holds files is not used.</p></li>
+<li><p><em>Structure</em>: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
+cell at once. Tick “already relaxed” only if it was relaxed with the same settings. Once the relaxation of
+the open project is done or running its POSCAR is fixed: <em>Choose a POSCAR file</em> then offers a new project
+(default settings, or those of the open one) and opens the file chooser for it.</p></li>
+<li><p><em>VASP</em>: functional, accuracy, k-mesh of the relaxation and SCF (coarse, fine or n1 n2 n3), and where the
+Born charges and epsilon_inf come from: DFPT when the SCF shows a gap (default), DFPT always, typed by
+you in <code class="docutils literal notranslate"><span class="pre">dielectric.params</span></code>, or none. Below them, the INCAR and KPOINTS of the relaxation, the SCF and
+DFPT (one tab each), generated by the agent’s own code from these choices and redone as you change them.
+The INCARs are editable: the lines you change or add are kept as yours (<code class="docutils literal notranslate"><span class="pre">INCAR_RELAX</span></code>, <code class="docutils literal notranslate"><span class="pre">INCAR_SCF</span></code>,
+<code class="docutils literal notranslate"><span class="pre">INCAR_DFPT</span></code> of the instruction file) and stay when the choices above change; a generated tag cannot be
+deleted, only given another value. “Back to generated” drops your lines of that step. A box takes tags for
+every step, the supercell runs included; MAGMOM, ISPIN, LDAU* in any step apply to every step. The KPOINTS
+follow the k-mesh box. A step that is done shows the files it ran with, read-only.
+<em>Electronic structure</em> (optional, <code class="docutils literal notranslate"><span class="pre">ELECTRONIC</span></code>): band structure, DOS, ELF, LOBSTER, VASP-Flow’s steps and
+plots on the SCF of the relaxed cell, after DFPT, in <code class="docutils literal notranslate"><span class="pre">08_bands</span></code> to <code class="docutils literal notranslate"><span class="pre">11_lobster</span></code>; the PDFs appear with
+the results. With HSE06 only the ELF runs. Steps ticked after the others are done run at the next
+Continue.</p></li>
+<li><p><em>What to compute</em>: FOCEX, FOCEX + THERMACOND (this switches the cubic force constants on), or DFT only
+(relaxation, SCF, DFPT and the electronic-structure steps, no phonons: <code class="docutils literal notranslate"><span class="pre">STOP_AFTER:</span> <span class="pre">electronic</span></code>; sections
+4 and 5 are hidden). Choosing FOCEX later goes on to the phonons from where the run stopped.</p></li>
+<li><p><em>FOCEX</em>: the supercell (small or large, shown with its size and face distance, or your 9 integers), the
+number of snapshots (suggested from the supercell size and the force-constant ranks: about 15000
+force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or
+temperature), the force-constant ranks and shells, and the five FOCEX input files, editable. Under
+“VASP of the supercell runs”: their INCAR tags and their KPOINTS. The KPOINTS box shows the Gamma mesh the
+supercells get (same k-spacing as the relaxation and SCF; for fcc/bcc no supercell mesh unfolds exactly onto
+the primitive one, and the GUI writes this mesh before the supercell runs); edit it to use your own.</p></li>
+<li><p><em>THERMACOND</em>: RTA + iterative or direct solution, or linewidths only. The q mesh (shown: about 1000
+k-points per atom), the temperatures (Tmin Tmax number, shown: 100 900 9) and the solver of the full
+solution, a menu that follows the choice: iterative (0, default) or matrix-free GMRES (2) for the iterative
+job; GMRES on the full collision matrix (0, default) or SVD (1) for the direct one; none for linewidths.</p></li>
+</ol>
+<p><strong>Save</strong> writes the settings and copies of the input files as they stand to <code class="docutils literal notranslate"><span class="pre">&lt;project&gt;/inputs/</span></code>: the
+POSCAR given, <code class="docutils literal notranslate"><span class="pre">relax/INCAR</span></code>, <code class="docutils literal notranslate"><span class="pre">relax/KPOINTS</span></code>, <code class="docutils literal notranslate"><span class="pre">relax/POSCAR</span></code>, <code class="docutils literal notranslate"><span class="pre">focex/*.params</span></code> and
+<code class="docutils literal notranslate"><span class="pre">thermacond/latdyn.params</span></code>. The runs do not read that folder (each step writes its own files when it starts);
+change the inputs on the page. Every file whose content a save changes is named in the notes (“overwritten”).
+<strong>Save and start</strong> runs every step without stopping. Settings of a step that is done (or under way) are
+locked; changing the relaxation settings before the relaxation has run writes its inputs again and moves
+the old outputs to <code class="docutils literal notranslate"><span class="pre">01_relax/previous_&lt;k&gt;/</span></code>.</p>
+<p><strong>3 Progress and results</strong>: the steps with their status and messages, the output of the run, <code class="docutils literal notranslate"><span class="pre">report.log</span></code>,
+the instruction file, the results (fit error, equations/unknowns, highest frequency, lowest omega^2, band
+gap, Born charges), the PDF plots, the snapshot histograms, and the input files as FOCEX reads them now,
+read again each time the page is shown. The FOCEX files can be edited there too: <strong>Save</strong> keeps them (as on
+the Calculation page), <strong>Save and run FOCEX again</strong> also reruns FOCEX (and THERMACOND). The THERMACOND
+<code class="docutils literal notranslate"><span class="pre">latdyn.params</span></code> is shown only; it follows the THERMACOND options of the Calculation page.</p>
+</section>
+<section id="how-it-runs">
+<h2><span class="section-number">10.3. </span>How it runs<a class="headerlink" href="#how-it-runs" title="Link to this heading"></a></h2>
+<ul>
+<li><p><em>Workstation</em>: the agent runs VASP (with the ranks of page 1), FOCEX, the plots and THERMACOND here.</p></li>
+<li><p><em>SLURM, GUI on the cluster</em> (<code class="docutils literal notranslate"><span class="pre">sbatch</span></code> found): every DFT stage, and THERMACOND, is submitted
+(<code class="docutils literal notranslate"><span class="pre">submit_all.sh</span></code>: all supercells at once, DFPT after the SCF, <code class="docutils literal notranslate"><span class="pre">collect.py</span></code> after the supercells). The
+GUI checks <code class="docutils literal notranslate"><span class="pre">squeue</span></code> every 30 s and goes on when the jobs are gone. A stage sent three times without
+finishing stops the run. FOCEX runs where the GUI runs (4 threads).</p></li>
+<li><p><em>SLURM, GUI elsewhere</em> (no <code class="docutils literal notranslate"><span class="pre">sbatch</span></code>): each stage becomes a bundle in the project’s <code class="docutils literal notranslate"><span class="pre">bundles/</span></code> folder:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>tar<span class="w"> </span>xzf<span class="w"> </span>Cu2O_vasp_snaps_&lt;date&gt;.tar.gz
+<span class="nb">cd</span><span class="w"> </span>Cu2O<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./submit_all.sh<span class="w">       </span><span class="c1"># all supercells at once; DFPT after the SCF; collect.py at the end</span>
+squeue<span class="w"> </span>-u<span class="w"> </span><span class="nv">$USER</span><span class="w">                  </span><span class="c1"># wait until the jobs are gone</span>
+./pack_results.sh<span class="w">                </span><span class="c1"># -&gt; results_&lt;...&gt;.tar.gz</span>
+</pre></div>
+</div>
+<p>Import <code class="docutils literal notranslate"><span class="pre">results_*.tar.gz</span></code> on the Progress page: the run goes on by itself.</p>
+</li>
+</ul>
+<p>For the supercells the last job runs <code class="docutils literal notranslate"><span class="pre">04_supercells/collect.py</span></code> (Python standard library), which does what
+<code class="docutils literal notranslate"><span class="pre">read_outcar.x</span></code> does: <code class="docutils literal notranslate"><span class="pre">FORCEDISP1</span></code>, <code class="docutils literal notranslate"><span class="pre">POSCAR1</span></code> and <code class="docutils literal notranslate"><span class="pre">stress.params</span></code> with the same checks.</p>
+<p>KPAR and NCORE are set in every INCAR for the ranks the job runs with, and set again (up or down) when the
+ranks change before a step runs (<code class="docutils literal notranslate"><span class="pre">bundle.py</span></code>: <code class="docutils literal notranslate"><span class="pre">kpar_ncore</span></code>, <code class="docutils literal notranslate"><span class="pre">fit_parallel</span></code>):</p>
+<ul class="simple">
+<li><p>relaxation, SCF (small cells): KPAR = the largest divisor of the ranks not above the irreducible k-points
+(k-point groups scale almost perfectly); AlAs, 8x8x8 mesh, 29 k-points, 14 ranks: KPAR 14, NCORE 1;</p></li>
+<li><p>supercells (20 atoms or more): the divisor with the shortest time, k-point rounds ceil(nk/KPAR) against the
+ranks of a group (n/KPAR)^0.8 (an assumed band/FFT efficiency, not measured); 14 ranks, 8 k-points: KPAR 2
+(4 rounds of 7 ranks), not 7 (2 rounds, half the groups idle in the second);</p></li>
+<li><p>NCORE: the largest divisor of the ranks of a group not above its square root (VASP wiki, NCORE);</p></li>
+<li><p>DFPT (LEPSILON or LCALCEPS): KPAR = NCORE = 1, as VASP-Flow writes it; the VASP wiki states no such limit,
+so this is the safe choice, not a measured best;</p></li>
+<li><p>KPAR or NCORE you give (an INCAR block line or a <code class="docutils literal notranslate"><span class="pre">KPAR:</span></code> keyword) are kept, made a divisor of the ranks.</p></li>
+</ul>
+<p>Which values are fastest on your machine is only shown by timing a run; 14 ranks have the divisors 1, 2, 7
+and 14 only, 12 or 16 ranks leave more choice.</p>
+</section>
+<section id="the-k-mesh-and-the-supercell">
+<h2><span class="section-number">10.4. </span>The k-mesh and the supercell<a class="headerlink" href="#the-k-mesh-and-the-supercell" title="Link to this heading"></a></h2>
+<p>The agent requires the supercell runs to use a mesh that unfolds exactly onto the primitive mesh of the
+relaxation and SCF. The GUI chooses the relax/SCF mesh for that: if the coarse or fine mesh does not fit the
+supercell, it takes the nearest one that does (<code class="docutils literal notranslate"><span class="pre">KMESH</span></code> in the instruction file, after a comment
+<code class="docutils literal notranslate"><span class="pre">#</span> <span class="pre">k-mesh:</span> <span class="pre">coarse,</span> <span class="pre">made</span> <span class="pre">commensurate</span> <span class="pre">with</span> <span class="pre">the</span> <span class="pre">supercell</span></code>). For an fcc or bcc lattice with a supercell of
+the cubic cell no Gamma mesh of the primitive cell fits; then, before the supercell runs, the GUI writes a
+<code class="docutils literal notranslate"><span class="pre">KPOINTS_SNAPS</span></code> block with a Gamma mesh of the same k-spacing (the agent’s own mesh) and notes it in
+<code class="docutils literal notranslate"><span class="pre">report.log</span></code>.</p>
+</section>
+<section id="the-input-files">
+<h2><span class="section-number">10.5. </span>The input files<a class="headerlink" href="#the-input-files" title="Link to this heading"></a></h2>
+<p>The five FOCEX files are shown as FOCEX will get them, each line with a comment after its values. A file you
+change on the page is kept in the instruction file (as a block) and used as it is; <strong>Back to the generated
+file</strong> undoes that. Only files you edit are kept: Save does not freeze the others, and a change of comments or
+spacing alone is no edit. <code class="docutils literal notranslate"><span class="pre">structure.params</span></code> always gets the relaxed lattice and positions (POSCAR0, in its atom
+order) after the relaxation, keeping your other lines; <code class="docutils literal notranslate"><span class="pre">dielectric.params</span></code> gets the DFPT result unless you typed
+Born charges yourself.</p>
+</section>
+<section id="projects">
+<h2><span class="section-number">10.6. </span>Projects<a class="headerlink" href="#projects" title="Link to this heading"></a></h2>
+<p>The project list at the top of page 2 holds the agent projects of the working folder and every project
+opened or made elsewhere; its settings are read from the instruction file (also for one made by hand or by
+aladyn-gui 0.1). <strong>Open a folder…</strong> browses the folders of this computer (projects marked ▶, or type a path)
+and opens a project anywhere; it is listed from then on. <strong>New project with these settings</strong> starts a new
+project from the open one: every setting and the POSCAR are kept, you give a name (and folder) and change
+what differs.</p>
+<p><strong>New project from this one</strong> (Progress page, <em>More</em>) keeps the relaxed cell, the SCF and DFPT, and makes the
+snapshots again with another temperature, supercell or number of snapshots. A second supercell
+(<code class="docutils literal notranslate"><span class="pre">FORCEDISP2</span></code>) is a separate project.</p>
+<p>Only VASP is supported for now; the code-specific parts (job lines, result files) are in
+<code class="docutils literal notranslate"><span class="pre">FOCEX/AGENT/bundle.py</span></code> (<code class="docutils literal notranslate"><span class="pre">DFT_CODES</span></code>), so that Quantum ESPRESSO or SIESTA can be added there.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="runfocexagent.html" class="btn btn-neutral float-left" title="9. FOCEX agent: from a crystal structure to phonons" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="faq.html" class="btn btn-neutral float-right" title="11. FAQ" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2022, University of Virginia.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
