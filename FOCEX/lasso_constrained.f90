@@ -51,8 +51,23 @@
  module lasso_constrained
  implicit none
  private
- public classo_cv, classo_path, ipm_classo, refit_support, classo_setup, null_space_qr
+ public classo_cv, classo_path, ipm_classo, refit_support, classo_setup, null_space_qr, rw_v, mm_eps, &
+&        mm_report
  integer, parameter :: dp = kind(1d0)
+! rw_v (2026-12-02, reweighted L1): extra column weights, set by lasso_kernel_basis for the reweighted rounds;
+! classo_setup multiplies the column rms w by them, so the penalty becomes lam sum_j w_j rw_v_j |x_j|.
+! Not allocated = 1 (the standard LASSO).
+ real(dp), allocatable :: rw_v(:)
+! mm_eps (2026-12-04, enforce_inv=5): allocated = the penalty is lam sum_i sqrt(|z_i| + mm_eps(i)) instead of
+! lam sum_i |z_i| (z = standardised FCs w x; mm_eps(i) = standard error of z_i, set by lasso_kernel_basis),
+! minimised by majorization-minimization (mm_path). Not allocated = the standard LASSO.
+! mm_tol, mm_maxit: MM stops when the objective decreases by less than mm_tol (relative) in one step.
+! Counters for the report (mm_report): MM paths, lam points, MM steps, lam points that reached mm_maxit,
+! steps where the objective went up (the IPM's own tolerance; the step is then rejected).
+ real(dp), allocatable :: mm_eps(:)
+ real(dp), parameter :: mm_tol = 1d-9
+ integer, parameter :: mm_maxit = 200
+ integer :: mm_npath = 0, mm_nlam = 0, mm_nstep = 0, mm_nmax = 0, mm_nup = 0
  real(dp), parameter :: sel_tol = 1d-8, null_tol = 1d-9, refit_cut = 1d-13, w_floor = 1d-8, &
 &     eps_min = 1d-8
 ! progress report (2026-12-02; always on, output only, no effect on the numbers): one line per (fold, lam)
@@ -142,6 +157,9 @@
  else
     w = max(w, w_floor*maxval(w))
  endif
+ if (allocated(rw_v)) then
+    if (size(rw_v) == ncol) w = w*rw_v
+ endif
  allocate(V(nker,nker), sv(nker), row(nker))
  do j = 1, nker
     Q(:,j) = w*Kb(:,j)
@@ -203,7 +221,7 @@
     end subroutine fold_gram
  end subroutine classo_setup
 !-------------------------------------------------------------------------------
- subroutine ipm_classo(n, nx, G, c, Q, z0, lam, tol, maxit, t, z, gap, nit, conv)
+ subroutine ipm_classo(n, nx, G, c, Q, z0, lam, tol, maxit, t, z, gap, nit, conv, lw)
 !! primal-dual interior point (Mehrotra predictor-corrector) for
 !!   min 1/2 t^T G t - c^T t + lam ||z0 + Q t||_1   (Q: nx x n, orthonormal columns; z0 = 0
 !!   unless some invariance rows have a right-hand side, x = x0 + K y)
@@ -214,22 +232,28 @@
 !! Stops when the dual residuals are below tol (relative) and the duality gap
 !! al^T a + be^T b <= tol * (|terms of the objective| + ||c||_inf^2/<G_jj>; the second
 !! term keeps the scale finite where the solution tends to 0). gap: final relative gap.
+!! lw (optional, 2026-12-04, enforce_inv=5): per-term multipliers of lam, penalty lam sum_i lw_i |z_i|
+!! (lw_i > 0; the MM steps of mm_path). Absent = 1: the standard LASSO, numbers unchanged.
  integer, intent(in) :: n, nx, maxit
  real(dp), intent(in) :: G(n,n), c(n), Q(nx,n), z0(nx), lam, tol
+ real(dp), intent(in), optional :: lw(nx)
  real(dp), intent(out) :: t(n), z(nx), gap
  integer, intent(out) :: nit
  logical, intent(out) :: conv
  real(dp) s(nx), al(nx), be(nx), a(nx), bv(nx), rt(n), rs(nx), ra(nx), rb(nx)
  real(dp) dt(n), ds(nx), da(nx), db(nx), dal(nx), dbe(nx), A1(nx), B1(nx), Dpl(nx), Dm(nx), Dd(nx)
- real(dp) daa(nx), dba(nx), dala(nx), dbea(nx)
+ real(dp) daa(nx), dba(nx), dala(nx), dbea(nx), lv(nx)
  real(dp), allocatable :: M(:,:), L(:,:), Qt(:,:)
- real(dp) mu, mua, sig, st, sca, zs, tr, obj, tip0, tipl, stp, tf0, tfm, tch
+ real(dp) mu, mua, sig, st, sca, zs, tr, obj, tip0, tipl, stp, tf0, tfm, tch, pen
  integer it, j
  conv = .false.
  tip0 = wsec() ; tipl = tip0 ; stp = 0 ; tfm = 0 ; tch = 0
-! lam >= ||Q c||_inf: t = 0 is the solution (nu = Q c is dual feasible); an interior
+! lv = per-term L1 weight (lam, or lam lw_i)
+ lv = lam
+ if (present(lw)) lv = lam*lw
+! |Q c|_i <= lv_i for all i: t = 0 is the solution (nu = Q c is dual feasible); an interior
 ! point cannot reach that boundary, so return it directly
- if (maxval(abs(z0)) <= z0_round*zs_ipm .and. maxval(abs(matmul(Q, c))) <= lam) then
+ if (maxval(abs(z0)) <= z0_round*zs_ipm .and. all(abs(matmul(Q, c)) <= lv)) then
     t = 0 ; z = 0 ; gap = 0 ; nit = 0 ; conv = .true.
     if (pg_unit /= 0) then
        write(pg_unit,'(i5,i5,i5,6es12.4,3f12.2)') pg_fold, pg_k, 0, 0d0, 0d0, 0d0, 0d0, 0d0, lam/pg_lmax, &
@@ -247,29 +271,34 @@
  else
     zs = max(maxval(abs(c))/max(tr/n, tiny(1d0)), tiny(1d0))
  endif
- t = 0 ; s = zs + abs(z0) ; al = lam/2 ; be = lam/2
+ t = 0 ; s = zs + abs(z0) ; al = lv/2 ; be = lv/2
  conv = .false.
  do it = 1, maxit
     nit = it
     z = z0 + matmul(Q, t) ; a = s - z ; bv = s + z
     rt = matmul(G, t) - c + matmul(al - be, Q)
-    rs = lam - al - be
+    rs = lv - al - be
     mu = (dot_product(al, a) + dot_product(be, bv))/(2*nx)
-    obj = 0.5d0*dot_product(t, matmul(G, t)) - dot_product(c, t) + lam*sum(abs(z))
-    sca = 0.5d0*abs(dot_product(t, matmul(G, t))) + abs(dot_product(c, t)) + lam*sum(abs(z)) + maxval(abs(c))*zs
+    if (present(lw)) then
+       pen = sum(lv*abs(z))
+    else
+       pen = lam*sum(abs(z))                 ! the standard LASSO's form, bit for bit
+    endif
+    obj = 0.5d0*dot_product(t, matmul(G, t)) - dot_product(c, t) + pen
+    sca = 0.5d0*abs(dot_product(t, matmul(G, t))) + abs(dot_product(c, t)) + pen + maxval(abs(c))*zs
     gap = 2*nx*mu/sca
     if (pg_unit /= 0) then
 ! fold, lam index, iteration, mu, gap, dual residual / max|c|, al+be residual / lam, step taken to reach
 ! this iterate, lam/lam_max, s for the last iteration, s since the start of this solve, s since LASSO start
        write(pg_unit,'(i5,i5,i5,6es12.4,3f12.2)') pg_fold, pg_k, it, mu, gap, &
-&         maxval(abs(rt))/max(maxval(abs(c)), tiny(1d0)), maxval(abs(rs))/lam, stp, lam/pg_lmax, &
+&         maxval(abs(rt))/max(maxval(abs(c)), tiny(1d0)), maxval(abs(rs)/lv), stp, lam/pg_lmax, &
 &         wsec()-tipl, wsec()-tip0, wsec()-pg_t0
        flush(pg_unit)
        tipl = wsec()
     endif
-! al + be = lam to max(tol, 1e-8) relative: after the gap has converged this residual also ends at a round-off
+! al + be = lv (lam, or lam lw_i) to max(tol, 1e-8) relative: after the gap has converged this residual also ends at a round-off
 ! level (ZnO cubic model, 0.003 eV/A noise: 1.5e-10 at a gap of 5e-16, then a non-finite step)
-    if (maxval(abs(rs)) <= max(tol, 1d-8)*lam .and. gap <= tol) then
+    if (maxval(abs(rs)/lv) <= max(tol, 1d-8) .and. gap <= tol) then
        if (maxval(abs(rt)) <= tol*maxval(abs(c))) then
           conv = .true. ; exit
        endif
@@ -529,6 +558,14 @@
  integer k, kk, nl
  real(dp) pk, t0, t1, t2
  logical tim
+ if (allocated(mm_eps)) then                 ! enforce_inv=5: sqrt penalty by majorization-minimization
+    if (present(Gd)) then
+       call mm_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, Gd)
+    else
+       call mm_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv)
+    endif
+    return
+ endif
  tim = ltiming()
  nconv = 0 ; selold = .false. ; pk = 0
  nl = nlam
@@ -575,6 +612,114 @@
     endif
  enddo
  end subroutine classo_path
+!-------------------------------------------------------------------------------
+ subroutine mm_path(n, nx, G, c, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv, npf, Gd)
+!! enforce_inv=5 (2026-12-04, user): the penalized fit
+!!     F(t) = 1/2 t^T G t - c^T t + lam sum_i sqrt(|z_i| + e_i),   z = z0 + Q t,  e = mm_eps
+!! at every lam of the grid, by majorization-minimization. sqrt is concave in |z|, so its tangent at the
+!! current z^(m),  sqrt(|z|+e) <= sqrt(|z^(m)|+e) + (|z| - |z^(m)|) v,  v_i = 1/(2 sqrt(|z^(m)_i|+e_i)),
+!! is an upper bound equal to it at z^(m). Minimising the bound is the weighted constrained LASSO
+!! (ipm_classo with lw = v; convex, exact zeros), so F(t^(m+1)) <= F(t^(m)): F decreases monotonically and
+!! the iteration stops at a stationary point of F when it decreases by < mm_tol relative. lam, e and the
+!! scale of the weights stay fixed during the iteration (no renormalisation: that would change F).
+!! F is not convex, so the result depends on the start: the path goes from the smallest lam (start: the
+!! least-squares fit on these rows, every term in) to the largest, each lam starting from the previous
+!! solution. Terms are only switched off along the path, never trapped at 0 by the infinite slope of
+!! sqrt(|z|+e) at small e (a path from t = 0 would keep every term at 0).
+!! Arguments as classo_path:
+!!   n, nx       in   sizes of t (kernel directions) and z (FCs)
+!!   G(n,n), c(n) in  quadratic and linear term of the data part (training rows; filter/L2 penalties included)
+!!   Q(nx,n), z0(nx) in  z = z0 + Q t
+!!   nlam, lam(nlam) in  the lam grid, DEcreasing (as classo_path); traversed from lam(nlam) up to lam(1)
+!!   tol, maxit  in   interior-point tolerance and iteration limit (each MM step)
+!!   Tl(n,nlam)  out  MM solution at each lam;  Tr(n,nlam) out  least-squares refit on its support
+!!   nsel(nlam)  out  support size |z_i| > sel_tol max|z|;  nits(nlam) out  IPM iterations summed over MM steps
+!!   nconv       out  number of lam where some IPM solve did not converge
+!!   npf, Gd     optional, as classo_path (effective free parameters of the refits, noise test)
+!! Side effects: counters mm_n* (mm_report), progress lines on unit 6.
+ integer, intent(in) :: n, nx, nlam, maxit
+ real(dp), intent(in) :: G(n,n), c(n), Q(nx,n), z0(nx), lam(nlam), tol
+ real(dp), intent(out) :: Tl(n,nlam), Tr(n,nlam)
+ integer, intent(out) :: nsel(nlam), nits(nlam), nconv
+ real(dp), intent(out), optional :: npf(nlam)
+ real(dp), intent(in), optional :: Gd(n,n)
+ real(dp) t(n), tn(n), z(nx), zn(nx), v(nx), gap, fo, fn, pk, t0, t1, t2, sc
+ logical sel(nx), selold(nx), selall(nx), conv, bad
+ integer k, kprev, it, nit
+ nconv = 0 ; selold = .false. ; pk = 0 ; kprev = 0
+ mm_npath = mm_npath + 1
+! start: least-squares fit on these rows (all terms; G holds the SVD filter penalty, so the
+! unresolved directions are damped as in svd_set)
+ selall = .true.
+ call refit_support(n, nx, G, c, Q, z0, selall, t)
+ do k = nlam, 1, -1
+    t0 = wsec() ; pg_k = k ; nits(k) = 0 ; bad = .false.
+    mm_nlam = mm_nlam + 1
+    fo = fmm(t, lam(k))
+    do it = 1, mm_maxit
+       z = z0 + matmul(Q, t)
+       v = 0.5d0/sqrt(abs(z) + mm_eps)
+       call ipm_classo(n, nx, G, c, Q, z0, lam(k), tol, maxit, tn, zn, gap, nit, conv, v)
+       nits(k) = nits(k) + nit ; mm_nstep = mm_nstep + 1
+       if (.not. conv) bad = .true.
+       fn = fmm(tn, lam(k))
+       sc = abs(fn) + abs(fo) + tiny(1d0)
+       if (fn > fo + 1d-12*sc) then           ! the bound was not minimised accurately enough: keep t
+          mm_nup = mm_nup + 1
+          exit
+       endif
+       t = tn
+       if (fo - fn <= mm_tol*sc) exit
+       fo = fn
+    enddo
+    if (it > mm_maxit) mm_nmax = mm_nmax + 1
+    if (bad) nconv = nconv + 1
+    t1 = wsec()
+    Tl(:,k) = t
+    z = z0 + matmul(Q, t)
+    sel = abs(z) > sel_tol*maxval(abs(z)) ; nsel(k) = count(sel)
+    if (kprev > 0 .and. all(sel .eqv. selold)) then
+       Tr(:,k) = Tr(:,kprev)
+    elseif (nsel(k) == 0 .and. all(z0 == 0)) then
+       Tr(:,k) = 0 ; pk = 0
+    else
+       if (present(Gd)) then
+          call refit_support(n, nx, G, c, Q, z0, sel, Tr(:,k), pk, Gd)
+       else
+          call refit_support(n, nx, G, c, Q, z0, sel, Tr(:,k), pk)
+       endif
+    endif
+    if (present(npf)) npf(k) = pk
+    selold = sel ; kprev = k
+    t2 = wsec()
+    call progress_line(k, nlam, lam(k), nits(k), gap, .not. bad, nsel(k), t1-t0, t2-t1)
+    write(*,'(a,i4,a,i4,a,es14.6)') ' LASSO MM: lam', k, '  MM steps', min(it, mm_maxit), '  objective', fmm(t, lam(k))
+    flush(6)
+ enddo
+ contains
+    real(dp) function fmm(tt, lm)
+!! the MM objective F(tt) at lam = lm (see above)
+    real(dp), intent(in) :: tt(n), lm
+    real(dp) zz(nx)
+    zz = z0 + matmul(Q, tt)
+    fmm = 0.5d0*dot_product(tt, matmul(G, tt)) - dot_product(c, tt) + lm*sum(sqrt(abs(zz) + mm_eps))
+    end function fmm
+ end subroutine mm_path
+!-------------------------------------------------------------------------------
+ subroutine mm_report(uout)
+!! enforce_inv=5: one line with the MM counters (paths, lam points, MM steps, lam points that hit
+!! mm_maxit, rejected steps where F rose) on unit 6 and, if uout > 0, on unit uout (with a leading '#');
+!! then resets them.
+!!   uout  in  extra unit to write to (lasso.dat); <= 0: screen only
+ integer, intent(in) :: uout
+ character(len=200) line
+ write(line,'(a,i4,a,i6,a,i8,a,f7.2,a,i5,a,i5)') ' LASSO MM: paths', mm_npath, '  lam points', mm_nlam, &
+&   '  MM steps', mm_nstep, ' (mean', dble(mm_nstep)/max(mm_nlam,1), ')  at mm_maxit', mm_nmax, &
+&   '  objective rose (step rejected)', mm_nup
+ write(*,'(a)') trim(line) ; flush(6)
+ if (uout > 0) write(uout,'(a,a)') '#', trim(line)
+ mm_npath = 0 ; mm_nlam = 0 ; mm_nstep = 0 ; mm_nmax = 0 ; mm_nup = 0
+ end subroutine mm_report
 !-------------------------------------------------------------------------------
  subroutine progress_line(k, nlam, lamk, nit, gap, conv, nsel, tipm, tref)
 !! one line per (fold, lam) solve on unit 6 (flushed), with the running estimate of the time left in
@@ -740,6 +885,9 @@
  endif
  Gp = G + P ; cp = c - cpz
  lmax = maxval(abs(matmul(Q, cp)))   ! cp = c with the L2 term (= c without it)
+! enforce_inv=5: the grid's top = lam_max of the weighted LASSO with the MM weights at the least-squares
+! fit (v_i = 1/(2 sqrt(|z_i| + e_i))), the largest lam at which the first MM step can still keep a term
+ if (allocated(mm_eps)) lmax = maxval(abs(matmul(Q, cp))*2*sqrt(abs(z0 + matmul(Q, tfull)) + mm_eps))
  do k = 1, nlam
     lam(k) = lmax*exp(log(epsratio)*dble(k-1)/dble(max(nlam-1,1)))
  enddo
@@ -750,6 +898,8 @@
 ! then on the grid points between the coarse neighbours of the coarse minimum; the noise test (rule 1)
 ! by bisection on the all-rows path. FOCEX_LASSO_GRID=full: every lam, as before.
  full = lgrid_full() ; use1se = lone_se()
+! enforce_inv=5: the MM path depends on where it starts, so the folds and all rows take every lam of the grid, in order
+ if (allocated(mm_eps)) full = .true.
  kstep = 4
  if (full) kstep = 1
  ev = .false. ; ar = .false. ; nsel = 0 ; nits = 0 ; el = 0 ; er = 0 ; ml = 0 ; mr = 0 ; sr = 0
@@ -850,7 +1000,16 @@
  write(*,'(a,i4,a,es10.3,a,f10.1,a)') ' LASSO progress: lam chosen, k', ibest, ' lam/lam_max', lam(ibest)/lmax, &
 &    '; all-rows fit at', wsec()-pg_t0, ' s'
  flush(6)
- if (full .and. rule /= 1) then
+ if (rule /= 1 .and. allocated(mm_eps)) then
+! enforce_inv=5: the MM path depends on where it starts, so all rows take the same whole grid as the folds
+    pg_fold = 0 ; pg_total = pg_done + nlam
+    call classo_path(nker, ncol, Gp, cp, Q, z0, nlam, lam, tol, maxit, Tl, Tr, nsel, nits, nconv)
+    if (nconv > 0) info = max(info, 2)
+    do k = 1, nlam
+       rssk(k) = rssof(Tr(:,k))
+    enddo
+    ar = .true.
+ elseif (full .and. rule /= 1) then
     do k = 1, ibest
        if (.not. ar(k)) call allrows(k)
     enddo
@@ -863,6 +1022,7 @@
  else
     x = x0 + matmul(Q, Tl(:,ibest))/w
  endif
+ if (allocated(mm_eps)) call mm_report(uio)
  if (uio > 0) then
     write(uio,'(a)') '#   k        lam/lam_max  CV err LASSO   CV err refit   std err   (all rows:) selected  IPM it' &
 &                    //'  [rule 1: RSS refit - RSS_full, free parameters]'

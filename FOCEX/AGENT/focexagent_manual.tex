@@ -559,8 +559,10 @@ The supercell tasks are checked again before they are skipped:
 
 \subsection{Defaults}
 \begin{itemize}
-\item \cmd{ACCURACY: Accurate}: ENCUT 600\,eV, EDIFF $10^{-7}$\,eV, EDIFFG $-0.003$\,eV/\AA,
-  PREC Accurate in every VASP step; the relaxation uses IBRION = 1 (quasi-Newton). \cmd{Normal}: 450\,eV, $10^{-6}$, $-0.003$, PREC Normal --
+\item \cmd{ACCURACY: Accurate}: ENCUT 600\,eV, EDIFF $= 5\times10^{-9}$\,eV $\times$ (number of atoms of the cell of
+  the run; $10^{-8}$ for 2 atoms, $6\times10^{-7}$ for a 120-atom supercell), EDIFFG $-0.001$\,eV/\AA, ALGO = All (not in
+  the DFPT step; an ALGO line of your own wins), PREC Accurate in every VASP step; no atom is fixed in the relaxation,
+  so EDIFFG holds for every atom; the relaxation uses IBRION = 1 (quasi-Newton). \cmd{Normal}: 450\,eV, $10^{-6}$, $-0.003$, PREC Normal --
   cheaper, but the residual forces of the relaxed structure are larger (0.01\,eV/\AA\ in a ZnO
   test), which adds noise to the force constants. DFPT uses EDIFF $10^{-8}$.
 \item Relaxation and SCF k-mesh: VASP-Flow's \cmd{coarse} density (1000 k-points per reciprocal
@@ -712,7 +714,7 @@ FCFLAGS & 1 1 1 1 1 1: ranks 3--8 within the shells; 0 = 2-body to the FC2 range
 LASSO\_RATIO & 2: below 2 equations per unknown an extra LASSO run & LASSO\_RATIO: 3 \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{VASP}}} \\
 FUNCTIONAL & R2SCAN & FUNCTIONAL: PBEsol \quad (PBE, PBEsol, LDA, AM05, R2SCAN, HSE06, VV10) \\
-ACCURACY & Accurate: ENCUT 600\,eV, EDIFF $10^{-7}$, EDIFFG $-0.003$, PREC Accurate &
+ACCURACY & Accurate: ENCUT 600\,eV, EDIFF $5\times10^{-9}\,N_{\rm atoms}$, EDIFFG $-0.001$, ALGO All, PREC Accurate &
   ACCURACY: Normal \quad (450\,eV, $10^{-6}$, $-0.003$) \\
 ENCUT & from ACCURACY & ENCUT: 520 \\
 KMESH\_DENSITY & coarse (1000 k-points per reciprocal atom); fine (6000) if every element is a metal &

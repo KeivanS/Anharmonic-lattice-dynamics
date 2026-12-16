@@ -26,6 +26,11 @@ module params
 ! pm_max (default.params line 8, absent or 0 = 0.3; 2026-11-11, user): p/m above which the fit diagnostics
 ! recommend LASSO (enforce_inv=3); a warning only, the fit is unchanged (fit_diagnostics.f90)
  real(r15):: pm_max = 0.3d0
+! lasso_rw (default.params line 9, absent or 0 = 3; 2026-12-02, user): number of reweighted-L1 rounds after
+! the standard LASSO + refit, used only with enforce_inv=4. Round r uses the extra column weight v_j = 1/sqrt(w0_j (|x_j| + s_j)),
+! x_j from round r-1, s_j the standard error of the least-squares fit, w0_j the column rms: a convex
+! approximation of an L_1/2 penalty (Candes, Wakin, Boyd 2008) with the floor s_j instead of a free epsilon.
+ integer  :: lasso_rw = 0
  logical  :: pm_given = .false.
 ! svd_noise_check: svd_set compares the measured relative noise of its fit with line 2's guess and raises the
 ! cut (svd_ridge.f90). Only for fits of the forces themselves: focex.f90 sets it around them (off for fits of

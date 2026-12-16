@@ -34,6 +34,15 @@ DFPT: off
 FOCEX_X: $FOCEX_X
 SC_SNAPS_X: $SC_SNAPS_X
 READ_OUTCAR_X: $READ_OUTCAR_X
+# no Gamma mesh of the fcc primitive cell unfolds onto a mesh of the simple-cubic 2x2x2 supercell (bcc vs sc
+# reciprocal lattices), so the supercell check (dfd428a) needs this override; the fake VASP ignores k-points
+KPOINTS_snaps
+fake-VASP test
+0
+Gamma
+1 1 1
+0 0 0
+KPOINTS_snaps_END
 EOF
 export VASP_STD="$W/fake_vasp" MPI_NP=1
 "$PY" "$HERE/../focex-agent.py" --profile workstation --force   # focex-agent-instructions.txt, POSCAR

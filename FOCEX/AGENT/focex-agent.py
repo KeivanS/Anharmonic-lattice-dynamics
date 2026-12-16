@@ -98,8 +98,43 @@ try:
 except Exception as e:                                        # pragma: no cover
     sys.exit(f'focex-agent needs VASP-Flow at {VASPFLOW} (set VASP_FLOW_DIR): {e}')
 
-ACCURACY = {'accurate': dict(ENCUT=600, EDIFF='1E-7', EDIFFG=-0.003, PREC='Accurate'),   # EDIFFG -0.001 until 2026-11-09 (user)
+# Accurate (user, 2026-12-11): EDIFFG -0.001 again (-0.003 from 2026-11-09 to 2026-12-11 left 0.018 eV/A on an atom of
+# ZnPS3), EDIFF = EDIFF_PER_ATOM x number of atoms of the cell of the run (2 atoms: 1E-8; 120 atoms: 6E-7), so the
+# energy error per atom is the same in the primitive cell and in the supercell; ALGO = All (see vasp_inst).
+ACCURACY = {'accurate': dict(ENCUT=600, EDIFF='1E-7', EDIFF_PER_ATOM=5e-9, EDIFFG=-0.001, PREC='Accurate'),
             'normal':   dict(ENCUT=450, EDIFF='1E-6', EDIFFG=-0.003, PREC='Normal')}
+
+
+def ediff_for(acc, natoms):
+    """EDIFF of a run. acc: an ACCURACY entry; natoms: atoms in the cell of the run (0 or None: not known).
+    Returns the INCAR value as a string: EDIFF_PER_ATOM x natoms if the entry has it and natoms is known, else acc['EDIFF']."""
+    if acc.get('EDIFF_PER_ATOM') and natoms:
+        return ('%.1E' % (acc['EDIFF_PER_ATOM'] * natoms)).replace('E-0', 'E-')
+    return acc['EDIFF']
+
+
+def poscar_natoms(path):
+    """Number of atoms of a POSCAR (path), 0 if it cannot be read."""
+    try:
+        L = open(path).read().splitlines()
+        row = L[6] if L[5].split()[0].isalpha() else L[5]
+        return sum(int(x) for x in row.split())
+    except Exception:
+        return 0
+
+
+def all_atoms_free(path):
+    """Rewrite the relaxation POSCAR (path, in place) so that no atom is fixed: every 'F' selective-dynamics flag
+    becomes 'T'. VASP-Flow fixes atom 1 against drift, but VASP tests EDIFFG on the free atoms only, so the fixed atom
+    keeps minus the sum of all the other forces (ZnPS3: 9 x 0.002 = 0.018 eV/A); VASP removes the drift anyway."""
+    L = open(path).read().splitlines()
+    if len(L) > 8 and (L[7].lower().startswith('s') or L[6].lower().startswith('s')):
+        i = 7 if L[7].lower().startswith('s') else 6
+        for k in range(i + 2, len(L)):
+            s = L[k].split()
+            if len(s) >= 6 and set(s[3:6]) <= {'T', 'F'}:
+                L[k] = '  %s %s %s  T T T' % tuple(s[:3])
+        open(path, 'w').write('\n'.join(L) + '\n')
 SUPERCELL = {'small': (10.0, 100), 'large': (14.0, 300)}     # min face distance (A), max atoms
 OMEGA2_CM = 521.4709264 ** 2          # bands.dat: omega^2 in eV/(A^2 amu) -> (1/cm)^2
 METALS = set('''Li Be Na Mg Al K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Rb Sr Y Zr Nb Mo Tc Ru Rh
@@ -241,6 +276,11 @@ def parse_instructions(path):
         sys.exit('ELECTRONIC needs the SCF of MODE: from_scratch')
     fx['electronic'] = [x for x in ELECTRONIC if x in el]
     fx['lobster_x'] = os.path.expanduser(keyword(rest, 'LOBSTER_X') or os.environ.get('LOBSTER_X') or '')
+    # FORCEDISP2_SNAPS: snap_012 snap_015 ... (or 012 015) -- collect puts these snapshots in FORCEDISP2 (POSCAR2 =
+    # POSCAR1) instead of FORCEDISP1: the fits use FORCEDISP1 only (number of pairs 1), so they are left out but
+    # kept for a comparison fit with both pairs (e.g. snapshots in another electronic state)
+    fx['fd2_snaps'] = sorted({'snap_' + s.replace('snap_', '').zfill(3)
+                              for s in (keyword(rest, 'FORCEDISP2_SNAPS') or '').split('#')[0].split()})
     fx['stop_after'] = (keyword(rest, 'STOP_AFTER') or '').split('#')[0].strip().lower()
     if fx['stop_after'] and fx['stop_after'] not in TASKS:
         sys.exit(f'STOP_AFTER must be one of {", ".join(TASKS)}, not {fx["stop_after"]!r}')
@@ -402,15 +442,20 @@ def compress_values(vals):
     return ' '.join(out)
 
 
-def vasp_inst(inst, fx, step, extra=()):
-    """VASP-Flow instructions for one step: accuracy defaults, then the user's blocks."""
+def vasp_inst(inst, fx, step, extra=(), natoms=0):
+    """VASP-Flow instructions for one step: accuracy defaults, then the user's blocks.
+    natoms: atoms in the cell of the run, for the size-scaled EDIFF (0: the fixed EDIFF of the accuracy level)."""
     d = json.loads(json.dumps(inst))
     acc = ACCURACY[fx['accuracy']]
     d['encut_val'] = inst.get('encut_val') or acc['ENCUT']
     d['ediffg'] = inst.get('ediffg') or acc['EDIFFG']
     b = fx['blocks']
     user_all, user_step = incar_lines(b.get('incar')), incar_lines(b.get('incar_' + step))
-    first = [f"PREC = {acc['PREC']}"] + ([] if step == 'dfpt' else [f"EDIFF = {acc['EDIFF']}"])
+    first = [f"PREC = {acc['PREC']}"] + ([] if step == 'dfpt' else [f"EDIFF = {ediff_for(acc, natoms)}"])
+    if step != 'dfpt' and fx['accuracy'] == 'accurate':
+        # ALGO = All (conjugate gradient on all bands; user 2026-12-11): robust for meta-GGA, +U and magnetic cells where
+        # the Davidson + mixing default stalls; a user ALGO line comes later and wins. Not for DFPT (left to VASP-Flow).
+        first.append('ALGO = All')
     step_list = list(extra) + user_step
     if step == 'dfpt' and not has_tag(user_all + user_step, 'EDIFF'):
         step_list = ['EDIFF = 1E-8'] + step_list             # linear response wants it tight
@@ -973,7 +1018,8 @@ class Agent:
         return os.path.join(self.proj, *a)
 
     def gen(self, poscar, step, extra=()):
-        g = VASPInputGenerator(poscar, vasp_inst(self.inst, self.fx, step, extra), profile=self.profile)
+        g = VASPInputGenerator(poscar, vasp_inst(self.inst, self.fx, step, extra, poscar_natoms(poscar)),
+                               profile=self.profile)
         g._kpoints_from_kpra = lambda kpra: kmesh_from_kpra(g, kpra)      # no parity rounding
         return g
 
@@ -1026,6 +1072,7 @@ class Agent:
     def write_relax(self):
         d = self.d('01_relax')
         self.gen(self.d('POSCAR.init'), 'relax').generate_relax_input(d)
+        all_atoms_free(os.path.join(d, 'POSCAR'))
         self.link_potcar(d)
 
     # ---- task 2: POSCAR0, SCF, DFPT -----------------------------------------
@@ -1815,7 +1862,13 @@ class Agent:
             return False, 'not converged: ' + ' '.join(bad)
         if not os.path.isfile(self.fx['read_outcar_x']):
             return False, f"read_outcar.x not found at {self.fx['read_outcar_x']} (set READ_OUTCAR_X)"
-        out, worst_sum, worst_pos = [], 0.0, 0.0
+        fd2 = self.fx['fd2_snaps']
+        unknown = [s for s in fd2 if s not in {os.path.basename(d) for d in dirs}]
+        if unknown:
+            return False, f'FORCEDISP2_SNAPS names folders that are not snapshots: {" ".join(unknown)}'
+        if 'snap_000' in fd2:
+            return False, 'FORCEDISP2_SNAPS cannot take snap_000 (the undistorted reference of FORCEDISP1)'
+        out, out2, worst_sum, worst_pos = [], [], 0.0, 0.0
         for d in dirs:
             subprocess.run(self.fx['read_outcar_x'], cwd=d, capture_output=True)
             txt = open(os.path.join(d, 'pos-forc.dat')).read()
@@ -1827,11 +1880,20 @@ class Agent:
             worst_sum = max(worst_sum, np.linalg.norm(a[:, 3:].sum(0)))
             df = (a[:, :3] - p['X']) @ np.linalg.inv(p['A'])
             worst_pos = max(worst_pos, np.abs((df - np.rint(df)) @ p['A']).max())
-            out.append(txt)
+            (out2 if os.path.basename(d) in fd2 else out).append(txt)
         write(os.path.join(top, 'FORCEDISP1'), ''.join(out))
         shutil.copy(self.d('03_snaps', 'poscar_000'), os.path.join(top, 'POSCAR1'))
-        msg = (f'FORCEDISP1 from {len(dirs)} OUTCARs; POSCAR1 = poscar_000; max |sum F| = {worst_sum:.2e} eV/A; '
+        for f in ('FORCEDISP2', 'POSCAR2'):             # an earlier split is not left behind
+            if os.path.isfile(os.path.join(top, f)):
+                os.remove(os.path.join(top, f))
+        self.state['fd2_snaps'] = fd2
+        msg = (f'FORCEDISP1 from {len(out)} OUTCARs; POSCAR1 = poscar_000; max |sum F| = {worst_sum:.2e} eV/A; '
                f'max |r_OUTCAR - r_POSCAR| = {worst_pos:.1e} A')
+        if out2:
+            write(os.path.join(top, 'FORCEDISP2'), ''.join(out2))
+            shutil.copy(self.d('03_snaps', 'poscar_000'), os.path.join(top, 'POSCAR2'))
+            msg += (f'; FORCEDISP2_SNAPS: {len(out2)} snapshots in FORCEDISP2 (POSCAR2 = POSCAR1), not in the fits: '
+                    + ' '.join(fd2))
         sig, pstress = outcar_stress(os.path.join(top, 'snap_000', 'OUTCAR'))
         if sig is None:
             msg += '; no full stress tensor in snap_000/OUTCAR (ISIF < 2): stress.params not written'
@@ -2274,10 +2336,14 @@ class Agent:
                 if bad:
                     return f'no converged OUTCAR in {len(bad)} folder(s): {" ".join(bad[:10])}'
             if t == 'collect':
-                f = self.d('04_supercells', 'FORCEDISP1')
-                n = open(f).read().count('POSITION') if os.path.isfile(f) else 0
+                if self.state.get('fd2_snaps', []) != self.fx['fd2_snaps']:
+                    return 'FORCEDISP2_SNAPS changed'
+                n = 0
+                for k in (1, 2) if self.fx['fd2_snaps'] else (1,):
+                    f = self.d('04_supercells', f'FORCEDISP{k}')
+                    n += open(f).read().count('POSITION') if os.path.isfile(f) else 0
                 if n != len(dirs):
-                    return f'FORCEDISP1 has {n} snapshots, 04_supercells {len(dirs)}'
+                    return f'FORCEDISP1{"+2" if self.fx["fd2_snaps"] else ""} has {n} snapshots, 04_supercells {len(dirs)}'
         if t == 'electronic':
             bad = [s for s in self.el_steps()[0] if not self.el_status(s)[0]]
             if bad:
