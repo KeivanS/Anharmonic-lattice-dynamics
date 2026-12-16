@@ -49,6 +49,27 @@ It works in one of two modes:
 
    Green: VASP; orange: SC-SNAPS, FOCEX and their tools; blue: your input.
 
+.. _agent-flow:
+
+The three parts of the workflow
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The tasks fall into three parts, each with its own programs; the flowcharts show what each part reads,
+runs and passes on. (a) The DFT part is done with VASP-Flow: relaxation, the reduced and oriented cell
+``POSCAR0``, the SCF, DFPT when there is a gap, and optionally the electronic-structure steps
+(``ELECTRONIC``); with ``STOP_AFTER: electronic`` the agent stops there, a DFT-only run. (b) The force
+constants: SC-SNAPS snapshots, one VASP run per snapshot, the collected forces, FOCEX and its plots;
+``extract_only`` enters at FOCEX with your own data. (c) THERMACOND, on the force constants of a FOCEX
+folder. (d) How FOCEX and THERMACOND go together: every fit has its own FOCEX folder and, with THERMACOND,
+its own THERMACOND folder with its own ``latdyn.params`` (:ref:`agent-newfit`).
+
+.. figure:: _static/img/focexagent_parts.png
+   :width: 95%
+   :align: center
+
+   Green: VASP; orange: SC-SNAPS, FOCEX and their tools; yellow: THERMACOND; blue: input files; dashed:
+   results passed on.
+
 What you need, and how to install it
 ------------------------------------
 
@@ -122,7 +143,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.12
+   focex-agent --version                # focex-agent 1.16
 
 The agent finds the programs at these places; a program installed elsewhere is named in the
 instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
@@ -377,7 +398,33 @@ The supercell tasks are checked again before they are skipped:
    symmetry (``ISYM = 0``) and a k-mesh equivalent to the SCF one (:ref:`agent-kmesh`); magnetic
    moments given per atom are carried over to the supercell.
 ``vasp_snaps``
-   The VASP runs of the snapshots, one after the other. A run that fails does not stop the others;
+   The VASP runs of the snapshots, one after the other. The undistorted supercell ``snap_000`` runs
+   first and the snapshots start from its result (``SNAPS_START``):
+
+   ``chgcar``
+      ``04_supercells/sym_000`` is the undistorted supercell with symmetry on (``ISYM = 2``; few
+      k-points, so it is fast) and gives a CHGCAR. ``snap_000`` (``ISYM = 0``) starts from that CHGCAR
+      (``ICHARG = 1``) and writes its WAVECAR and CHGCAR. Every other snapshot starts from those
+      (``ISTART = 1``, ``ICHARG = 1``), which it reads through links to ``snap_000``.
+   ``wavecar``
+      No run with symmetry: ``snap_000`` starts from scratch and writes its WAVECAR; the snapshots
+      start from it (``ISTART = 1``, ``ICHARG = 0``).
+   ``auto`` (default)
+      ``chgcar``, but ``wavecar`` with a meta-GGA. Measured on the 2-atom cell of TaN with VASP 5.4.4
+      (one test, 300 eV): an r2SCAN run started from a CHGCAR needed more SCF steps than one from
+      scratch (22 instead of 17 for ``snap_000``; a displaced cell 15 with WAVECAR and CHGCAR, 13 with
+      the WAVECAR only, 17 from scratch), while with PBE the CHGCAR helped (10 instead of 14; 6, 8 and
+      13). ``SNAPS_START: chgcar`` forces the full scheme for any functional.
+   ``scratch``
+      Every run from atomic charges and random wavefunctions (as before version 1.13).
+
+   ``report.log`` says for each snapshot whether VASP read the WAVECAR. The WAVECAR and CHGCAR of
+   ``snap_000`` are removed when all snapshots are converged. If ``snap_000`` is converged but its
+   WAVECAR is gone while two or more snapshots are still to run (runs started with an older version),
+   the first of them starts from scratch and writes the WAVECAR for the others; ``snap_000`` is not
+   run again. With ``VASP_RUN: external`` the jobs are chained in the same order (``start_files.sh``
+   in each folder; a snapshot whose start files are missing starts from scratch).
+   A run that fails does not stop the others;
    the failed ones are listed in ``report.log``, and ``resubmit_failed.sh`` reruns only those. An
    existing OUTCAR is never overwritten (it is kept as ``OUTCAR.1``, ...).
 ``collect``
@@ -401,8 +448,16 @@ The supercell tasks are checked again before they are skipped:
    imaginary modes) and the highest frequency. If the DOS range of ``latdyn.params`` does not fit
    the frequencies, FOCEX is run again with one that does.
 ``plots``
-   The gnuplot scripts ``bvel.plt``, ``all.plt``, ``qha.plt`` are filled in and run in every FOCEX
-   folder (:ref:`agent-results`); ``makeplots.sh`` remakes them.
+   Every FOCEX folder gets two plot scripts, to be run and edited there: ``makeplots.sh`` (gnuplot:
+   ``FOCEX/PLOTTING/allplots`` fills the gnuplot scripts -- bands, band Gruneisen parameters, group
+   velocities, DOS, QHA, FCs -- and makes the PDFs) and ``pyplots.py`` (matplotlib: a copy of
+   ``FOCEX/PLOTTING/pyplots.py``, the same graphs and the phonons projected on the atom species;
+   ``python3 pyplots.py``). The agent runs ``makeplots.sh`` when gnuplot has the pdfcairo terminal,
+   else ``pyplots.py`` (:ref:`agent-results`). The two write files of the same names
+   (``all-NAME.pdf``, ...): the script run last wins. A ``pyplots.py`` that is in the folder is never
+   written again, so your changes stay (delete it to get the current script).
+   ``07_thermacond`` gets the same pair for the THERMACOND plots (``makeplots.sh``: ``kappa.plt``;
+   ``pyplots.py``: a copy of ``kappaplots``, files ``*_mpl-NAME.pdf``).
 ``thermacond``
    THERMACOND in ``07_thermacond``: linewidths or the thermal conductivity, when ``THERMACOND_JOB``
    is 1, 2 or 3; skipped for 0, the default (:ref:`agent-thermacond`).
@@ -432,10 +487,11 @@ The supercell
 
 ``SUPERCELL:`` takes one of three forms:
 
-- ``SMALL`` (the default): the multiple m1×m2×m3 of the conventional cell with the fewest atoms
-  whose faces are at least 10 Å apart, at most 100 atoms;
+- ``SMALL`` (the default): the multiple m1×m2×m3 of the conventional cell (for a centred lattice
+  also of the primitive cell) with the fewest atoms whose faces are at least 10 Å apart, at most
+  100 atoms;
 - ``LARGE``: the same with 14 Å and at most 300 atoms. In both, if no such multiple is small
-  enough, the one with the largest face distance; it keeps the symmetry of the lattice;
+  enough, the one with the largest face distance;
 - **the supercell matrix itself**: nine integers, the three rows of the matrix that the agent
   writes to SC-SNAPS's ``supercell.inp``. The first three integers n11 n12 n13 give the first
   supercell vector as a combination of the primitive vectors of POSCAR0,
@@ -447,6 +503,40 @@ The supercell
   determinant must be positive.
 
 The report gives the matrix and the number of atoms (for SMALL and LARGE also the face distance).
+
+**Supercells that the k-mesh of the primitive cell allows.** The relaxation and the SCF of the
+primitive cell use a Gamma mesh n1 n2 n3. The agent recommends, and by itself chooses, only a
+supercell that has a Gamma mesh with *exactly* the same k-points: this guarantees that the forces
+and the pressure calculated in the supercell agree with those calculated in the primitive cell. Any
+other supercell or supercell mesh is run when you ask for it, with a warning that this agreement is
+not guaranteed. For a multiple m1×m2×m3 of the primitive cell this means
+that m\ :sub:`i` divides n\ :sub:`i`, and the supercell mesh is n\ :sub:`i`/m\ :sub:`i`. With the
+mesh 6 7 9 the supercells 2×1×3 and 3×1×3 are allowed (7 is prime), the latter with the mesh 2 7 3.
+In general, for a supercell matrix S (rows in primitive units) and meshes N and M, the matrix
+diag(M) S diag(1/N) must be an integer matrix of determinant ±1 (the two Born–von Kármán cells are
+the same lattice). No multiple of a centred conventional cell passes this test (fcc, bcc: n times
+the fcc lattice is never a cubic lattice), so such crystals get multiples of the primitive cell;
+m×m×m keeps the symmetry of the lattice.
+
+- ``SMALL`` and ``LARGE`` choose among the allowed supercells; the report lists the allowed
+  multiples and says when the choice without this condition would have been better.
+- A ``SUPERCELL`` matrix without such a mesh is used as you gave it: its runs get the Gamma mesh of
+  the same k-spacing, and ``report.log`` has a ``WARNING`` (the agreement of forces and pressure with
+  the primitive cell is not guaranteed) followed by ``RECOMMENDED``: the allowed multiples and the
+  supercell the strict rule would choose.
+- ``EXACT_KMESH: off`` makes ``SMALL`` and ``LARGE`` choose for size alone, as before version 1.14
+  (multiples of the conventional cell), and leaves the automatic mesh as the k-point density gives
+  it; the same warning is written when the supercell chosen has no such mesh.
+- When the mesh comes from the k-point density (no ``KMESH``, no KPOINTS block), the agent raises it
+  before the relaxation to the nearest multiples of the supercell it wants (fcc argon: 10 10 10
+  becomes 12 12 12 for the 4×4×4 primitive supercell, mesh 3 3 3). A ``KMESH`` you give is used as it
+  is, and decides which supercells are allowed.
+- A ``KPOINTS_snaps`` block is your own mesh for the supercells: the supercell is then chosen for
+  size alone, and the ``supercells`` task writes the warning unless the block is the Gamma mesh with
+  exactly the k-points of the primitive mesh. The same holds for a ``KPOINTS`` file of a snapshot
+  folder that you edited.
+
+``state.json`` records the outcome as ``kmesh_exact`` (true or false).
 
 .. _agent-frame:
 
@@ -464,10 +554,13 @@ units (line 2) and the atoms in conventional coordinates.
 The k-mesh of the supercells
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If the supercell is a diagonal multiple of the primitive cell, its mesh is the SCF mesh divided by
-the multiples, rounded up (6 6 4 with a 3×3×2 supercell gives 2 2 2). Otherwise (every multiple of
-a centred conventional cell) it keeps the k-point spacing of the SCF mesh. ``KPOINTS_snaps`` sets
-it yourself (:ref:`agent-override`).
+The supercell runs get the Gamma mesh that has exactly the k-points of the SCF mesh of the primitive
+cell (:ref:`agent-supercell`): for a multiple m1×m2×m3 of the primitive cell, the SCF mesh divided
+by the multiples (6 6 4 with a 3×3×2 supercell gives 2 2 2). By itself the agent only chooses
+supercells that have such a mesh. A supercell without one (your ``SUPERCELL`` matrix, or
+``EXACT_KMESH: off``) gets the Gamma mesh of the same k-spacing as the SCF mesh, and a warning; the
+first line of the ``KPOINTS`` file says which of the two it is. ``KPOINTS_snaps`` sets the mesh
+yourself (:ref:`agent-override`).
 
 .. _agent-extract:
 
@@ -620,6 +713,13 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      - SMALL
      - SMALL, LARGE, or the 9 integers of the supercell matrix, as in ``supercell.inp`` (rows,
        primitive units; :ref:`agent-supercell`)
+   * - ``SNAPS_START``
+     - auto
+     - start of the supercell runs: auto, chgcar, wavecar or scratch (task ``vasp_snaps``)
+   * - ``EXACT_KMESH``
+     - on
+     - on: SMALL / LARGE only among supercells with a mesh of exactly the primitive k-points; off:
+       for size alone (:ref:`agent-supercell`)
    * - ``SNAPSHOTS``
      - 50
      - number of snapshots; can be raised later (:ref:`agent-scratch`)
@@ -942,9 +1042,70 @@ again: the finished tasks are skipped. Changing ``THERMACOND_JOB``, ``_MESH``, `
 ``07_thermacond/V3DELTA`` when the force constants and the mesh are the same (job 3 after job 2,
 new temperatures).
 
+.. _agent-newfit:
+
+Another fit of the same data
+----------------------------
+
+To try other settings of the fit (ranks, ranges, invariances, Born charges, ...) without losing the
+fit of the workflow, make a new fit in its own folder:
+
+.. code-block:: bash
+
+   focex-agent.py newfit <PROJECT_DIR> NAME [--from NAME0] [--thermacond | --no-thermacond]
+   focex-agent.py fit    <PROJECT_DIR> NAME
+
+``newfit`` makes ``05_focex_NAME`` with the ``*.params`` files of ``05_focex`` (of
+``05_focex_NAME0`` with ``--from``) and ``POSCARi``, ``FORCEDISPi``, ``stress.params`` of
+``04_supercells``; nothing is run. NAME is 1 to 40 letters, digits, ``_ . + -``; an existing folder
+is not overwritten. Edit the files, then ``fit`` runs FOCEX on them *as they are*: no file is
+written again, the blocks of the instruction file do not apply, there is no NOBORN or LASSO run, and
+the DOS range of ``latdyn.params`` is not changed (the report says when it does not fit the
+frequencies). The plots follow, with ``makeplots.sh`` and ``pyplots.py`` in the folder.
+
+FOCEX and THERMACOND read different things from ``latdyn.params``: FOCEX the mesh of the DOS and of
+the thermodynamic properties, THERMACOND its q mesh, the temperatures, the job and the solver. A fit
+with THERMACOND (``--thermacond``; the default when ``THERMACOND_JOB`` is not 0) therefore has a
+second folder, ``07_thermacond_NAME``, with its own ``latdyn.params`` (taken from ``07_thermacond``
+when that exists; line 1 q mesh, line 6 temperatures, line 8 job, line 9 solver). ``fit`` runs
+THERMACOND there when line 8 is 1, 2 or 3, on the force constants of ``05_focex_NAME``; inputs,
+outputs, ``V3DELTA`` and the plots stay in that folder. With ``THERMACOND_RUN: external`` ``fit``
+stops as WAITING (exit code 3) once the inputs are there; run THERMACOND, then ``fit`` again: FOCEX
+is not repeated.
+
+The results are recorded in ``report.log`` and under ``fits`` in ``state.json``; the tasks of the
+workflow, ``05_focex`` and ``07_thermacond`` are not touched. In aladyn-gui the same is done on the
+Progress page ("Other fits of the same data").
+
 Version history
 ---------------
 
+1.16
+   2026-12-16: the exact k-mesh rule of 1.14 is the recommendation and the default, no longer a
+   condition (:ref:`agent-supercell`): a ``SUPERCELL`` matrix, a ``KPOINTS_snaps`` block or an edited
+   snapshot ``KPOINTS`` without exactly the k-points of the primitive mesh is run, with a warning in
+   ``report.log`` that forces and pressure of the supercell are not guaranteed to agree with those of
+   the primitive cell, and the strict choice as the recommendation. New keyword ``EXACT_KMESH: off``
+   (``SMALL``/``LARGE`` for size alone). The ``supercells`` task no longer stops for a mesh that does
+   not unfold onto the primitive one.
+1.15
+   2026-12-16: flowcharts of the DFT, FOCEX and THERMACOND parts (:ref:`agent-flow`). ``newfit`` and ``fit``: another fit of the same data in ``05_focex_NAME``, run on its
+   files as they are, with THERMACOND in ``07_thermacond_NAME`` and its own ``latdyn.params``
+   (:ref:`agent-newfit`). Every FOCEX and THERMACOND folder gets both plot scripts, ``makeplots.sh``
+   (gnuplot) and ``pyplots.py`` (matplotlib); without a gnuplot that writes PDFs the matplotlib one is
+   run. Input files listed under ``user_files`` in ``state.json`` (files edited on the Progress page
+   of aladyn-gui) are run as they are and not written again.
+1.14
+   2026-12-16: only supercells that have a Gamma mesh with exactly the k-points of the mesh of the
+   primitive cell (:ref:`agent-supercell`): ``SMALL``/``LARGE`` choose among them (multiples of the
+   primitive cell for centred lattices), a ``SUPERCELL`` matrix without such a mesh stops ``snaps``,
+   and an automatic mesh is raised to multiples of the supercell before the relaxation. The mesh test
+   is done on the lattices (it took minutes for a 48-cell supercell).
+1.13
+   2026-12-16: the supercell runs start from the undistorted supercell (keyword
+   ``SNAPS_START: auto | chgcar | wavecar | scratch``): ``sym_000`` with symmetry gives the CHGCAR for
+   ``snap_000``, whose WAVECAR and CHGCAR start every snapshot; with a meta-GGA only the WAVECAR is
+   used (task ``vasp_snaps``).
 1.12
    2026-12-09: optional task ``electronic`` (keyword ``ELECTRONIC: bands dos elf lobster``): VASP-Flow's band
    structure, DOS, ELF and LOBSTER steps on the SCF, in ``08_bands`` to ``11_lobster``, with their plots;

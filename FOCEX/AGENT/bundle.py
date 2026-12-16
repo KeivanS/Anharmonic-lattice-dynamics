@@ -496,10 +496,13 @@ def prepare(proj, h=None):
     instr = open(os.path.join(proj, 'focex-agent-instructions.txt')).read()
     dfpt_auto = not re.search(r'^\s*DFPT\s*:\s*on', instr, re.I | re.M)
     py = h['python']
+    mine = set(st.get('user_files', []))          # files the user edited (aladyn-gui): used as they are
     for rel in dirs:
         d = os.path.join(proj, rel)
-        if kind != 'thermacond':
+        if kind != 'thermacond' and os.path.join(rel, 'INCAR') not in mine:
             fit_parallel(d, ranks(h), keep=user_parallel_tags(instr))
+        if os.path.join(rel, 'job.sh') in mine and os.path.isfile(os.path.join(d, 'job.sh')):
+            continue
         if kind == 'thermacond' and is_serial_tcond(h['tcond_exec']):
             # the serial build: one task, the node's cores as OpenMP threads (srun would start that many copies)
             body = (sbatch_header(h, f'{name}_tcond', h['time_thermacond'], cpus=int(h['ntasks_per_node'])) +
@@ -524,6 +527,12 @@ def prepare(proj, h=None):
                     pre.append(f'{py} gap_check.py || {{ echo "DFPT skipped: no gap in the SCF"; exit 0; }}')
                 pre.append(f'[ -f set_efield.py ] && {py} set_efield.py')
                 post.append(f'[ -f OUTCAR ] && {py} extract_born.py OUTCAR > extract_born.out 2>&1')
+            if rel.startswith('04_supercells/'):
+                # focex-agent SNAPS_START: wavecar -- snap_000 takes the CHGCAR of sym_000, the snapshots link the
+                # WAVECAR and CHGCAR of snap_000 (jobs in that order, afterok); the links are removed afterwards
+                pre.append('[ -f start_files.sh ] && bash start_files.sh')
+                if re.search(r'snap_\d+$', rel) and not rel.endswith('snap_000'):
+                    post.append('rm -f WAVECAR CHGCAR CHG')
             tag = rel.replace('04_supercells/', '').replace('/', '_')
             body = (sbatch_header(h, f'{name}_{tag}') + ''.join(l + '\n' for l in pre) +
                     mpi_line(h, h['vasp_exec'], 'vasp.out') + '\n' + ''.join(l + '\n' for l in post))
@@ -541,7 +550,10 @@ def prepare(proj, h=None):
          'cd "$(dirname "$0")"', 'set -e', 'ids=""']
     var = {}
     for k, rel in enumerate(dirs):
-        dep = f' --dependency=afterok:${var[after[rel]]}' if rel in after and after[rel] in var else ''
+        # the supercell runs only take start files from the folder they wait for and start from scratch without
+        # them (start_files.sh): afterany, so that a failed sym_000 or snap_000 does not strand the snapshots
+        how = 'afterany' if rel.startswith('04_supercells/') else 'afterok'
+        dep = f' --dependency={how}:${var[after[rel]]}' if rel in after and after[rel] in var else ''
         var[rel] = f'j{k}'
         S.append(f'j{k}=$(cd {shlex.quote(rel)} && sbatch --parsable{dep} job.sh); echo "{rel}: job $j{k}"; ids="$ids:$j{k}"')
     if snaps:

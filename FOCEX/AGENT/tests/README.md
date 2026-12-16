@@ -30,6 +30,17 @@ change from run to run:
 | elastic constants vs exact (C11 = 2k/a, C12 = C44 = k/a) | C11 3.069 (3.052), C12 1.538 (1.526), C44 1.537 (1.526), B 2.048 (2.035) GPa |
 | plots | bvel.plt, all.plt, qha.plt: ok |
 
+Result on 2026-12-16 (focex-agent 1.14: supercells restricted to those with a k-mesh of exactly the k-points of
+the primitive mesh, start files of the supercell runs). The table above is the run of 1.0, kept for comparison:
+
+| step | result |
+| --- | --- |
+| relax | automatic mesh 10 10 10 raised to 12 12 12 (multiples of the 4x4x4 supercell) |
+| snaps | 4x4x4 primitive cells, 64 atoms, face distance 12.46 A (the 2x2x2 cube has no mesh with the k-points of a primitive fcc mesh); supercell mesh 3 3 3 |
+| vasp_snaps, collect | sym_000, snap_000, then 50 snapshots linked to its WAVECAR/CHGCAR; max sum of forces 8e-6 eV/A |
+| focex | fit error 0.49 %, 9792 equations / 43 unknowns |
+| phonons vs exact | max difference 0.20 1/cm = 0.38 % of the highest frequency |
+
 Found by this test:
 
 - `~/ALADYN/bin/sc_snaps.x` (built with `-fcheck=all`) aborted with "Recursive call to

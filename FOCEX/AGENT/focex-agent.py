@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""focex-agent.py 1.10 (FOCEX/AGENT) -- force constants and phonons with FOCEX, from a crystal
+"""focex-agent.py (FOCEX/AGENT) -- force constants and phonons with FOCEX, from a crystal
 structure (MODE: from_scratch, VASP + SC_SNAPS + FOCEX) or from existing force-displacement data
 (MODE: extract_only, FOCEX only).  Manual: FOCEX/AGENT/focexagent_manual.pdf
 
@@ -11,6 +11,11 @@ structure (MODE: from_scratch, VASP + SC_SNAPS + FOCEX) or from existing force-d
 
     focex-agent.py run  <PROJECT_DIR> [--only TASK] [--retry-failed]   what run_workflow.sh calls
     focex-agent.py plots <PROJECT_DIR>                                  remake the plots
+    focex-agent.py newfit <PROJECT_DIR> NAME [--from NAME0] [--thermacond | --no-thermacond]
+        another fit of the same data: folder 05_focex_NAME with the *.params of 05_focex (of 05_focex_NAME0),
+        POSCARi, FORCEDISPi; with THERMACOND also 07_thermacond_NAME with its own latdyn.params. Edit the files, then
+    focex-agent.py fit <PROJECT_DIR> NAME      FOCEX on the files of 05_focex_NAME as they are, the plots, and
+        THERMACOND in 07_thermacond_NAME when that folder has a latdyn.params with a job (line 8) of 1, 2 or 3
     diagnose.py <PROJECT_DIR>         where and why a run stopped; writes diagnosis/fix_it.sh
 
 Tasks (each is recorded in <PROJECT_DIR>/report.log and skipped once done):
@@ -25,7 +30,8 @@ Tasks (each is recorded in <PROJECT_DIR>/report.log and skipped once done):
   vasp_snaps the supercell VASP runs, one after the other
   collect    read_outcar.x -> FORCEDISP1, POSCAR1 = poscar_000; all runs checked
   focex      the five *.params files, FOCEX with enforce_inv 1 (+ NOBORN, and LASSO with refit, when needed)
-  plots      PDF plots by PLOTTING/allplots (bands, Gruneisen, velocities, QHA, ...), makeplots.sh
+  plots      PDF plots; every FOCEX folder gets makeplots.sh (gnuplot, PLOTTING/allplots) and pyplots.py (matplotlib);
+             gnuplot is run when it has the pdfcairo terminal, else pyplots.py
   thermacond THERMACOND in 07_thermacond if THERMACOND_JOB (latdyn.params line 8) is 1, 2 or 3
 VASP_RUN: external (THERMACOND_RUN: external): the inputs of each stage are written and the agent stops
 as WAITING (exit code 3); it goes on from the outputs once they are in the folders (aladyn-gui, bundle.py).
@@ -42,6 +48,7 @@ any case).  INCAR blocks are merged tag by tag; the others are written verbatim.
 VASP keywords (FUNCTIONAL, MAGMOM, GGA_U, MPI, ENCUT, ...) are those of VASP-Flow.
 """
 import argparse
+import contextlib
 import datetime
 import glob
 import importlib.util
@@ -63,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.12'
+__version__ = '1.16'
 
 
 def gnuplot_pdf():
@@ -217,6 +224,26 @@ def parse_instructions(path):
     else:
         sys.exit('SUPERCELL must be SMALL, LARGE or 9 integers (rows, primitive units)')
     fx['nsnap'] = int(keyword(rest, 'SNAPSHOTS', 50))
+    # SNAPS_START, the start of the supercell runs:
+    #   chgcar  -- sym_000 (undistorted supercell, symmetry on) gives a CHGCAR; snap_000 (ISYM = 0) starts from it
+    #              and writes WAVECAR and CHGCAR; the snapshots start from those (ISTART = 1, ICHARG = 1)
+    #   wavecar -- snap_000 from scratch, writes its WAVECAR; the snapshots start from it (ISTART = 1, ICHARG = 0)
+    #   auto (default) -- chgcar, but wavecar with a meta-GGA: measured on TaN (2 atoms, r2SCAN, VASP 5.4.4,
+    #              2026-12-16) a run started from a CHGCAR needed more SCF steps than one from scratch (22 vs 17 for
+    #              snap_000, 15 vs 13 with the WAVECAR for a displaced cell); with PBE the CHGCAR helped (10 vs 14, 6 vs 8)
+    #   scratch -- every run from atomic charges and random wavefunctions, as before 1.13
+    # EXACT_KMESH: on (default) | off -- on: SMALL / LARGE choose only among the supercells that have a Gamma mesh
+    # with exactly the k-points of the mesh of the primitive cell (forces and pressure of the supercell then agree
+    # with the primitive cell's); off: the supercell is chosen for its size alone. Either way a supercell or a
+    # KPOINTS_snaps mesh without that property is run, with a warning (user, 2026-12-16).
+    ek = (keyword(rest, 'EXACT_KMESH') or 'on').split('#')[0].strip().lower()
+    if ek not in ('on', 'off', 'yes', 'no', 'true', 'false'):
+        sys.exit('EXACT_KMESH must be on or off')
+    fx['exact_kmesh'] = ek in ('on', 'yes', 'true')
+    ss = (keyword(rest, 'SNAPS_START') or 'auto').lower()
+    if ss not in ('auto', 'chgcar', 'wavecar', 'scratch'):
+        sys.exit('SNAPS_START must be auto, chgcar, wavecar or scratch')
+    fx['snaps_start'] = ss
     # a TEMPERATURE given is kept (e.g. effective phonons at that T); only the default 30 K is
     # retuned so that the rms displacement is DISP_TARGET
     fx['temperature_given'] = keyword(rest, 'TEMPERATURE') is not None
@@ -746,34 +773,105 @@ def face_distance(L):
     return min(v / np.linalg.norm(np.cross(L[(i + 1) % 3], L[(i + 2) % 3])) for i in range(3))
 
 
-def choose_supercell(c, nprim, kind):
-    """m1 x m2 x m3 multiple of the conventional cell: the fewest atoms whose smallest face
-    distance is >= D (SMALL 10 A, LARGE 14 A), within the atom limit; otherwise the largest
-    face distance within the limit.  Returns (S rows in primitive units, info)."""
+def choose_supercell(c, nprim, kind, mesh=None):
+    """The supercell for SUPERCELL: SMALL | LARGE: the fewest atoms whose smallest face distance is >= D (SMALL 10 A,
+    LARGE 14 A), within the atom limit; otherwise the largest face distance within the limit.
+    Candidates: the multiples m1 x m2 x m3 (1..8) of the conventional cell and, for a centred lattice, of the
+    primitive cell. With mesh = (n1, n2, n3), the Gamma mesh of the relaxation and SCF of the primitive cell, only
+    the supercells that have a Gamma mesh with exactly the same k-points are candidates (exact_sc_kmesh): for
+    multiples of the primitive cell, m_i must divide n_i, and the supercell mesh is n_i / m_i (6 7 9 allows
+    2 x 1 x 3 and 3 x 1 x 3, the latter with the mesh 2 7 3). No multiple of a centred conventional cell has such a
+    mesh (fcc, bcc: n x fcc is never a cubic lattice), so those crystals get multiples of the primitive cell.
+    Returns (S rows in primitive units, info); info['of'] is 'conventional' or 'primitive', info['kmesh'] the
+    supercell mesh (None without mesh), info['free'] the choice without the mesh condition when it differs."""
     D, nmax = SUPERCELL[kind]
     conv_in_prim = np.rint(np.linalg.inv(c['prim_in_conv'])).astype(int)   # rows: conv vectors
-    nconv = int(round(abs(np.linalg.det(conv_in_prim)))) * nprim
-    best = None
-    for m in __import__('itertools').product(range(1, 9), repeat=3):
-        n = nconv * m[0] * m[1] * m[2]
-        if n > nmax:
-            continue
-        L = np.diag(m) @ c['C']
-        d = face_distance(L)
-        dr = round(d, 4)               # equal distances must tie (ZnO 4x3x2 beat 3x3x2 by 8e-13 A)
-        key = (d < D - 1e-6, n if d >= D - 1e-6 else -dr, -dr, n, max(m) - min(m))
-        if best is None or key < best[0]:
-            best = (key, m, d, L)
+    ncell = int(round(abs(np.linalg.det(conv_in_prim))))
+    cells = [('conventional', conv_in_prim, c['C'], ncell * nprim)]
+    if ncell > 1:
+        cells.append(('primitive', np.eye(3, dtype=int), c['V'], nprim))
+
+    def best_of(mesh):
+        best = None
+        for of, B, cell, nat in cells:
+            for m in __import__('itertools').product(range(1, 9), repeat=3):
+                n = nat * m[0] * m[1] * m[2]
+                if n > nmax:
+                    continue
+                S = np.diag(m) @ B
+                if mesh is not None and exact_sc_kmesh(S, mesh) is None:
+                    continue
+                L = np.diag(m) @ cell
+                d = face_distance(L)
+                dr = round(d, 4)               # equal distances must tie (ZnO 4x3x2 beat 3x3x2 by 8e-13 A)
+                key = (d < D - 1e-6, n if d >= D - 1e-6 else -dr, -dr, n, max(m) - min(m))
+                if best is None or key < best[0]:
+                    best = (key, m, d, L, S, of)
+        return best
+    best = best_of(mesh)
     if best is None:
-        sys.exit(f'the conventional cell ({nconv} atoms) is larger than the {kind.upper()} limit of {nmax} atoms;'
-                 ' give SUPERCELL explicitly')
-    _, m, d, L = best
-    S = np.diag(m) @ conv_in_prim
+        sys.exit(f'the conventional cell ({ncell * nprim} atoms) is larger than the {kind.upper()} limit of {nmax} '
+                 'atoms; give SUPERCELL explicitly')
+    _, m, d, L, S, of = best
     if np.linalg.det(S) < 0:
         S = -S
     info = dict(m=m, n=int(round(abs(np.linalg.det(S)))), natoms=int(round(abs(np.linalg.det(S)))) * nprim,
-                face=d, lmin=min(np.linalg.norm(L, axis=1)), reached=d >= D - 1e-6, D=D, nmax=nmax)
+                face=d, lmin=min(np.linalg.norm(L, axis=1)), reached=d >= D - 1e-6, D=D, nmax=nmax, of=of,
+                kmesh=exact_sc_kmesh(S, mesh) if mesh is not None else None, free=None)
+    if mesh is not None:
+        f = best_of(None)
+        if f is not None and (f[1], f[5]) != (m, of):
+            info['free'] = dict(m=f[1], of=f[5], face=f[2], natoms=int(round(abs(np.linalg.det(f[4])))) * nprim)
     return S, info
+
+
+def mesh_for_supercell(c, nprim, supercell, N0):
+    """The automatic Gamma mesh N0 of the primitive cell (from the k-point density), raised so that the supercell the
+    snaps task should choose is allowed by it (choose_supercell with mesh): (N, note), N = N0 and note '' when
+    nothing changes. supercell: 'small' | 'large' | the 3x3 matrix of SUPERCELL.
+    SMALL / LARGE: the candidates of choose_supercell from the best on; the first that has a mesh wins. For a
+    multiple m1 x m2 x m3 of the primitive cell that mesh is the smallest multiple of m_i that is >= N0_i (the
+    k-point density only grows, by less than m_i points per direction). Multiples of a centred conventional cell
+    have none and are passed over. An explicit matrix: the same when it is diagonal, else N0 is kept (the snaps
+    task then says what is allowed)."""
+    N0 = tuple(int(x) for x in N0)
+    up = lambda m: tuple(int(mi * math.ceil(n / mi)) for mi, n in zip(m, N0))
+    if not isinstance(supercell, str):
+        S = np.asarray(supercell)
+        if all(np.count_nonzero(r) == 1 for r in S) and all(S[i, i] for i in range(3)):
+            N = up([abs(int(S[i, i])) for i in range(3)])
+            return N, ('' if N == N0 else f"k-mesh {' '.join(map(str, N0))} of the k-point density raised to "
+                       f"{' '.join(map(str, N))}: multiples of the SUPERCELL {'x'.join(str(abs(int(S[i, i]))) for i in range(3))}")
+        return N0, ''
+    D, nmax = SUPERCELL[supercell]
+    conv_in_prim = np.rint(np.linalg.inv(c['prim_in_conv'])).astype(int)
+    ncell = int(round(abs(np.linalg.det(conv_in_prim))))
+    cand = []
+    for of, B, cell, nat in ([('conventional', conv_in_prim, c['C'], ncell * nprim)] +
+                             ([('primitive', np.eye(3, dtype=int), c['V'], nprim)] if ncell > 1 else [])):
+        for m in __import__('itertools').product(range(1, 9), repeat=3):
+            n = nat * m[0] * m[1] * m[2]
+            if n > nmax:
+                continue
+            d = face_distance(np.diag(m) @ cell)
+            dr = round(d, 4)
+            cand.append(((d < D - 1e-6, n if d >= D - 1e-6 else -dr, -dr, n, max(m) - min(m)), m, of, np.diag(m) @ B))
+    for _, m, of, S in sorted(cand, key=lambda x: x[0]):
+        if of == 'primitive' or ncell == 1:
+            N = up(m)
+        else:                                   # a centred conventional cell: a mesh close to N0, if there is one
+            N = next((N for N in sorted({tuple(max(1, int(round(x * f))) for x in N0) for f in np.arange(1, 1.5, 0.01)},
+                                        key=lambda N: np.prod(N)) if exact_sc_kmesh(S, N) is not None), None)
+        if N is not None:
+            return N, ('' if N == N0 else f"k-mesh {' '.join(map(str, N0))} of the k-point density raised to "
+                       f"{' '.join(map(str, N))}, so that the {supercell.upper()} supercell {'x'.join(map(str, m))} "
+                       f"({of} cell) has a mesh with exactly the same k-points")
+    return N0, ''
+
+
+def mesh_divisors(mesh, top=8):
+    """For each n_i of the primitive mesh, its divisors up to top: the multiples of the primitive cell it allows."""
+    return [[k for k in range(1, top + 1) if n % k == 0] for n in mesh]
 
 
 def kmesh_from_kpra(g, kpra):
@@ -792,26 +890,65 @@ def kmesh_from_kpra(g, kpra):
     return tuple(max(1, int(math.floor(s * x + 0.5))) for x in bb) + ((1,) if flat else ())
 
 
+def exact_sc_kmesh(S, Nprim):
+    """The Gamma mesh M = (m1, m2, m3) of the supercell S (rows: supercell vectors in primitive units) that has
+    exactly the k-points of the Gamma mesh Nprim = (n1, n2, n3) of the primitive cell, or None if there is none.
+    Then energy per primitive cell and forces of the undistorted supercell are those of the primitive cell.
+    The k-points of a Gamma mesh are the dual of the lattice of its Born-von Karman cell: rows n_i a_i for the
+    primitive cell, m_i A_i = m_i sum_j S_ij a_j for the supercell. The two sets are equal when the two lattices
+    are, i.e. when X = diag(M) S diag(1/N) is an integer matrix of determinant +-1. Row i of X is integer when m_i
+    is a multiple of lcm_j n_j / gcd(n_j, S_ij); a larger multiple only raises |det X|, so the smallest m_i are the
+    only candidates. Diagonal S = diag(s): s_i must divide n_i, and m_i = n_i / s_i (6 7 9 with 3 x 1 x 3: 2 7 3)."""
+    S = np.rint(np.asarray(S, float)).astype(int)
+    N = [int(x) for x in Nprim]
+    M = []
+    for r in S:
+        m = 1
+        for s, n in zip(r, N):
+            if s:
+                q = n // math.gcd(n, abs(int(s)))
+                m = m * q // math.gcd(m, q)
+        M.append(m)
+    X = (np.diag(M) @ S) // np.array(N)
+    return M if abs(int(round(np.linalg.det(X)))) == 1 else None
+
+
 def kmesh_equivalent(S, Nprim, Msc):
     """True if the Gamma mesh Msc of supercell S (rows, primitive units) unfolds exactly onto the Gamma mesh Nprim of
     the primitive cell, i.e. the supercell forces of the undistorted cell are those of the primitive SCF.
-    2026-11-26 (user): FePS3-AF had 5 3 4 in the primitive and 3 3 2 in the 2x1x2 supercell (= 6 3 4)."""
-    S = np.asarray(S, float); Si = np.linalg.inv(S).T            # rows: supercell b_i in primitive b units
-    n = int(round(abs(np.linalg.det(S))))
-    if np.prod(Msc) * n != np.prod(Nprim):
+    2026-11-26 (user): FePS3-AF had 5 3 4 in the primitive and 3 3 2 in the 2x1x2 supercell (= 6 3 4).
+    The test is that of exact_sc_kmesh, as lattices (2026-12-16; until then the two k-point sets were enumerated,
+    which took 3.4 min for a 4x4x3 supercell)."""
+    X = np.diag([int(x) for x in Msc]) @ np.rint(np.asarray(S, float)) @ np.diag(1.0 / np.asarray(Nprim, float))
+    return bool(np.allclose(X, np.rint(X), atol=1e-9) and abs(int(round(np.linalg.det(X)))) == 1)
+
+
+KMESH_WARNING = ('WARNING: with this k-mesh it is not guaranteed that the forces and the pressure calculated in the '
+                 'supercell agree with those calculated in the primitive cell')
+
+
+def kpoints_exact(text, S, Nprim):
+    """True if the KPOINTS text is a Gamma-centred automatic mesh, without shift, that has exactly the k-points of
+    the Gamma mesh Nprim of the primitive cell for the supercell S."""
+    try:
+        L = [l.strip() for l in text.splitlines()]
+        if int(L[1].split()[0]) != 0 or L[2][:1].upper() != 'G':
+            return False
+        M = [int(x) for x in L[3].split()[:3]]
+        if len(L) > 4 and L[4] and any(abs(float(x)) > 1e-9 for x in L[4].split()[:3]):
+            return False
+        return len(M) == 3 and kmesh_equivalent(S, Nprim, M)
+    except (IndexError, ValueError):
         return False
-    key = lambda f: tuple(np.round((f - np.floor(f + 1e-9)) * 1e6).astype(int) % 1000000)
-    prim = {key(np.array(i) / np.array(Nprim)) for i in np.ndindex(*Nprim)}
-    sc = set()
-    for i in np.ndindex(*Msc):
-        for m in np.ndindex(n, n, n):
-            sc.add(key((np.array(i) / np.array(Msc) + np.array(m)) @ Si))
-    return sc == prim
 
 
 def sc_kmesh(S, V, Nprim):
-    """Commensurate Gamma mesh for supercell S (rows, prim units): N/n_i for a diagonal S,
-    otherwise the same k-spacing as the primitive mesh."""
+    """Gamma mesh for supercell S (rows, prim units): the one with exactly the k-points of the primitive mesh
+    (exact_sc_kmesh) when there is one; otherwise N/n_i rounded up for a diagonal S, else the same k-spacing as the
+    primitive mesh (kmesh_equivalent is then false: the supercells task says so with KMESH_WARNING)."""
+    M = exact_sc_kmesh(S, Nprim)
+    if M is not None:
+        return M
     S = np.asarray(S)
     if all(np.count_nonzero(r) == 1 for r in S):             # diagonal, up to a permutation
         return [max(1, math.ceil(Nprim[int(np.flatnonzero(r)[0])] / abs(r).max())) for r in S]
@@ -1006,6 +1143,37 @@ class Agent:
         if self.mpi_note.startswith('ERROR'):
             sys.exit(self.mpi_note[6:])
 
+    # ---- files the user edited (state.json 'user_files', paths relative to the project; set by aladyn-gui when a
+    # step's input file is edited on its Progress page, or by hand): the agent runs them as they are and does not
+    # write them again. Only the start tags of the supercell runs (ISTART, ICHARG, LWAVE, LCHARG; SNAPS_START) and
+    # KPAR/NCORE of an INCAR that is not the user's are still set by the agent.
+    def mine(self, path):
+        """True if path is a file the user edited and it exists (reported once per run)."""
+        rel = os.path.relpath(path, self.proj)
+        if rel in self.state.get('user_files', []) and os.path.isfile(path):
+            kept = self.__dict__.setdefault('_kept', set())
+            if rel not in kept:
+                kept.add(rel)
+                self.rep(f'  {rel}: your edited file is used as it is')
+            return True
+        return False
+
+    @contextlib.contextmanager
+    def keeping(self, *dirs):
+        """Around code that writes the inputs of the folders dirs: the user's files there are put back afterwards."""
+        dirs = {os.path.normpath(d) for d in dirs}
+        saved = {}
+        for rel in self.state.get('user_files', []):
+            f = os.path.normpath(self.d(rel))
+            if os.path.dirname(f) in dirs and self.mine(f):
+                saved[f] = open(f).read()
+        try:
+            yield
+        finally:
+            for f, text in saved.items():
+                if not os.path.isfile(f) or open(f).read() != text:
+                    write(f, text)
+
     def instr_file(self):
         f = os.path.join(self.proj, INSTR)
         return f if os.path.isfile(f) or not os.path.isfile(os.path.join(self.proj, OLD_INSTR)) \
@@ -1020,8 +1188,30 @@ class Agent:
     def gen(self, poscar, step, extra=()):
         g = VASPInputGenerator(poscar, vasp_inst(self.inst, self.fx, step, extra, poscar_natoms(poscar)),
                                profile=self.profile)
-        g._kpoints_from_kpra = lambda kpra: kmesh_from_kpra(g, kpra)      # no parity rounding
+        g._kpoints_from_kpra = lambda kpra: self.auto_mesh(g, kpra, step)   # no parity rounding
         return g
+
+    def auto_mesh(self, g, kpra, step):
+        """The automatic mesh of a generator: kmesh_from_kpra; for the relaxation (whose KPOINTS the SCF takes) raised
+        by mesh_for_supercell so that the supercell SUPERCELL asks for is allowed by it (2026-12-16, user: only
+        supercells whose mesh has exactly the k-points of the primitive mesh). Not when a KPOINTS_snaps block gives
+        the supercell mesh, and not for a 2D cell (its third division is 1, which allows 1 cell along the vacuum)."""
+        N0 = kmesh_from_kpra(g, kpra)
+        if step != 'relax' or self.fx['blocks'].get('kpoints_snaps') or self.fx.get('supercell') is None \
+                or not self.fx.get('exact_kmesh', True):
+            return N0
+        try:
+            p = read_vasp_cell(g.poscar)
+            c = cell_data(p['A'], p['F'], p['types'])
+            N, note = mesh_for_supercell(c, len(p['F']), self.fx['supercell'], N0)
+        except Exception:
+            return N0
+        if g.instructions.get('is_2d', False):
+            N = tuple(N[:2]) + (1,)
+        if note and not getattr(self, '_mesh_noted', False):
+            self._mesh_noted = True
+            self.rep('  ' + note)
+        return tuple(N)
 
     def vasp(self, d, gen):
         """Run VASP in d; an existing OUTCAR is kept as OUTCAR.1, OUTCAR.2, ... (never overwritten).
@@ -1103,8 +1293,10 @@ class Agent:
         incar = g._generate_incar_relax()
         incar = set_tags(incar, {'ISTART': 1 if reuse else 0, 'ICHARG': 1 if reuse else 2,
                                  'LWAVE': '.TRUE.', 'LCHARG': '.TRUE.'})
-        write(os.path.join(d, 'INCAR'), static_incar(incar, '# SCF on POSCAR0 (focex-agent)'))
-        shutil.copy(self.d('01_relax', 'KPOINTS'), os.path.join(d, 'KPOINTS'))
+        if not self.mine(os.path.join(d, 'INCAR')):
+            write(os.path.join(d, 'INCAR'), static_incar(incar, '# SCF on POSCAR0 (focex-agent)'))
+        if not self.mine(os.path.join(d, 'KPOINTS')):
+            shutil.copy(self.d('01_relax', 'KPOINTS'), os.path.join(d, 'KPOINTS'))
         shutil.copy(self.d('POSCAR0'), os.path.join(d, 'POSCAR'))
         self.link_potcar(d)
         if reuse:
@@ -1150,8 +1342,19 @@ class Agent:
     def dfpt_dir(self):
         return self.legacy_dir('06_dfpt', os.path.join('02_scf', 'dfpt'))      # 06_dfpt as in VASP-Flow
 
-    def tc_dir(self):
+    def tc_dir(self, fit=None):
+        """THERMACOND folder: 07_thermacond; of the fit NAME (newfit): 07_thermacond_NAME"""
+        if fit:
+            return self.d('07_thermacond_' + fit)
         return self.legacy_dir('07_thermacond', '06_thermacond')
+
+    def fit_dir(self, fit=None):
+        """FOCEX folder: 05_focex; of the fit NAME (newfit): 05_focex_NAME"""
+        return self.d('05_focex' + ('_' + fit if fit else ''))
+
+    def fit_names(self):
+        return sorted(n for n in (os.path.basename(d)[len('05_focex_'):] for d in glob.glob(self.d('05_focex_*'))
+                                  if os.path.isdir(d)) if self.FIT_NAME.match(n))
 
     def safe_efield(self, d):
         """EFIELD_PEAD (eV/A) for LCALCEPS: half of VASP's Zener limit e|E||a_i| < E_g/(10 N_i), with the SCF
@@ -1272,6 +1475,11 @@ class Agent:
         return True, 'done'
 
     def write_el(self, s):
+        """write_el_inputs, with the user's edited files of the folder kept."""
+        with self.keeping(self.d(ELECTRONIC[s])):
+            return self.write_el_inputs(s)
+
+    def write_el_inputs(self, s):
         """The inputs of ELECTRONIC step s (VASP-Flow's generators) in its folder; returns the folder.
         copy_from_scf.sh takes CHGCAR (for elf also WAVECAR) and NBANDS from 02_scf when the step starts."""
         d = self.d(ELECTRONIC[s])
@@ -1429,9 +1637,11 @@ class Agent:
         user_field = has_tag(incar_lines(self.fx['blocks'].get('incar')) +
                              incar_lines(self.fx['blocks'].get('incar_dfpt')), 'EFIELD_PEAD')
         g = self.gen(self.d('POSCAR0'), 'dfpt')
-        g.generate_dfpt_input(d, self.d('02_scf'))
+        with self.keeping(d):
+            g.generate_dfpt_input(d, self.d('02_scf'))
         self.link_potcar(d)
         e = self.safe_efield(d)
+        user_field = user_field or self.mine(os.path.join(d, 'INCAR'))
         if e and not user_field and (self.incar_value(d, 'LCALCEPS') or [''])[0].upper().startswith('.T'):
             self.set_efield(d, e, 'half of the Zener limit E_g/(10 N_i |a_i|)')
         return g
@@ -1468,20 +1678,84 @@ class Agent:
         return f'; extract_born.py failed (see {rel}/extract_born.out)'
 
     # ---- task 3: snapshots ---------------------------------------------------
+    def prim_mesh(self):
+        """(mesh, shifted): the automatic k-mesh (n1, n2, n3) of the SCF of the primitive cell (02_scf/KPOINTS, else
+        that of the relaxation, 01_relax/KPOINTS), or None when there is none (explicit k-points, data provided);
+        shifted: it is not Gamma-centred (Monkhorst-Pack with an even n_i, or a shift line that is not 0 0 0)."""
+        for sub in ('02_scf', '01_relax'):
+            f = self.d(sub, 'KPOINTS')
+            if os.path.isfile(f):
+                text = open(f).read()
+                kind, N = VASPInputGenerator._parse_kpoints_text(text)
+                if kind != 'mesh':
+                    return None, False
+                L = [l.strip() for l in text.splitlines()]
+                shifted = L[2][:1].upper() == 'M' and any(n % 2 == 0 for n in N)
+                try:
+                    shifted = shifted or any(abs(float(x)) > 1e-9 for x in L[4].split()[:3])
+                except (IndexError, ValueError):
+                    pass
+                return tuple(N), shifted
+        return None, False
+
     def t_snaps(self):
         d = self.d('03_snaps')
         os.makedirs(d, exist_ok=True)
         p, c = frame_of(self.d('POSCAR0'))
         if not os.path.isfile(self.fx['sc_snaps_x']):
             return False, f"sc_snaps.x not found at {self.fx['sc_snaps_x']} (set SC_SNAPS_X)"
-        b = self.fx['blocks']
+        b = dict(self.fx['blocks'])
+        for f, key in (('cell.inp', 'cell_inp'), ('supercell.inp', 'supercell_inp'), ('snaps.inp', 'snaps_inp')):
+            if self.mine(os.path.join(d, f)):           # an edited file of 03_snaps counts as its block
+                b[key] = open(os.path.join(d, f)).read()
         n = len(p['F'])
-        if isinstance(self.fx['supercell'], list):
-            S, info = np.array(self.fx['supercell']), None
+        # the supercell must have a Gamma mesh with exactly the k-points of the relaxation/SCF mesh of the primitive
+        # cell (2026-12-16, user): energy per cell and forces of the undistorted supercell are then the primitive
+        # cell's. A KPOINTS_snaps block is the user's own mesh for the supercells: no condition then
+        Np, shifted = self.prim_mesh()
+        if b.get('kpoints_snaps'):
+            Np = None
+        sc_given = self.fx['supercell']
+        if self.mine(os.path.join(d, 'supercell.inp')):   # the matrix of the edited supercell.inp
+            try:
+                v = [int(x) for l in b['supercell_inp'].splitlines()[:3] for x in l.split('#')[0].split()[:3]]
+                sc_given = [v[0:3], v[3:6], v[6:9]] if len(v) == 9 else sc_given
+            except ValueError:
+                return False, '03_snaps/supercell.inp (edited): three rows of three integers expected'
+        if isinstance(sc_given, list):
+            S, info = np.array(sc_given), None
             if np.linalg.det(S) < 0.5:
                 return False, 'SUPERCELL matrix must have a positive determinant'
         else:
-            S, info = choose_supercell(c, n, self.fx['supercell'])
+            S, info = choose_supercell(c, n, self.fx['supercell'], Np if self.fx['exact_kmesh'] else None)
+        # a supercell without such a mesh is run all the same, with a warning and the recommendation (user,
+        # 2026-12-16: the choice is the user's); the supercells task then gives it the mesh of the same k-spacing
+        inexact = []
+        if Np is not None and exact_sc_kmesh(S, Np) is None:
+            dv = mesh_divisors(Np, max(Np))
+            kind = self.fx['supercell'] if info else 'small'
+            try:
+                rS, ri = choose_supercell(c, n, kind, Np)
+                rec = (f"{'x'.join(map(str, ri['m']))} {ri['of']} cell ({ri['natoms']} atoms, face distance "
+                       f"{ri['face']:.2f} A, supercell mesh {' '.join(map(str, ri['kmesh']))}; SUPERCELL: "
+                       f"{' '.join(str(int(x)) for x in rS.ravel())})")
+                if not ri['reached']:
+                    # the present mesh allows only small cells: the mesh a new relaxation would get, and its cell
+                    N2 = mesh_for_supercell(c, n, kind, Np)[0]
+                    r2 = choose_supercell(c, n, kind, N2)[1]
+                    rec += (f", which is below the {ri['D']:g} A asked for: with KMESH: {' '.join(map(str, N2))} and a "
+                            f"new relaxation it is the {'x'.join(map(str, r2['m']))} {r2['of']} cell ({r2['natoms']} "
+                            f"atoms, {r2['face']:.2f} A, supercell mesh {' '.join(map(str, r2['kmesh']))})")
+            except SystemExit:
+                rec = 'none within the atom limit'
+            inexact = [
+                f"{KMESH_WARNING}: the supercell {S.tolist()} has no k-mesh with exactly the k-points of the mesh "
+                f"{' '.join(map(str, Np))} of the relaxation and SCF; its runs get a Gamma mesh of the same k-spacing",
+                f"RECOMMENDED, because it guarantees that agreement: a multiple m1 x m2 x m3 of the primitive cell with "
+                f"m_i dividing n_i (m1: {' '.join(map(str, dv[0]))}; m2: {' '.join(map(str, dv[1]))}; m3: "
+                f"{' '.join(map(str, dv[2]))}), supercell mesh n_i / m_i -- e.g. {rec}; or SUPERCELL: SMALL / LARGE "
+                'with EXACT_KMESH: on (the default), or another KMESH and a new relaxation']
+        self.state['kmesh_exact'] = not inexact and not b.get('kpoints_snaps')
         self.state['S'] = S.tolist()
         write(os.path.join(d, 'cell.inp'), b.get('cell_inp') or self.cell_inp(c, p))
         write(os.path.join(d, 'supercell.inp'), b.get('supercell_inp')
@@ -1490,13 +1764,35 @@ class Agent:
         lines = []
         if info is None:
             lines.append(f"supercell from SUPERCELL (rows, primitive units): {S.tolist()}, "
-                         f"{int(round(np.linalg.det(S))) * n} atoms")
+                         f"{int(round(np.linalg.det(S))) * n} atoms"
+                         + (f"; its k-mesh {' '.join(map(str, exact_sc_kmesh(S, Np)))} has exactly the k-points of "
+                            f"the primitive {' '.join(map(str, Np))}" if Np is not None and not inexact else ''))
         if info:
-            lines.append(f"supercell {self.fx['supercell'].upper()}: {'x'.join(map(str, info['m']))} conventional, "
+            lines.append(f"supercell {self.fx['supercell'].upper()}: {'x'.join(map(str, info['m']))} {info['of']}, "
                          f"{info['n']} primitive cells, {info['natoms']} atoms, "
                          f"min face distance {info['face']:.2f} A (target {info['D']}), shortest vector "
                          f"{info['lmin']:.2f} A" + ('' if info['reached'] else
                          f" -- target not reached within {info['nmax']} atoms"))
+            if not self.fx['exact_kmesh']:
+                lines.append('EXACT_KMESH: off -- chosen for its size alone')
+            if Np is not None and not inexact and self.fx['exact_kmesh']:
+                dv = mesh_divisors(Np)
+                lines.append(f"chosen among the supercells with a k-mesh of exactly the k-points of the primitive "
+                             f"{' '.join(map(str, Np))} (relaxation and SCF): its mesh is "
+                             f"{' '.join(map(str, info['kmesh']))}; multiples of the primitive cell allowed (up to 8): "
+                             f"{' '.join(map(str, dv[0]))} | {' '.join(map(str, dv[1]))} | {' '.join(map(str, dv[2]))}")
+                fr = info['free']
+                if fr and (fr['face'] > info['face'] + 1e-4 or fr['natoms'] < info['natoms']):
+                    lines.append(f"NOTE: without that condition the choice would be {'x'.join(map(str, fr['m']))} "
+                                 f"{fr['of']} ({fr['natoms']} atoms, face distance {fr['face']:.2f} A), which no "
+                                 f"mesh of the primitive cell with these k-points allows"
+                                 + ('' if fr['of'] == 'conventional' and info['of'] == 'primitive' else
+                                    '; a KMESH with those multiples as divisors (and a new relaxation) would allow it'))
+            if shifted and Np is not None:
+                lines.append('NOTE: the KPOINTS of the relaxation is not a Gamma-centred mesh (Monkhorst-Pack with an '
+                             'even division, or a shift): the supercell mesh is Gamma-centred, so the k-points are '
+                             'not exactly the same')
+        lines += inexact
         for attempt in range(3):
             write(os.path.join(d, 'snaps.inp'), b.get('snaps_inp') or
                   f"{self.fx['avg_freq']:g}   # average frequency (1/cm)\n{T:g}   # temperature (K)\n"
@@ -1643,6 +1939,24 @@ class Agent:
         return [self.d('04_supercells', 'snap_' + i) for i in expected], ''
 
     def t_supercells(self):
+        """write_supercells, with the user's edited INCAR / KPOINTS of the snapshot folders kept."""
+        with self.keeping(*glob.glob(self.d('04_supercells', 'snap_*'))):
+            ok, msg = self.write_supercells()
+        if ok:      # the user's own KPOINTS of a snapshot folder (kept above): the same warning when it is another mesh
+            kind, Np = VASPInputGenerator._parse_kpoints_text(open(self.d('02_scf', 'KPOINTS')).read())
+            S = np.array(self.state['S'])
+            bad = [os.path.basename(os.path.dirname(f)) for f in sorted(glob.glob(self.d('04_supercells', 'snap_*', 'KPOINTS')))
+                   if os.path.relpath(f, self.proj) in self.state.get('user_files', [])
+                   and (kind != 'mesh' or not kpoints_exact(open(f).read(), S, Np))]
+            if bad and kind == 'mesh':
+                ex = exact_sc_kmesh(S, Np)
+                self.state['kmesh_exact'] = False
+                msg += (f". {KMESH_WARNING} (primitive mesh {' '.join(map(str, Np))}): your edited KPOINTS of "
+                        f"{bad[0]}{f' and {len(bad) - 1} more' if len(bad) > 1 else ''}"
+                        + (f". RECOMMENDED, because it guarantees that agreement: Gamma {' '.join(map(str, ex))}" if ex else ''))
+        return ok, msg
+
+    def write_supercells(self):
         src, top = self.d('03_snaps'), self.d('04_supercells')
         os.makedirs(top, exist_ok=True)
         expected, missing, extra = self.snap_check()
@@ -1655,14 +1969,22 @@ class Agent:
         if kind != 'mesh' and not self.fx['blocks'].get('kpoints_snaps'):
             return False, '02_scf/KPOINTS is not an automatic mesh: give a KPOINTS_snaps block'
         mesh = sc_kmesh(S, V, Np)
-        if not self.fx['blocks'].get('kpoints_snaps') and not kmesh_equivalent(S, Np, mesh):
-            return False, (f'the supercell mesh {mesh} does not unfold onto the primitive mesh {Np} (02_scf), so the '
-                           'forces of the undistorted supercell would differ from those of the relaxed cell; set KMESH: '
-                           'n1 n2 n3 in the instructions to a primitive mesh the supercell matrix divides, and relax '
-                           'again (or give a KPOINTS_snaps block to override)')
-        kp = self.fx['blocks'].get('kpoints_snaps') or (
-            f'Gamma mesh commensurate with the primitive {Np} (focex-agent)\n0\nGamma\n'
-            f'{mesh[0]} {mesh[1]} {mesh[2]}\n0 0 0\n')
+        own = self.fx['blocks'].get('kpoints_snaps')
+        # not exactly the k-points of the primitive mesh: run all the same, with the warning (user, 2026-12-16; the
+        # task stopped here until then). The supercell's own mesh has then the k-spacing of the primitive mesh.
+        kwarn = ''
+        if kind == 'mesh' and (not kpoints_exact(own, S, Np) if own else not kmesh_equivalent(S, Np, mesh)):
+            ex = exact_sc_kmesh(S, Np)
+            kwarn = (f"{KMESH_WARNING} (primitive mesh {' '.join(map(str, Np))}, 02_scf; supercell KPOINTS: "
+                     + ('the KPOINTS_snaps block' if own else f"Gamma {' '.join(map(str, mesh))}, the same k-spacing") + '). '
+                     + (f"RECOMMENDED, because it guarantees that agreement: Gamma {' '.join(map(str, ex))} for this "
+                        'supercell' if ex else 'RECOMMENDED, because it guarantees that agreement: a supercell that '
+                        'has such a mesh (see the snaps task in report.log)'))
+        self.state['kmesh_exact'] = not kwarn
+        kp = own or (
+            (f'Gamma mesh with exactly the k-points of the primitive {Np} (focex-agent)' if not kwarn else
+             f'Gamma mesh of the k-spacing of the primitive {Np}: NOT the same k-points (focex-agent)') +
+            f'\n0\nGamma\n{mesh[0]} {mesh[1]} {mesh[2]}\n0 0 0\n')
         # k-points of the supercell runs, from the KPOINTS they get (a KPOINTS_snaps block may differ from sc_kmesh).
         # ISYM=0, time reversal only: k and -k are one point, except the points with k = -k (2 per even direction of
         # a Gamma mesh, none on a shifted mesh); VASP 5.4.4 IBZKPT counts on Si for 1,2,3,4,5 and mixed meshes agree
@@ -1712,13 +2034,18 @@ class Agent:
         for f in snaps:
             i = f.rsplit('_', 1)[1]
             # the undistorted supercell gives the stress of the reference: full tensor (ISIF=1 is the trace only)
-            write(os.path.join(top, 'snap_' + i, 'INCAR'), set_tags(incar, {'ISIF': 2}) if i == '000' else incar)
+            tags = {'ISIF': 2} if i == '000' else {}
+            mode = self.seed_mode(incar)
+            tags.update(self.start_tags({'chgcar': ('first', 'warm'), 'wavecar': ('first_w', 'warm_w'),
+                                         'scratch': ('cold', 'cold')}[mode][0 if i == '000' else 1]))
+            write(os.path.join(top, 'snap_' + i, 'INCAR'), set_tags(incar, tags))
         made = (f' ({len(missing)} missing or incomplete, written now)' if 0 < len(missing) < len(snaps) else '')
         aside = len(snap_files(src)) - len(snaps)
         return True, (f'{len(snaps)} folders{made}' + (f', {aside} set aside in unused/' if aside else '') +
-                      f'; KPOINTS {mesh} from the primitive {Np}; '
+                      (f'; KPOINTS: the KPOINTS_snaps block; ' if own else f'; KPOINTS {mesh} from the primitive {Np}; ') +
                       f'{sum(base["counts"])} atoms' + (f'; KPAR {inst_k["relax_kpar"]} NCORE {inst_k["relax_ncore"]}'
-                                                       if inst_k else '') + note)
+                                                       if inst_k else '') + note
+                      + ('. ' + kwarn if kwarn else ''))
 
     def per_atom_to_supercell(self, incar, sc):
         """MAGMOM (and M_CONSTR) of the supercell INCAR: values given per atom of POSCAR0 (1 or 3 per atom) are
@@ -1798,19 +2125,192 @@ class Agent:
             vals.append(spec['values'][k])
         g.instructions['magmom'] = {'kind': 'list', 'values': vals, 'raw': 'expanded to the supercell'}
 
+    # ---- the start of the supercell runs (SNAPS_START: wavecar) ------------------
+    SEED = {'chgcar': ('WAVECAR', 'CHGCAR'), 'wavecar': ('WAVECAR',), 'scratch': ()}
+    SYM_DIR = 'sym_000'
+    START_TAGS = {
+        # the undistorted supercell without symmetry: charge density of sym_000, writes the WAVECAR and CHGCAR
+        'first': {'ISTART': 0, 'ICHARG': 1, 'LWAVE': '.TRUE.', 'LCHARG': '.TRUE.'},
+        # the same without a CHGCAR of sym_000
+        'first_cold': {'ISTART': 0, 'ICHARG': 2, 'LWAVE': '.TRUE.', 'LCHARG': '.TRUE.'},
+        # the same from scratch, writing only the WAVECAR (SNAPS_START: wavecar)
+        'first_w': {'ISTART': 0, 'ICHARG': 2, 'LWAVE': '.TRUE.', 'LCHARG': '.FALSE.'},
+        # a snapshot: WAVECAR and CHGCAR of snap_000 (links); LWAVE/LCHARG false, so nothing is written through them
+        'warm': {'ISTART': 1, 'ICHARG': 1, 'LWAVE': '.FALSE.', 'LCHARG': '.FALSE.'},
+        # a snapshot: the WAVECAR of snap_000 only, the charge density from its wavefunctions
+        'warm_w': {'ISTART': 1, 'ICHARG': 0, 'LWAVE': '.FALSE.', 'LCHARG': '.FALSE.'},
+        'cold': {'ISTART': 0, 'ICHARG': 2, 'LWAVE': '.FALSE.', 'LCHARG': '.FALSE.'}}
+
+    def start_tags(self, kind):
+        return dict(self.START_TAGS[kind])
+
+    def seed_mode(self, incar):
+        """chgcar | wavecar | scratch for this supercell INCAR (SNAPS_START; auto: wavecar with a meta-GGA)."""
+        m = self.fx['snaps_start']
+        if m == 'auto':
+            m = 'wavecar' if has_tag(incar_lines(incar), 'METAGGA') else 'chgcar'
+        return m
+
+    def set_incar(self, d, tags):
+        f = os.path.join(d, 'INCAR')
+        old = open(f).read()
+        new = set_tags(old, tags)
+        if new != old:
+            write(f, new)
+
+    @staticmethod
+    def filled(path):
+        return os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) > 0
+
+    def seed_ready(self, d0, files):
+        """snap_000 converged and its start files (WAVECAR, CHGCAR) are there."""
+        return bool(d0) and outcar_status(d0, 'static')[0] and all(
+            self.filled(os.path.join(d0, f)) for f in files)
+
+    def write_sym(self, d0):
+        """04_supercells/sym_000: the undistorted supercell of snap_000 with symmetry on (ISYM = 2; 3 for a hybrid
+        functional), from atomic charges; only its CHGCAR is used, as the start of snap_000 (ISYM = 0). Its own
+        folder, so that its OUTCAR is never read as a snapshot (forces, stress). KPAR/NCORE for its irreducible
+        k-points, far fewer than those of the ISYM = 0 runs."""
+        sym = os.path.join(os.path.dirname(d0), self.SYM_DIR)
+        os.makedirs(sym, exist_ok=True)
+        for f in ('POSCAR', 'KPOINTS'):
+            shutil.copy(os.path.join(d0, f), os.path.join(sym, f))
+        self.link_potcar(sym)
+        fun = str(self.inst.get('functional') or '').upper().replace('-', '')
+        incar = set_tags(open(os.path.join(d0, 'INCAR')).read(),
+                         {'ISYM': 3 if fun.startswith(('HSE', 'PBE0')) else 2, 'ISTART': 0, 'ICHARG': 2,
+                          'LCHARG': '.TRUE.', 'LWAVE': '.FALSE.'})
+        incar = incar.replace('# supercell snapshot, static (focex-agent)',
+                              '# undistorted supercell with symmetry: CHGCAR for snap_000 (focex-agent)')
+        write(os.path.join(sym, 'INCAR'), incar)
+        np_ = self.inst.get('mpi_np') or 1
+        if np_ > 1:
+            sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+            import bundle
+            tags = bundle._incar_tags(incar.splitlines())
+            nk = bundle.count_kpoints(sym) or 1
+            try:
+                too_many = int(tags.get('KPAR', '1').split()[0]) > nk
+            except (ValueError, IndexError):
+                too_many = True
+            if too_many or not (self.inst.get('kpar') or self.inst.get('ncore')):
+                natoms = sum(read_vasp_cell(os.path.join(sym, 'POSCAR'))['counts'])
+                kpar, ncore = bundle.kpar_ncore(np_, nk, natoms)
+                self.set_incar(sym, {'KPAR': kpar, 'NCORE': ncore})
+        return sym
+
+    def link_seed(self, d, d0, files):
+        """The start files of snap_000 (files: WAVECAR, CHGCAR or none) as links in the snapshot folder d; a
+        WAVECAR or CHGCAR left there is removed."""
+        for f in ('WAVECAR', 'CHGCAR'):
+            p = os.path.join(d, f)
+            if os.path.lexists(p):
+                os.remove(p)
+            if f in files:
+                os.symlink(os.path.join('..', os.path.basename(d0), f), p)
+
     def t_vasp_snaps(self, retry=False):
+        """SNAPS_START chgcar: sym_000 (undistorted supercell, symmetry on) gives a CHGCAR; snap_000 (ISYM = 0)
+        starts from it and writes WAVECAR and CHGCAR; every other snapshot starts from those (ISTART = 1, ICHARG = 1).
+        wavecar (auto with a meta-GGA): snap_000 from scratch, the snapshots from its WAVECAR (ICHARG = 0).
+        The start tags are set here, so that folders written by an older version get them too."""
         dirs, why = self.snap_dirs()
         if dirs is None:
             return False, why
         g = self.gen(os.path.join(dirs[0], 'POSCAR'), 'snaps')
+        mode = self.seed_mode(open(os.path.join(dirs[0], 'INCAR')).read())
+        seed, chg, files = mode != 'scratch', mode == 'chgcar', self.SEED[mode]
+        d0 = next((d for d in dirs if os.path.basename(d) == 'snap_000'), None) if seed else None
+        sym = os.path.join(os.path.dirname(dirs[0]), self.SYM_DIR)
+
+        def pending(d):
+            ok, msg = outcar_status(d, 'static')
+            return not ok and (retry or not os.path.isfile(os.path.join(d, 'OUTCAR'))
+                               or msg.startswith('VASP did not finish'))
+        todo = [d for d in dirs if pending(d)]
+        rest = [d for d in todo if d != d0]
         failed, ran = [], 0
         if self.fx['vasp_run'] == 'external':
-            todo = [d for d in dirs if not outcar_status(d, 'static')[0] and
-                    (retry or not os.path.isfile(os.path.join(d, 'OUTCAR')) or
-                     outcar_status(d, 'static')[1].startswith('VASP did not finish'))]
             if todo:
-                raise ExternalRun(todo)                 # all at once: independent runs
+                after = {}
+                if not seed:
+                    for d in todo:
+                        self.set_incar(d, self.start_tags('cold'))
+                else:
+                    # as jobs: sym_000, then snap_000, then the snapshots (afterany); start_files.sh, run by
+                    # job.sh (bundle.py), takes the CHGCAR / links the WAVECAR and CHGCAR when the job starts. VASP
+                    # starts from scratch by itself when they are not there (snap_000 done earlier)
+                    if d0 in todo:
+                        self.set_incar(d0, self.start_tags('first' if chg else 'first_w'))
+                        after.update({d: d0 for d in rest})
+                        if not chg and os.path.isfile(os.path.join(d0, 'start_files.sh')):
+                            os.remove(os.path.join(d0, 'start_files.sh'))
+                    if d0 in todo and chg:
+                        write(os.path.join(d0, 'start_files.sh'), '#!/bin/bash\n# focex-agent: the charge density of '
+                              f'the run with symmetry ({self.SYM_DIR}) as the start of snap_000 (ICHARG = 1)\n'
+                              f'[ -s ../{self.SYM_DIR}/CHGCAR ] && cp ../{self.SYM_DIR}/CHGCAR .\nexit 0\n', 0o755)
+                        if not (outcar_status(sym, 'static')[0] and self.filled(os.path.join(sym, 'CHGCAR'))):
+                            self.write_sym(d0)
+                            after[d0] = sym
+                            todo = [sym] + todo
+                        todo = [d for d in todo if d in (sym, d0)] + rest
+                    for d in rest:
+                        self.set_incar(d, self.start_tags('warm' if chg else 'warm_w'))
+                        write(os.path.join(d, 'start_files.sh'), f'#!/bin/bash\n# focex-agent: {" and ".join(files)} of '
+                              'the undistorted supercell snap_000 as the start (ISTART = 1); links\n'
+                              f'rm -f WAVECAR CHGCAR\nfor f in {" ".join(files)}; do [ -s ../snap_000/$f ] && '
+                              'ln -s ../snap_000/$f $f; done\nexit 0\n', 0o755)
+                raise ExternalRun(todo, after=after)    # independent runs but for the start files
+        # The donor of the start files: a converged folder that still has them (a run that was interrupted); else
+        # snap_000 when it is still to run; else, with snap_000 converged without them (runs of an older version)
+        # and two or more snapshots to run, the first of those: it starts from scratch and writes the files for the
+        # others, so that the converged snap_000 is not run again
+        donor = next((d for d in dirs if seed and self.seed_ready(d, files)), None)
+        run_donor = False
+        if seed and donor is None:
+            donor = d0 if d0 in todo else rest[0] if len(rest) >= 2 else None
+            run_donor = donor is not None
+        if run_donor:
+            name = os.path.basename(donor)
+            self.link_seed(donor, donor, ())
+            have = False
+            if chg and donor == d0:
+                self.write_sym(d0)
+                cf = os.path.join(sym, 'CHGCAR')
+                ok, msg = outcar_status(sym, 'static')
+                if not (ok and self.filled(cf)):
+                    dt = self.vasp(sym, g)
+                    ok, msg = outcar_status(sym, 'static')
+                    self.rep(f'  {self.SYM_DIR} (undistorted supercell with symmetry, for its CHGCAR): {msg} '
+                             f'({dt / 60:.1f} min)')
+                have = ok and self.filled(cf)
+                if have:
+                    shutil.copy(cf, os.path.join(d0, 'CHGCAR'))
+                else:
+                    self.rep(f'  no CHGCAR from {self.SYM_DIR}: snap_000 starts from atomic charges')
+            elif donor == d0 and self.fx['snaps_start'] == 'auto':
+                self.rep('  meta-GGA: no run with symmetry and no CHGCAR start (an r2SCAN run started from a CHGCAR '
+                         'needed more SCF steps than one from scratch); the snapshots start from the WAVECAR of '
+                         'snap_000 (SNAPS_START: auto)')
+            elif donor != d0:
+                self.rep(f'  snap_000 is converged but its {"/".join(files)} is not there: {name} starts from '
+                         f'scratch and writes it for the other {len(rest) - 1} snapshots')
+            self.set_incar(donor, self.start_tags('first' if have else 'first_cold' if chg else 'first_w'))
+            dt = self.vasp(donor, g)
+            ran += 1
+            ok, msg = outcar_status(donor, 'static')
+            self.clean(donor, keep=files)
+            self.rep(f'  {name}: {msg} ({dt / 60:.1f} min)'
+                     + (f'; started from the CHGCAR of {self.SYM_DIR}' if have else ''))
+            if not ok:
+                failed.append((donor, msg))
+        warm = seed and donor is not None and self.seed_ready(donor, files)
+        if seed and not warm and [d for d in rest if d != donor]:
+            self.rep(f'  no {"/".join(files)} of a converged run: the snapshots start from scratch')
         for d in dirs:
+            if d == donor and run_donor:
+                continue
             ok, msg = outcar_status(d, 'static')
             if ok:
                 continue
@@ -1818,17 +2318,30 @@ class Agent:
                 if not retry and not msg.startswith('VASP did not finish'):   # finished, not converged
                     failed.append((d, msg))
                     continue
+            self.link_seed(d, donor, files if warm else ())
+            self.set_incar(d, self.start_tags(('warm' if chg else 'warm_w') if warm else 'cold'))
             dt = self.vasp(d, g)
             ran += 1
             ok, msg = outcar_status(d, 'static')
+            note = ''
+            if warm:
+                vo = os.path.join(d, 'vasp.out')
+                read = os.path.isfile(vo) and 'WAVECAR file was read' in open(vo, errors='replace').read()
+                src = f'{" and ".join(files)} of {os.path.basename(donor)}'
+                note = f'; started from the {src}' if read else f'; {src} linked, but vasp.out does not say that it was read'
             self.clean(d)
-            self.rep(f'  {os.path.basename(d)}: {msg} ({dt / 60:.1f} min)')
+            self.rep(f'  {os.path.basename(d)}: {msg} ({dt / 60:.1f} min){note}')
             if not ok:
                 failed.append((d, msg))
         self.write_resubmit(failed)
         if failed:
             return False, f'{len(failed)} of {len(dirs)} failed:\n  ' + '\n  '.join(
                 f'{os.path.basename(d)}: {m}' for d, m in failed) + '\n  fix INCAR_snaps if needed, then ./resubmit_failed.sh'
+        for d in dirs + ([sym] if os.path.isdir(sym) else []):   # all converged: the start files are not needed
+            for f in ('WAVECAR', 'CHGCAR'):                      # (os.path.exists is false for a dangling link)
+                if os.path.islink(os.path.join(d, f)):
+                    os.remove(os.path.join(d, f))
+            self.clean(d)
         return True, f'all {len(dirs)} converged ({ran} run now)'
 
     def write_workflow(self, poscar):
@@ -2179,23 +2692,54 @@ class Agent:
             msgs.append(f'{os.path.relpath(d, self.proj)}: {m}')
         return ok, '\n  '.join(msgs)
 
+    def plot_scripts(self, d, kind):
+        """The two plot scripts of a FOCEX (kind 'focex') or THERMACOND ('thermacond') folder d (user, 2026-12-16):
+        makeplots.sh (gnuplot: PLOTTING/allplots fills the .plt templates for the data of d) and pyplots.py
+        (matplotlib: a copy of PLOTTING/pyplots.py, of PLOTTING/kappaplots for THERMACOND), to be edited and run
+        there. A pyplots.py that is already there is never written again (it may be edited): delete it to get the
+        current script of PLOTTING."""
+        name = os.path.basename(self.proj)
+        allplots = os.path.join(HERE, 'PLOTTING', 'allplots')
+        what = 'this FOCEX folder' if kind == 'focex' else 'this THERMACOND folder (kappa.plt)'
+        write(os.path.join(d, 'makeplots.sh'),
+              f'#!/bin/bash\n# gnuplot plots of {what}; the matplotlib way: python3 pyplots.py\n'
+              f'cd "$(dirname "$0")"\nexec python3 "{allplots}" . --name "{name}" "$@"\n', 0o755)
+        src = os.path.join(HERE, 'PLOTTING', 'pyplots.py' if kind == 'focex' else 'kappaplots')
+        dst = os.path.join(d, 'pyplots.py')
+        if os.path.isfile(src):
+            if not os.path.isfile(dst):
+                shutil.copy(src, dst)
+                os.chmod(dst, 0o755)
+        return name
+
+    def pyplots(self, d, name):
+        """python3 pyplots.py in d -> message. Never a failure of the task: the plots are an extra where gnuplot
+        cannot write PDFs (no numpy/matplotlib, or a data file a plot cannot read, is said in the message)."""
+        r = subprocess.run([sys.executable, 'pyplots.py', '.', '--name', name], cwd=d, capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        if 'No module named' in out:
+            return 'pyplots.py not run here (' + out.splitlines()[-1].strip() + ')'
+        made = sorted(set(re.findall(r'[\w.+-]+\.pdf', r.stdout)))
+        bad = [l.strip() for l in out.splitlines() if 'ERROR' in l or 'Error' in l]
+        return (f'{len(made)} PDF(s)' if made else 'no PDF') + ('; ' + '; '.join(bad[:3]) if bad else '')
+
     def plots_in(self, d):
-        """makeplots.sh = PLOTTING/allplots on d (2026-11-02, user: the same script outside the agent):
-        fills the .plt templates (KTICS.BS, capped bounds, NAME = the folder above 05_focex) and makes
-        the PDFs"""
+        """The plots of the FOCEX folder d: makeplots.sh (gnuplot, PLOTTING/allplots: fills the .plt templates --
+        KTICS.BS, capped bounds, NAME = the project folder -- and makes the PDFs; 2026-11-02, user: the same script
+        outside the agent) and pyplots.py (matplotlib) are written there; gnuplot is run when it has the pdfcairo
+        terminal, else pyplots.py"""
         if not os.path.isfile(os.path.join(d, 'KTICS.BS')):
             return False, 'no KTICS.BS (FOCEX did not finish)'
-        allplots = os.path.join(HERE, 'PLOTTING', 'allplots')
-        write(os.path.join(d, 'makeplots.sh'),
-              f'#!/bin/bash\n# remakes the plots of this FOCEX folder\ncd "$(dirname "$0")"\n'
-              f'exec python3 "{allplots}" .\n', 0o755)
+        name = self.plot_scripts(d, 'focex')
         if gnuplot_pdf() is None:
-            subprocess.run([sys.executable, allplots, '.', '--no-run'], cwd=d, capture_output=True)
-            return True, ('scripts written; no gnuplot with the pdfcairo terminal here, run makeplots.sh where '
-                          'there is one')
+            subprocess.run([sys.executable, os.path.join(HERE, 'PLOTTING', 'allplots'), '.', '--name', name, '--no-run'],
+                           cwd=d, capture_output=True)
+            m = self.pyplots(d, name)
+            return True, ('no gnuplot with the pdfcairo terminal here (makeplots.sh works where there is one); '
+                        'matplotlib (pyplots.py): ' + m)
         r = subprocess.run(['bash', 'makeplots.sh'], cwd=d, capture_output=True, text=True)
         lines = [l.strip() for l in (r.stdout + r.stderr).splitlines()[1:] if l.strip()]
-        return r.returncode == 0, '; '.join(lines)
+        return r.returncode == 0, 'gnuplot (makeplots.sh; matplotlib: python3 pyplots.py): ' + '; '.join(lines)
 
     # ---- task 8: THERMACOND ----------------------------------------------------
     def tc_latdyn(self, base=None):
@@ -2221,7 +2765,12 @@ class Agent:
         if job == 0:
             return True, ('skipped: THERMACOND_JOB 0' + ('' if fx['tc_job_given'] else ' (not given)')
                           + ' -- set THERMACOND_JOB: 2 or 3 for the thermal conductivity')
-        src, d = self.d('05_focex'), self.tc_dir()
+        return self.thermacond_in(self.d('05_focex'), self.tc_dir(), self.tc_latdyn(), job)
+
+    def thermacond_in(self, src, d, L, job):
+        """THERMACOND (job 1, 2 or 3) in d on the force constants of the FOCEX folder src. L: the lines of its
+        latdyn.params; None: the latdyn.params of d as it is (the THERMACOND folder of a named fit)."""
+        fx = self.fx
         fc3 = os.path.join(src, 'fc3.dat')
         if not os.path.isfile(fc3) or not any(l.split() and not l.lstrip().startswith('#')
                                                for l in open(fc3).read().splitlines()[1:]):
@@ -2237,8 +2786,10 @@ class Agent:
         for f in ins:
             if os.path.isfile(os.path.join(src, f)):
                 copy_if_changed(os.path.join(src, f), d)
-        L = self.tc_latdyn()
-        write_if_changed(os.path.join(d, 'latdyn.params'), '\n'.join(L) + '\n')
+        if L is None:
+            L = open(os.path.join(d, 'latdyn.params')).read().splitlines()
+        else:
+            write_if_changed(os.path.join(d, 'latdyn.params'), '\n'.join(L) + '\n')
         t0 = time.time()
         if fx['tc_run'] == 'external':
             out = os.path.join(d, 'thermacond.out')
@@ -2289,18 +2840,158 @@ class Agent:
 
     def tc_plots(self, d):
         """THERMACOND 2.2 plots in d: kappa(T), Wigner by bands, cumulative kappa versus mean free path and frequency
-        per temperature -- gnuplot (allplots, kappa.plt) when it is there, else matplotlib (kappaplots)."""
+        per temperature. makeplots.sh (gnuplot: allplots, kappa.plt) and pyplots.py (matplotlib: kappaplots) are
+        written in d; gnuplot is run when it is there, else matplotlib."""
+        name = self.plot_scripts(d, 'thermacond')
         if not os.path.isfile(os.path.join(d, 'kappa_summary.dat')):
             return 'plots: no kappa_summary.dat (THERMACOND before 2.2)'
-        name = os.path.basename(self.proj)
         if gnuplot_pdf():
-            r = subprocess.run([sys.executable, os.path.join(HERE, 'PLOTTING', 'allplots'), '.', '--name', name],
-                               cwd=d, capture_output=True, text=True)
+            r = subprocess.run(['bash', 'makeplots.sh'], cwd=d, capture_output=True, text=True)
             ok = [l.strip() for l in r.stdout.splitlines() if 'kappa.plt' in l]
-            return 'plots (gnuplot): ' + (ok[0] if ok else (r.stdout + r.stderr)[-200:])
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'PLOTTING', 'kappaplots'), '.', '--name', name],
-                           cwd=d, capture_output=True, text=True)
-        return 'plots (matplotlib): ' + (r.stdout + r.stderr).strip()[-300:]
+            return 'plots (gnuplot, makeplots.sh; matplotlib: python3 pyplots.py): ' + \
+                (ok[0] if ok else (r.stdout + r.stderr)[-200:])
+        r = subprocess.run([sys.executable, 'pyplots.py', '.', '--name', name], cwd=d, capture_output=True, text=True)
+        return 'plots (matplotlib, pyplots.py): ' + (r.stdout + r.stderr).strip()[-300:]
+
+    # ---- named fits: another fit of the same data in its own folders (user, 2026-12-16) ----------------------
+    FIT_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}$')
+    FIT_PARAMS = ('structure.params', 'latdyn.params', 'kpbs.params', 'dielectric.params', 'default.params')
+
+    def new_fit(self, name, source=None, thermacond=None):
+        """Folder 05_focex_NAME for another fit of the same data: the *.params of the fit `source` (None: 05_focex),
+        POSCARi and FORCEDISPi (every pair of 04_supercells; of the source folder when there is none) and
+        stress.params. thermacond True (None: when THERMACOND_JOB is not 0): also 07_thermacond_NAME with its own
+        latdyn.params -- FOCEX and THERMACOND read different things from that file (FOCEX: the mesh of the DOS and of
+        the thermodynamic properties; THERMACOND: its q mesh, temperatures, job and solver), so each folder has its
+        own. Nothing is run: the files are there to be edited; `fit NAME` runs them as they are."""
+        if not self.FIT_NAME.match(name or ''):
+            return False, ('the name of a fit is 1 to 40 letters, digits, _ . + or - and starts with a letter or digit, '
+                           f'not {name!r}')
+        if source and source not in self.fit_names():
+            return False, f'no fit {source!r} to start from (fits: {" ".join(self.fit_names()) or "none"})'
+        src, d = self.fit_dir(source), self.fit_dir(name)
+        if os.path.exists(d):
+            return False, f'{os.path.relpath(d, self.proj)} exists already: take another name'
+        miss = [f for f in self.FIT_PARAMS if not os.path.isfile(os.path.join(src, f))]
+        if miss:
+            return False, f'no {" ".join(miss)} in {os.path.relpath(src, self.proj)}: the fit to start from has not run'
+        data = self.d('04_supercells')
+        if not os.path.isfile(os.path.join(data, 'FORCEDISP1')):
+            data = src
+        pairs = sorted(int(os.path.basename(f)[9:]) for f in glob.glob(os.path.join(data, 'FORCEDISP[0-9]*'))
+                       if os.path.basename(f)[9:].isdigit() and os.path.isfile(os.path.join(data, 'POSCAR' + os.path.basename(f)[9:])))
+        if not pairs:
+            return False, f'no POSCAR1 and FORCEDISP1 in 04_supercells or {os.path.relpath(src, self.proj)}'
+        os.makedirs(d)
+        copied = []
+        for f in sorted(glob.glob(os.path.join(src, '*.params'))):
+            shutil.copy(f, d)
+            copied.append(os.path.basename(f))
+        for i in pairs:
+            for f in (f'POSCAR{i}', f'FORCEDISP{i}'):
+                shutil.copy(os.path.join(data, f), d)
+        if os.path.isfile(os.path.join(data, 'stress.params')):
+            shutil.copy(os.path.join(data, 'stress.params'), d)
+            copied = sorted(set(copied) | {'stress.params'})
+        msg = [f'=== new fit {name}: {os.path.relpath(d, self.proj)} with {" ".join(copied)} of '
+               f'{os.path.relpath(src, self.proj)}, POSCARi and FORCEDISPi (i = {" ".join(map(str, pairs))}) of '
+               f'{os.path.relpath(data, self.proj)}']
+        if len(pairs) > 1:
+            msg.append(f'  {len(pairs)} POSCAR/FORCEDISP pairs are there; structure.params says how many are read')
+        if thermacond or (thermacond is None and self.fx['tc_job'] != 0):
+            t = self.tc_dir(name)
+            os.makedirs(t, exist_ok=True)
+            old = os.path.join(self.tc_dir(source), 'latdyn.params')
+            if os.path.isfile(old):                     # the THERMACOND settings of the fit it starts from
+                L, frm = open(old).read().splitlines(), os.path.relpath(old, self.proj)
+            else:
+                L, frm = self.tc_latdyn(open(os.path.join(d, 'latdyn.params')).read()), 'the latdyn.params of the fit'
+            if int(L[7].split()[0]) == 0:
+                L[7] = f'2            # 8 THERMACOND job ({TC_JOB[2]})'
+            if float(L[5].split()[0]) <= 0:             # the T range of FOCEX starts at 0; THERMACOND stops there
+                L[5] = '100 900 9    # 6 Tmin(K), Tmax(K), number of temperatures (Tmin was 0: THERMACOND needs T > 0)'
+            write(os.path.join(t, 'latdyn.params'), '\n'.join(L) + '\n')
+            msg.append(f'  THERMACOND of this fit: {os.path.relpath(t, self.proj)}/latdyn.params (from {frm}): line 1 '
+                       f"q mesh {L[0].split('#')[0].strip()}, line 6 T {L[5].split('#')[0].strip()}, line 8 job "
+                       f'{L[7].split()[0]}, line 9 solver {L[8].split()[0]}')
+        msg.append(f'  edit the files, then:  focex-agent.py fit "{self.proj}" {name}')
+        for m in msg:
+            self.rep(m)
+        return True, '\n'.join(msg)
+
+    def run_fit(self, name):
+        """FOCEX in 05_focex_NAME on the files that are there (none is written again; no NOBORN or LASSO run), the
+        plots, and THERMACOND in 07_thermacond_NAME when its latdyn.params has a job (line 8) of 1, 2 or 3. The
+        result goes to state.json 'fits'; the tasks of the workflow and 05_focex are not touched.
+        Returns True, False, or 'waiting' (THERMACOND_RUN: external: its inputs are ready)."""
+        d, t = self.fit_dir(name), self.tc_dir(name)
+        if not self.FIT_NAME.match(name or '') or not os.path.isdir(d):
+            self.rep(f'=== fit {name} -- FAILED: no folder 05_focex_{name} (focex-agent.py newfit makes it)')
+            return False
+        fits = self.state.setdefault('fits', {})
+        rec = fits.get(name) or {}
+        w = self.state.get('waiting') or {}
+        resume = w.get('fit') == name and rec.get('focex', {}).get('ok')     # THERMACOND ran outside: FOCEX is done
+        t0 = time.time()
+        if not resume:
+            miss = [f for f in self.FIT_PARAMS + ('POSCAR1', 'FORCEDISP1') if not os.path.isfile(os.path.join(d, f))]
+            if miss or not os.path.isfile(self.fx['focex_x']):
+                self.rep(f'=== fit {name} -- FAILED: ' + (f'no {" ".join(miss)} in 05_focex_{name}' if miss else
+                                                         f"FOCEX binary not found at {self.fx['focex_x']} (set FOCEX_X)"))
+                return False
+            self.rep(f'=== fit {name} -- started: FOCEX on the files of 05_focex_{name} as they are')
+            res = self.focex_once(d)
+            rec = fits[name] = {'focex': res, 'when': now()}
+            self.rep(f'  fit {name}: ' + self.describe(res))
+            if res['ok'] and res['wmax']:
+                wdos = float(open(os.path.join(d, 'latdyn.params')).read().splitlines()[2].split()[1])
+                if not (res['wmax'] <= wdos <= 2 * res['wmax']):
+                    self.rep(f'  NOTE: the DOS goes to {wdos:g} 1/cm (latdyn.params line 3) and the highest frequency is '
+                             f"{res['wmax']:.0f} 1/cm: {math.ceil(1.1 * res['wmax'] / 10) * 10} would fit (the file "
+                             'is yours: not changed)')
+            if res['ok']:
+                good, m = self.plots_in(d)
+                rec['plots'] = m
+                self.rep(f'  plots of 05_focex_{name}: {m}')
+            self.save()
+            if not res['ok']:
+                self.rep(f'=== fit {name} -- FAILED ({(time.time() - t0) / 60:.1f} min)')
+                return False
+        if os.path.isfile(os.path.join(t, 'latdyn.params')):
+            job = int(open(os.path.join(t, 'latdyn.params')).read().splitlines()[7].split()[0])
+            if job in (1, 2, 3):
+                try:
+                    ok, m = self.thermacond_in(d, t, None, job)
+                except ExternalRun as x:
+                    rel = [os.path.relpath(k, self.proj) for k in x.dirs]
+                    if w and w.get('fit') != name:      # one set of waiting runs at a time (state.json 'waiting')
+                        self.rep(f'=== fit {name} -- FAILED: THERMACOND inputs are ready in {rel[0]}, but the project '
+                                 f"is waiting for other runs ({w.get('fit') and 'fit ' + w['fit'] or w.get('task')}): "
+                                 'finish those first, then run the fit again')
+                        return False
+                    self.state['waiting'] = {'task': 'thermacond', 'kind': x.kind, 'dirs': rel, 'since': now(),
+                                             'after': {}, 'fit': name}
+                    self.save()
+                    self.rep(f'=== fit {name} -- WAITING: THERMACOND inputs ready in {rel[0]}; run it outside the '
+                             'agent (aladyn-gui: bundle or submit), then run the fit again: FOCEX is not repeated')
+                    return 'waiting'
+                rec['thermacond'] = {'ok': ok, 'message': m}
+                self.rep(f'  THERMACOND of the fit {name} in {os.path.relpath(t, self.proj)}: '
+                         + ('' if ok else 'FAILED: ') + m)
+                if not ok:
+                    if w.get('fit') == name:
+                        self.state.pop('waiting', None)
+                    self.save()
+                    self.rep(f'=== fit {name} -- FAILED in THERMACOND ({(time.time() - t0) / 60:.1f} min)')
+                    return False
+            else:
+                self.rep(f'  THERMACOND of the fit {name}: not run, job {job} on line 8 of '
+                         f'{os.path.relpath(t, self.proj)}/latdyn.params (1, 2 or 3 runs it)')
+        if w.get('fit') == name:
+            self.state.pop('waiting', None)
+        self.save()
+        self.rep(f'=== fit {name} -- OK ({(time.time() - t0) / 60:.1f} min)')
+        return True
 
     @staticmethod
     def kappa_rows(path):
@@ -2562,6 +3253,24 @@ def init_data(args, fx, proj):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
+    if cmd in ('newfit', 'fit'):
+        ap = argparse.ArgumentParser(prog=f'focex-agent.py {cmd}')
+        ap.add_argument('project', help='the project folder (PROJECT_DIR)')
+        ap.add_argument('name', help='name of the fit: its folder is 05_focex_NAME')
+        if cmd == 'newfit':
+            ap.add_argument('--from', dest='source', help='start from the files of the fit NAME0 (default: 05_focex)')
+            g = ap.add_mutually_exclusive_group()
+            g.add_argument('--thermacond', dest='tc', action='store_true', default=None,
+                           help='also 07_thermacond_NAME with its own latdyn.params (default: if THERMACOND_JOB is not 0)')
+            g.add_argument('--no-thermacond', dest='tc', action='store_false')
+        args = ap.parse_args(sys.argv[2:])
+        if cmd == 'newfit':
+            ok, msg = Agent(args.project).new_fit(args.name, args.source, args.tc)
+            if not ok:
+                print('focex-agent: ' + msg)
+            sys.exit(0 if ok else 1)
+        r = Agent(args.project).run_fit(args.name)
+        sys.exit(0 if r is True else 3 if r == 'waiting' else 1)
     if cmd in ('run', 'plots'):
         ap = argparse.ArgumentParser(prog=f'focex-agent.py {cmd}')
         ap.add_argument('project', help='the project folder (PROJECT_DIR)')

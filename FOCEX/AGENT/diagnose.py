@@ -40,7 +40,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-__version__ = '1.12'
+__version__ = '1.16'
 AGENT = os.path.dirname(os.path.realpath(__file__))
 VASPFLOW = os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow'))
 TASKS = ('relax', 'poscar0', 'scf', 'dfpt', 'electronic', 'snaps', 'supercells', 'vasp_snaps', 'collect',

@@ -13,7 +13,7 @@
 \usepackage{amsmath}
 \usepackage{tikz}
 \usepackage{tcolorbox}\tcbuselibrary{listings}
-\usetikzlibrary{positioning,arrows.meta,shapes.geometric}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc}
 \usepackage{scrlayer-scrpage}
 \usepackage[colorlinks=true,linkcolor=mainblue,urlcolor=accentblue,
             citecolor=mainblue,pdfborder={0 0 0}]{hyperref}
@@ -70,7 +70,7 @@
   \normalsize From a POSCAR to phonons and the thermal conductivity, in a browser:
   VASP $\cdot$ SC-SNAPS $\cdot$ FOCEX $\cdot$ THERMACOND\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v0.2 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+\date{v0.4 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
 
 \begin{document}
 \maketitle
@@ -122,6 +122,47 @@ done or a step fails.
 \end{tikzpicture}
 \caption{The steps of a calculation. Green: VASP; orange: ALADYN. Blue steps are quick and always run where
 the GUI runs; so does FOCEX.}
+\end{figure}
+
+\subsection{DFT, FOCEX and THERMACOND in the GUI}\label{sec:flow}
+The steps belong to three parts, drawn one by one in the manual of the agent (its Section ``The three parts of
+the workflow''): the DFT steps of VASP-Flow (relaxation, SCF, DFPT, and the optional bands, DOS, ELF and
+LOBSTER), the force constants (SC-SNAPS, the supercell runs, FOCEX and its plots), and THERMACOND. On the
+Calculation page \emph{What to compute} chooses how far the run goes: \emph{DFT only}, \emph{FOCEX}, or
+\emph{FOCEX + THERMACOND}. FOCEX and THERMACOND are combined as in Figure~\ref{fig:fits}: the fit of the steps
+runs in \cmd{05_focex} with the files of the Calculation page, and its THERMACOND in \cmd{07_thermacond}
+with the THERMACOND options of that page; every other fit made on the Progress page
+(Section~\ref{sec:fits}) has the same pair of folders under its own name, and both read the same forces.
+THERMACOND always takes the force constants of the FOCEX folder of its fit and a \cmd{latdyn.params} of its
+own.
+
+\tikzset{fl/.style={node distance=4mm and 4mm, every node/.style={font=\footnotesize},
+  b/.style={draw=mainblue, rounded corners, minimum height=9mm, align=center, inner sep=3pt},
+  d/.style={b, fill=dftgreen}, f/.style={b, fill=fxorange}, i/.style={b, fill=lightblue},
+  o/.style={b, draw=rungray, dashed, fill=white}, t/.style={b, fill=notebg},
+  n/.style={align=center, text=rungray, font=\scriptsize}, >={Stealth[length=2mm]}}}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[fl]
+  \node[f] (d) {\cmd{04_supercells}\\POSCAR$i$, FORCEDISP$i$};
+  \node[f, right=9mm of d, yshift=9mm] (x1) {FOCEX\\\cmd{05_focex}};
+  \node[t, right=22mm of x1] (t1) {THERMACOND\\\cmd{07_thermacond}};
+  \node[f, right=9mm of d, yshift=-9mm] (x2) {FOCEX\\\cmd{05_focex_NAME}};
+  \node[t, right=22mm of x2] (t2) {THERMACOND\\\cmd{07_thermacond_NAME}};
+  \node[i, right=3mm of t1] (l1) {\cmd{latdyn.params}\\from \cmd{THERMACOND_*}};
+  \node[i, right=3mm of t2] (l2) {\cmd{latdyn.params}\\of its own, edited};
+  \draw[->] (d.east) -- ++(4mm,0) |- (x1.west);
+  \draw[->] (d.east) -- ++(4mm,0) |- (x2.west);
+  \draw[->] (x1)--node[above, n]{fc2, fc3, lat\_fc} (t1);
+  \draw[->] (x2)--node[above, n]{fc2, fc3, lat\_fc} (t2);
+  \draw[->] (l1)--(t1); \draw[->] (l2)--(t2);
+  \node[n, above=1mm of x1] {the fit of the workflow:\\\cmd{*.params} from the instruction file};
+  \node[n, below=1mm of x2] {another fit (any number):\\\cmd{*.params} copied, then edited};
+\end{tikzpicture}
+\caption{FOCEX and THERMACOND in the GUI. Top: the steps \emph{FOCEX} and \emph{THERMACOND} of the Progress
+page. Bottom: one of the \emph{Other fits of the same data}. Orange: FOCEX and the collected forces; yellow:
+THERMACOND; blue: its input file.}\label{fig:fits}
 \end{figure}
 
 % ============================================================
@@ -317,12 +358,50 @@ Done & \btn{Settings} \\
 Below the banner: the steps with their status (done, provided, skipped, failed) and last message; the
 output of the running job, \cmd{report.log} and the instruction file; the results (fit error, equations
 and unknowns, highest frequency, lowest $\omega^2$, band gap, Born charges); the PDF plots of FOCEX and
-THERMACOND; the SC-SNAPS displacement histograms; the input files as FOCEX reads them now, read again each
-time the page is shown. The FOCEX files can be edited there too: \btn{Save} keeps them (as on the
-Calculation page), \btn{Save and run FOCEX again} also reruns FOCEX (and THERMACOND); the THERMACOND
-\cmd{latdyn.params} is shown only (it follows the THERMACOND options of the Calculation page). Under
-\emph{More}: \btn{Run FOCEX again (and THERMACOND)}, \btn{Run THERMACOND again}, a new project from this one,
-and the \cmd{diagnose.py} command of the agent.
+THERMACOND; the SC-SNAPS displacement histograms. Under \emph{More}: a new project from this one, and the
+\cmd{diagnose.py} command of the agent.
+
+\subsection{Editing the files of a step and running again from it}\label{sec:stepfiles}
+Each step with input files has a link \emph{Files}, and each finished (or failed) step a link \emph{Run
+again from here}. \emph{Files} opens the real files of the run folder in an editor: INCAR, KPOINTS, POSCAR
+and the job script (\cmd{job.sh}, on a cluster) of the relaxation, the SCF and DFPT; \cmd{cell.inp},
+\cmd{supercell.inp}, \cmd{snaps.inp} of SC-SNAPS; one INCAR, one KPOINTS and one job script for all the
+supercell runs (saved into every snapshot folder; \cmd{snap_000} keeps its own ISIF); the five FOCEX
+files; the job script of THERMACOND.
+\begin{itemize}
+\item \btn{Save} writes the file and marks it as yours: the agent then runs it exactly as it is and does not
+  write it again (the list is \cmd{user_files} in \cmd{state.json}; KPAR/NCORE of an INCAR of yours are
+  not refitted either).
+\item \btn{Save and run again from this step $\triangleright$} also runs this step and every later one again.
+  Nothing is deleted: the old OUTCARs are kept as \cmd{OUTCAR.1}, \cmd{OUTCAR.2}, \dots; on a cluster the
+  jobs are submitted again (or a new bundle is made).
+\item \btn{Back to the generated file} gives the file back to the agent, which writes it again when the step
+  runs.
+\end{itemize}
+The FOCEX files go through the instruction file, as on the Calculation page (Section~\ref{sec:params}).
+When the snapshots are made again with fewer of them, the supercell folders left without a snapshot are
+moved to \cmd{04_supercells/removed_N/}.
+
+\subsection{Other fits of the same data}\label{sec:fits}
+Once FOCEX has run, the card \emph{Other fits of the same data} makes further fits without touching the one
+of the steps. Type a name, choose the fit to start from (\cmd{05_focex} or an earlier named fit), tick
+\emph{with THERMACOND} if wanted, and press \btn{New fit}: the folder \cmd{05_focex_NAME} is made with the
+\cmd{*.params} files of the fit it starts from and \cmd{POSCARi}, \cmd{FORCEDISPi}, \cmd{stress.params};
+with THERMACOND also \cmd{07_thermacond_NAME} with its own \cmd{latdyn.params}. FOCEX and THERMACOND read
+different things from that file (FOCEX: the mesh of the DOS and of the thermodynamic properties;
+THERMACOND: line~1 its q mesh, line~6 the temperatures, line~8 the job, line~9 the solver), so the two
+folders each have one. The editor opens with these files; \btn{Save and run this fit $\triangleright$} (or
+\emph{Run $\triangleright$} in the list) runs FOCEX on them as they are, makes the plots, and runs THERMACOND in
+\cmd{07_thermacond_NAME} when line~8 of its \cmd{latdyn.params} is 1, 2 or 3 -- on a cluster as a submitted
+job or a bundle, after which the fit goes on by itself. The list shows the fit error, the numbers of
+equations and unknowns, the highest frequency, the lowest $\omega^2$, the THERMACOND summary and the plots
+of each fit. The command-line form is \cmd{focex-agent.py newfit} / \cmd{fit} (agent manual).
+
+\subsection{The plot scripts}
+Every FOCEX folder (\cmd{05_focex}, its \cmd{NOBORN} and \cmd{LASSO} subfolders, \cmd{05_focex_NAME}) and every
+THERMACOND folder holds two scripts that remake its plots and can be edited: \cmd{makeplots.sh} (gnuplot)
+and \cmd{pyplots.py} (matplotlib; \cmd{python3 pyplots.py}). The run uses gnuplot when it can write PDFs,
+else matplotlib.
 
 % ============================================================
 \section{How the runs go}\label{sec:runs}
@@ -377,13 +456,31 @@ and writes nothing if a run is not usable (\cmd{collect.log} names it).
 % ============================================================
 \section{The k-mesh and the supercell}\label{sec:kmesh}
 % ============================================================
-The agent requires the supercell runs to use a k-mesh that unfolds exactly onto the primitive mesh of the
-relaxation and SCF. The GUI chooses the relaxation/SCF mesh for that: if the coarse or fine mesh does not
-fit the supercell, it takes the nearest one that does (\cmd{KMESH} in the instruction file, after a comment
-\texttt{\# k-mesh: coarse, made commensurate with the supercell}). For an fcc or bcc lattice with a supercell
-of the cubic cell no $\Gamma$-centred mesh of the primitive cell fits; then, just before the supercells are
-made, the GUI writes a \cmd{KPOINTS_SNAPS} block with a $\Gamma$ mesh of the same k-spacing and notes it in
-\cmd{report.log}. A \cmd{KPOINTS_SNAPS} block of your own is always kept.
+The recommended choice, and the default, is the exact-mesh rule of the agent: the supercell runs use a
+$\Gamma$ mesh with exactly the k-points of the mesh of the relaxation and SCF of the primitive cell. This
+guarantees that the forces and the pressure calculated in the supercell agree with those calculated in the
+primitive cell. The page shows what the present settings give, taken from the agent's own functions:
+\begin{itemize}
+\item under the k-mesh box, the mesh of the relaxation and SCF; a coarse or fine mesh is raised to the nearest
+  multiples of the supercell (fcc argon: 10x10x10 becomes 12x12x12);
+\item in the supercell list, the small and the large supercell that this mesh allows (for fcc and bcc these are
+  multiples of the primitive cell: no multiple of the cubic cell has such a mesh);
+\item under the supercell, the mesh of the supercell runs, which is also shown in the box
+  \emph{KPOINTS of the supercell runs}.
+\end{itemize}
+Any other choice is accepted: a supercell of your own (9 integers) without such a mesh, the box
+\emph{small / large: only supercells whose k-mesh has exactly the k-points \dots} unticked (the supercell is
+then chosen for its size alone, \cmd{EXACT_KMESH: off}), or a KPOINTS file of your own for the supercell runs
+that is another mesh. The page then shows a warning under the supercell: it is not guaranteed that the forces
+and the pressure calculated in the supercell agree, with this k-mesh choice, with those calculated in the
+primitive cell; and, as the recommendation that guarantees the agreement, the supercell and meshes of the
+strict rule. \btn{Use the recommended} takes them over. If you keep your choice, \btn{Save} asks you to confirm
+it once (nothing is written before you do); the run then goes on with your supercell and KPOINTS, and the
+warning is repeated in the notes and by the agent in \cmd{report.log}. Once the relaxation is done its mesh
+is fixed, and the same check is made against that mesh when you change the supercell.
+
+A \cmd{KPOINTS_SNAPS} block that version 0.2 or 0.3 of the GUI wrote by itself is removed at the next save
+or before the supercells are made: the agent writes that mesh now.
 
 % ============================================================
 \section{The input files}\label{sec:params}
@@ -458,6 +555,16 @@ Only VASP is supported for now; the code-specific parts (job lines, result files
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[0.4] 2026-12-16 (with the FOCEX agent 1.16): the k-mesh and the supercell follow the agent's
+  exact-mesh rule by default and show what it gives; another supercell or supercell k-mesh is accepted with
+  a warning, the strict choice as the recommendation, and a confirmation at Save
+  (Section~\ref{sec:kmesh}). The GUI no longer writes \cmd{KMESH} or \cmd{KPOINTS_SNAPS} by itself.
+\item[0.3] 2026-12-16 (with the FOCEX agent 1.15): on the Progress page, the real input files of every
+  step can be edited and the run started again from that step (Section~\ref{sec:stepfiles}); other fits of
+  the same data in their own folders, with THERMACOND in a folder and with a \cmd{latdyn.params} of its
+  own (Section~\ref{sec:fits}); both plot scripts in every FOCEX and THERMACOND folder. The second editor
+  of the FOCEX files and the two rerun buttons under \emph{More} are gone (the step files do the same).
+  Tested with the fake VASP on a workstation and with a fake SLURM.
 \item[0.2] 2026-12-08: three pages (System, Calculation, Progress); workstation or SLURM chosen once; one
   \btn{Save and start $\triangleright$} that runs every step without stopping (submits and follows SLURM jobs on the
   cluster); snapshot count suggested; k-mesh made commensurate with the supercell; locked settings; old

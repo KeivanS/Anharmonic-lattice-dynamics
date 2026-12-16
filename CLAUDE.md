@@ -255,7 +255,62 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
 - POSCAR0 is rotated so its spglib conventional cell is exactly FOCEX's/SC_SNAPS's frame
   from a,b,c,alpha,beta,gamma; `cell.inp` and `structure.params` share lines 1-2.
   Verified: Ge example gives byte-identical fc2/fc3/mech.dat to a plain FOCEX run.
-- Supercells are multiples of the conventional cell. A supercell without the lattice's symmetry
+- focex-agent 1.13 (2026-12-16, user): start of the supercell runs, `SNAPS_START: auto|chgcar|wavecar|scratch`
+  (t_vasp_snaps). chgcar = user's scheme: `04_supercells/sym_000` (undistorted supercell, ISYM=2, own folder so
+  its OUTCAR is never collected) -> CHGCAR -> snap_000 (ISYM=0, ICHARG=1, LWAVE/LCHARG T) -> snapshots ISTART=1
+  ICHARG=1 through links ../snap_000/{WAVECAR,CHGCAR} (LWAVE/LCHARG F are forced at run time, so nothing is
+  written through the links; VASP 5.4.4 leaves the linked files intact, md5 checked). auto = chgcar, but wavecar
+  (no sym run, ISTART=1 ICHARG=0) with METAGGA: measured on TaN 2 atoms, 300 eV, 4x4x4, 1 rank, VASP 5.4.4, SCF
+  steps: PBE scratch 14 / snap_000 from sym CHGCAR 10; displaced cell scratch 13, W+C 6, W only 8. r2SCAN:
+  17 / 22; 17, 15, 13 (same positions: W+C 26, W only 2). Cause not established; not tested on a full supercell
+  or on VASP 6. Missing start files: VASP starts cold by itself (ISTART=1/ICHARG=0 or 1 without files: tested).
+  Converged snap_000 without WAVECAR and >= 2 snapshots pending: the first pending one starts cold and is the
+  donor. External: start_files.sh per folder, bundle.py chains sym_000 -> snap_000 -> snapshots with afterany.
+  tests/run_test.sh covers it with fake VASP (which never prints "WAVECAR file was read": report says so).
+- focex-agent 1.14 (2026-12-16, user): only supercells with a Gamma mesh of EXACTLY the k-points of the
+  primitive relax/SCF mesh N. exact_sc_kmesh(S, N): M_i = lcm_j N_j/gcd(N_j, S_ij), valid iff
+  det(diag(M) S diag(1/N)) = +-1 (equal Born-von Karman lattices); diagonal S: m_i | n_i, mesh n_i/m_i (6 7 9:
+  2x1x3, 3x1x3 -> 2 7 3). kmesh_equivalent is now this lattice test (the k-point enumeration took 3.4 min for
+  TaN 4x4x3; 700 random cases agree with it, 14 of them equivalent). choose_supercell(c, nprim, kind, mesh): candidates = multiples of the
+  conventional cell and, for centred lattices, of the primitive cell, filtered by the mesh; t_snaps passes
+  02_scf/KPOINTS (no condition with a KPOINTS_snaps block); an explicit SUPERCELL without such a mesh fails in
+  snaps before any poscar is touched. No multiple of a centred conventional cell is ever exact (n x fcc is not
+  cubic), so fcc/bcc now get m x m x m PRIMITIVE cells (same lattice symmetry; Ar: 4x4x4 = 64 atoms, 12.5 A,
+  was 2x2x2 cubic = 32 atoms, 10.8 A). Automatic meshes (density, step relax) are raised by mesh_for_supercell
+  to multiples of the wanted supercell (Ar 10 -> 12); an explicit KMESH is kept and decides. aladyn-gui still
+  previews choose_supercell without the mesh (cubic cells for fcc/bcc) and its KP_AUTO KPOINTS_SNAPS block
+  (supercell_kpoints) no longer triggers for SMALL/LARGE: GUI not adapted yet.
+- focex-agent 1.15 / aladyn-gui 0.3 (2026-12-16, user):
+  - Named fits: `focex-agent.py newfit PROJ NAME [--from NAME0] [--thermacond|--no-thermacond]` makes
+    05_focex_NAME (the *.params of the source fit, POSCARi/FORCEDISPi/stress.params of 04_supercells) and, with
+    THERMACOND, 07_thermacond_NAME/latdyn.params (FOCEX and THERMACOND use that file for different things, so each
+    folder has its own); `fit PROJ NAME` runs FOCEX on the files AS THEY ARE (no rewrite, no instruction-file
+    blocks, no NOBORN/LASSO, no DOS-range rerun), the plots, and THERMACOND when line 8 of the tcond latdyn.params
+    is 1-3 (`thermacond_in(src, d, L, job)`, shared with t_thermacond). Results in state.json `fits`; `done`,
+    `focex`, 05_focex and 07_thermacond untouched. THERMACOND_RUN external: state `waiting` gets `fit: NAME`,
+    exit code 3; `fit` again does not repeat FOCEX. GUI: card "Other fits of the same data" on the Progress
+    page, /api/fits, step-file editor with task `fit:NAME`, drive_fit/resume (gui.json `fit_pending`).
+  - Plot scripts: every FOCEX and THERMACOND folder gets makeplots.sh (gnuplot, allplots --name PROJECT) and
+    pyplots.py (matplotlib: copy of PLOTTING/pyplots.py for FOCEX, of PLOTTING/kappaplots for THERMACOND; an existing
+    pyplots.py is never overwritten; a plot error there is a message, never a failed task). gnuplot is run when it has pdfcairo,
+    else pyplots.py. PLOTTING/pyplots.py (GitHub 85d6786: bands, bvel, all, pdos) got bandgrun, qha, fcs, chi and
+    `np.trapezoid` -> works with numpy 1.x too; it writes the SAME file names as gnuplot (all-NAME.pdf ...).
+  - GUI Progress page: "Files" / "Run again from here" per step edit the real files of the run folder
+    (state.json `user_files`: the agent and bundle.py do not write those again); the second FOCEX editor and the
+    two rerun buttons under More were removed. A step marked "provided (collect.py on the cluster)" counts as run.
+  - Tests: GUI/tests/guitest.py stepfiles, stepfiles_submit, fits, fits_submit.
+  - Still open: the Calculation page as a wizard, offered beside the present page (user: two choices).
+- focex-agent 1.16 / aladyn-gui 0.4 (2026-12-16, user): the exact k-mesh rule of 1.14 is the default and the
+  recommendation, not a condition. Agent: a SUPERCELL matrix, KPOINTS_snaps block or edited snap_*/KPOINTS without
+  exactly the primitive k-points runs with WARNING (forces and pressure of the supercell not guaranteed to agree
+  with the primitive cell) + RECOMMENDED (strict choice) in report.log; EXACT_KMESH: off = SMALL/LARGE for size
+  alone and no raising of the density mesh; state kmesh_exact; t_supercells no longer stops. GUI: its own planner
+  (commensurate_mesh, plan_kmesh, check_supercell_fits, supercell_kpoints/KP_AUTO) is gone; kmesh_advice (agent
+  functions) feeds /api/kmesh_advice and the page; /api/save returns confirm=warning before writing anything unless
+  confirm_kmesh, once per choice (gui.json kmesh_ack). A KPOINTS_snaps block makes t_snaps choose without the rule,
+  so the page's default KPOINTS text must never be saved (sendVal). Test: guitest.py kmesh (asserts advice S, N, M
+  = what the agent did, default / off / typed fcc cube).
+- Supercells were multiples of the conventional cell only until 1.14. A supercell without the lattice's symmetry
   splits FC2 groups (ZnO 4x3x2, 8.3 A group: +-2a1 inside the WS cell, +-2a2 outside);
   setup_FC2_in_supercell keeps a group if one member is inside. Until 2026-10-29
   set_dynamical_matrix_std / fourier_fc2fit_4D then stopped with `R+tp-t not inside!`; the stops

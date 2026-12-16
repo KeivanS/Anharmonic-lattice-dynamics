@@ -13,6 +13,8 @@
 Every curve is (xx+yy+zz)/3. The data are THERMACOND's (2.2) kappa_summary.dat, kappa_wigner_modes.dat,
 kappa_cumul_mfp_T*.dat and kappa_cumul_freq_T*.dat (their column layout is in their headers). NAME: --name, else
 the name of DIR's parent folder (the project of a 07_thermacond folder). Needs numpy and matplotlib.
+The agent copies this script as pyplots.py into every THERMACOND folder, next to makeplots.sh (the gnuplot way);
+DIR is then the folder of the script (2026-12-16).
 """
 import glob
 import os
@@ -48,7 +50,8 @@ def main(argv):
             return 0
         else:
             args.append(a)
-    d = os.path.abspath(args[0] if args else '.')
+    me = os.path.realpath(__file__)       # the copy pyplots.py in a THERMACOND folder plots that folder
+    d = os.path.abspath(args[0] if args else (os.path.dirname(me) if os.path.basename(me) == 'pyplots.py' else '.'))
     name = name or os.path.basename(os.path.dirname(d))
     made = []
 

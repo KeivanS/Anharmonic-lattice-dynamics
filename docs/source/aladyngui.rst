@@ -93,10 +93,34 @@ the old outputs to ``01_relax/previous_<k>/``.
 
 **3 Progress and results**: the steps with their status and messages, the output of the run, ``report.log``,
 the instruction file, the results (fit error, equations/unknowns, highest frequency, lowest omega^2, band
-gap, Born charges), the PDF plots, the snapshot histograms, and the input files as FOCEX reads them now,
-read again each time the page is shown. The FOCEX files can be edited there too: **Save** keeps them (as on
-the Calculation page), **Save and run FOCEX again** also reruns FOCEX (and THERMACOND). The THERMACOND
-``latdyn.params`` is shown only; it follows the THERMACOND options of the Calculation page.
+gap, Born charges), the PDF plots and the snapshot histograms.
+
+*Editing the files of a step.* Each step with input files has a link **Files**, each finished or failed step
+a link **Run again from here**. **Files** opens the real files of the run folder (INCAR, KPOINTS, POSCAR and
+the job script of the VASP steps; the SC-SNAPS inputs; one INCAR, KPOINTS and job script for all supercell
+runs; the five FOCEX files; the job script of THERMACOND). **Save** marks a file as yours: it is then run as
+it is and not written again (``user_files`` in ``state.json``). **Save and run again from this step** runs
+this step and the later ones again; old OUTCARs are kept as ``OUTCAR.1``, ... **Back to the generated file**
+gives the file back to the agent.
+
+*Other fits of the same data.* Once FOCEX has run, a new fit can be made in its own folder: a name, the fit
+to start from, with or without THERMACOND, **New fit**. ``05_focex_NAME`` gets the ``*.params`` files of the
+fit it starts from and ``POSCARi``, ``FORCEDISPi``; with THERMACOND, ``07_thermacond_NAME`` gets a
+``latdyn.params`` of its own (FOCEX and THERMACOND read different things from that file: line 1 is the q
+mesh of THERMACOND, line 6 its temperatures, line 8 its job, line 9 its solver). The files are edited in the
+same editor and run as they are (**Save and run this fit**); the fit of the steps is not touched. On a
+cluster the THERMACOND of a fit is submitted (or packed in a bundle) like that of the workflow.
+
+.. figure:: _static/img/aladyngui_fits.png
+   :width: 85%
+   :align: center
+
+   FOCEX and THERMACOND in the GUI. Top: the steps FOCEX and THERMACOND of the Progress page. Bottom: one of
+   the other fits. The three parts of the workflow (DFT with VASP-Flow, force constants, THERMACOND) are
+   drawn in :ref:`agent-flow`.
+
+Every FOCEX and THERMACOND folder holds two scripts that remake its plots and can be edited:
+``makeplots.sh`` (gnuplot) and ``pyplots.py`` (matplotlib).
 
 How it runs
 -----------
@@ -139,13 +163,30 @@ and 14 only, 12 or 16 ranks leave more choice.
 The k-mesh and the supercell
 ----------------------------
 
-The agent requires the supercell runs to use a mesh that unfolds exactly onto the primitive mesh of the
-relaxation and SCF. The GUI chooses the relax/SCF mesh for that: if the coarse or fine mesh does not fit the
-supercell, it takes the nearest one that does (``KMESH`` in the instruction file, after a comment
-``# k-mesh: coarse, made commensurate with the supercell``). For an fcc or bcc lattice with a supercell of
-the cubic cell no Gamma mesh of the primitive cell fits; then, before the supercell runs, the GUI writes a
-``KPOINTS_SNAPS`` block with a Gamma mesh of the same k-spacing (the agent's own mesh) and notes it in
-``report.log``.
+The recommended choice, and the default, is the exact-mesh rule of the agent: the supercell runs use a Gamma
+mesh with exactly the k-points of the mesh of the relaxation and SCF of the primitive cell. This guarantees
+that the forces and the pressure calculated in the supercell agree with those calculated in the primitive
+cell. The page shows what the present settings give, taken from the agent's own functions:
+
+- under the k-mesh box, the mesh of the relaxation and SCF; a coarse or fine mesh is raised to the nearest
+  multiples of the supercell (fcc argon: 10x10x10 becomes 12x12x12);
+- in the supercell list, the small and the large supercell that this mesh allows (for fcc and bcc these are
+  multiples of the primitive cell: no multiple of the cubic cell has such a mesh);
+- under the supercell, the mesh of the supercell runs, also shown in the box *KPOINTS of the supercell runs*.
+
+Any other choice is accepted: a supercell of your own (9 integers) without such a mesh, the box *small /
+large: only supercells whose k-mesh has exactly the k-points ...* unticked (the supercell is then chosen for
+its size alone, ``EXACT_KMESH: off``), or a KPOINTS file of your own for the supercell runs that is another
+mesh. The page then shows a warning under the supercell: it is not guaranteed that the forces and the
+pressure calculated in the supercell agree, with this k-mesh choice, with those calculated in the primitive
+cell; and, as the recommendation that guarantees the agreement, the supercell and meshes of the strict rule.
+**Use the recommended** takes them over. If you keep your choice, **Save** asks you to confirm it once
+(nothing is written before you do); the run then goes on with your supercell and KPOINTS, and the warning is
+repeated in the notes and by the agent in ``report.log``. Once the relaxation is done its mesh is fixed, and
+the same check is made against that mesh when you change the supercell.
+
+A ``KPOINTS_SNAPS`` block that version 0.2 or 0.3 of the GUI wrote by itself is removed at the next save or
+before the supercells are made: the agent writes that mesh now.
 
 The input files
 ---------------
