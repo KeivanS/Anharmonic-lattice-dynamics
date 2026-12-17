@@ -76,10 +76,11 @@ The page checks each item (found / not found) before you go on.
    force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or
    temperature), the force-constant ranks and shells, and the five FOCEX input files, editable. Under
    "VASP of the supercell runs": their INCAR tags and their KPOINTS. The KPOINTS box shows the Gamma mesh the
-   supercells get (same k-spacing as the relaxation and SCF; for fcc/bcc no supercell mesh unfolds exactly onto
-   the primitive one, and the GUI writes this mesh before the supercell runs); edit it to use your own.
+   supercells get: by default the one with exactly the k-points of the mesh of the relaxation and SCF (see
+   "The k-mesh and the supercell" below); edit it to use your own (another mesh is warned about and must be
+   confirmed).
 5. *THERMACOND*: RTA + iterative or direct solution, or linewidths only. The q mesh (shown: about 1000
-   k-points per atom), the temperatures (Tmin Tmax number, shown: 100 900 9) and the solver of the full
+   k-points per atom), the temperatures (Tmin Tmax number, shown: 50 1000 20) and the solver of the full
    solution, a menu that follows the choice: iterative (0, default) or matrix-free GMRES (2) for the iterative
    job; GMRES on the full collision matrix (0, default) or SVD (1) for the direct one; none for linewidths.
 

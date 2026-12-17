@@ -308,15 +308,15 @@ Shells for ranks 2..8 & neighbour shells of each rank (\cmd{RANGE}) \\
 FC2 range & 0: from the supercell; else the shells (\cmd{FC2RANGE}) \\
 Input files & the five FOCEX input files, editable (Section~\ref{sec:params}) \\
 Supercell runs & under \emph{VASP of the supercell runs}: their INCAR tags (\cmd{INCAR_SNAPS}) and KPOINTS
-  (\cmd{KPOINTS_SNAPS}). The KPOINTS box shows the Gamma mesh the supercells get, with the k-spacing of the
-  relaxation and SCF; for fcc/bcc no supercell mesh unfolds exactly onto the primitive one and the GUI writes
-  this mesh before the supercell runs. Edit it to use your own; unchanged, it is not saved as yours \\
+  (\cmd{KPOINTS_SNAPS}). The KPOINTS box shows the Gamma mesh the supercells get: by default the one with exactly
+  the k-points of the mesh of the relaxation and SCF (Section~\ref{sec:kmesh}). Edit it to use your own (another
+  mesh is warned about and must be confirmed); unchanged, it is not saved as yours \\
 \bottomrule
 \end{tabularx}
 
 \paragraph{5. THERMACOND} (only with FOCEX + THERMACOND). The job: RTA and full solution, iterative (default)
 or direct, or the phonon linewidths on the band path only. The boxes are filled with defaults:
-the q mesh (about 1000 k-points per atom; \cmd{THERMACOND_MESH}), the temperatures Tmin Tmax number (100 900 9;
+the q mesh (about 1000 k-points per atom; \cmd{THERMACOND_MESH}), the temperatures Tmin Tmax number (50 1000 20;
 \cmd{THERMACOND_T}) and the solver of the full solution (\cmd{THERMACOND_SOLVER}), a menu that follows the job:
 iterative job: 0 iteration (default) or 2 matrix-free GMRES; direct job: 0 GMRES on the full collision matrix
 (default) or 1 SVD; none for the linewidths.

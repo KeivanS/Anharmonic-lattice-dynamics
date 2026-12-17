@@ -143,7 +143,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.16
+   focex-agent --version                # focex-agent 1.17
 
 The agent finds the programs at these places; a program installed elsewhere is named in the
 instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
@@ -754,8 +754,9 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      - the FOCEX mesh
      - n1 n2 n3 (line 1)
    * - ``THERMACOND_T``
-     - 0 900 31
-     - Tmin Tmax (K), number of temperatures (line 6)
+     - 50 1000 20
+     - Tmin Tmax (K), number of temperatures (line 6): 50 to 1000 K by 50 K; FOCEX keeps its own
+       denser mesh from 0 K in ``05_focex``
    * - ``THERMACOND_SOLVER``
      - 0
      - line 9: job 3: 2 GMRES (recommended), 0 iteration; job 2: 0 GMRES, 1 SVD
@@ -1080,6 +1081,9 @@ Progress page ("Other fits of the same data").
 Version history
 ---------------
 
+1.17
+   2026-12-17: THERMACOND runs at 50 to 1000 K in steps of 50 K unless ``THERMACOND_T`` is given (it
+   took the temperature line of FOCEX, which starts at 0 K, where THERMACOND stops).
 1.16
    2026-12-16: the exact k-mesh rule of 1.14 is the recommendation and the default, no longer a
    condition (:ref:`agent-supercell`): a ``SUPERCELL`` matrix, a ``KPOINTS_snaps`` block or an edited

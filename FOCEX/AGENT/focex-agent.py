@@ -70,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.16'
+__version__ = '1.17'
 
 
 def gnuplot_pdf():
@@ -923,6 +923,7 @@ def kmesh_equivalent(S, Nprim, Msc):
     return bool(np.allclose(X, np.rint(X), atol=1e-9) and abs(int(round(np.linalg.det(X)))) == 1)
 
 
+TC_T_DEFAULT = '50 1000 20'      # THERMACOND temperatures when THERMACOND_T is not given: 50 to 1000 K by 50 K
 KMESH_WARNING = ('WARNING: with this k-mesh it is not guaranteed that the forces and the pressure calculated in the '
                  'supercell agree with those calculated in the primitive cell')
 
@@ -2751,8 +2752,10 @@ class Agent:
         L = (base or open(self.d('05_focex', 'latdyn.params')).read()).splitlines()
         if fx['tc_mesh']:
             L[0] = ' '.join(fx['tc_mesh']) + '        # 1 kmesh (THERMACOND_MESH)'
-        if fx['tc_T']:
-            L[5] = ' '.join(fx['tc_T']) + '        # 6 Tmin(K), Tmax(K), number of temperatures (THERMACOND_T)'
+        # FOCEX's own line 6 is a dense mesh from 0 K for the thermodynamic properties; THERMACOND stops at T = 0
+        # and a coarse mesh is enough for kappa(T) (user, 2026-12-17)
+        L[5] = (' '.join(fx['tc_T']) + '        # 6 Tmin(K), Tmax(K), number of temperatures (THERMACOND_T)' if fx['tc_T']
+                else TC_T_DEFAULT + '        # 6 Tmin(K), Tmax(K), number of temperatures (default of THERMACOND; THERMACOND_T)')
         L[7] = f'{job}            # 8 THERMACOND job ({TC_JOB[job]})'
         if fx['tc_solver'] is not None:
             L[8] = f"{fx['tc_solver']}            # 9 THERMACOND solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES"
@@ -2909,7 +2912,7 @@ class Agent:
             if int(L[7].split()[0]) == 0:
                 L[7] = f'2            # 8 THERMACOND job ({TC_JOB[2]})'
             if float(L[5].split()[0]) <= 0:             # the T range of FOCEX starts at 0; THERMACOND stops there
-                L[5] = '100 900 9    # 6 Tmin(K), Tmax(K), number of temperatures (Tmin was 0: THERMACOND needs T > 0)'
+                L[5] = TC_T_DEFAULT + '    # 6 Tmin(K), Tmax(K), number of temperatures (Tmin was 0: THERMACOND needs T > 0)'
             write(os.path.join(t, 'latdyn.params'), '\n'.join(L) + '\n')
             msg.append(f'  THERMACOND of this fit: {os.path.relpath(t, self.proj)}/latdyn.params (from {frm}): line 1 '
                        f"q mesh {L[0].split('#')[0].strip()}, line 6 T {L[5].split('#')[0].strip()}, line 8 job "

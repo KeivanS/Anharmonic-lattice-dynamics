@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.16 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.17 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -401,7 +401,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.16
+focex-agent --version                 # prints: focex-agent 1.17
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -917,7 +917,7 @@ BS\_NKPTS & 40 points per segment of the band path & BS\_NKPTS: 60 \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{THERMACOND}} (Section~\ref{sec:thermacond})} \\
 THERMACOND\_JOB & 0: not run & THERMACOND\_JOB: 2 \quad (1 linewidths, 2 or 3 $\kappa$) \\
 THERMACOND\_MESH & the FOCEX mesh (usually far too dense) & THERMACOND\_MESH: 12 12 12 \\
-THERMACOND\_T & 0 900 31: Tmin, Tmax (K), number of temperatures & THERMACOND\_T: 100 900 9 \\
+THERMACOND\_T & 50 1000 20: Tmin, Tmax (K), number of temperatures (50 to 1000\,K by 50\,K; FOCEX keeps its own denser mesh from 0\,K in \cmd{05_focex}) & THERMACOND\_T: 100 900 9 \\
 THERMACOND\_SOLVER & 0: job 2 GMRES, job 3 iteration & THERMACOND\_SOLVER: 2 \quad (job 3 GMRES) \\
 \multicolumn{3}{@{}l}{\textcolor{mainblue}{\textbf{programs}}} \\
 FOCEX\_X & the newest \cmd{~/ALADYN/bin/focex-*.x} & FOCEX\_X: ~/ALADYN/bin/focex-9.8.x \\
@@ -1291,6 +1291,8 @@ the Progress page (``Other fits of the same data'').
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.17] 2026-12-17: THERMACOND runs at 50 to 1000\,K in steps of 50\,K unless \cmd{THERMACOND_T}
+  is given (it took the temperature line of FOCEX, which starts at 0\,K, where THERMACOND stops).
 \item[1.16] 2026-12-16: the exact k-mesh rule of 1.14 is the recommendation and the default, no
   longer a condition (Section~\ref{sec:supercell}): a \cmd{SUPERCELL} matrix, a \cmd{KPOINTS_snaps}
   block or an edited snapshot \cmd{KPOINTS} without exactly the k-points of the primitive mesh is

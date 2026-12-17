@@ -382,7 +382,7 @@ def settings_defaults(s=None):
             'incar_all': '', 'incar_relax': '', 'incar_scf': '', 'incar_dfpt': '', 'incar_snaps': '', 'kpoints_snaps': '',
             'job': 'focex_tc', 'supercell': 'SMALL', 'snapshots': 50, 'disp_mode': 'target', 'disp_target': 0.02,
             'temperature': 300, 'ranks': '1 1 1 0 0 0 0 0', 'range': '6 2 1 0 0 0 0', 'fc2range': 0,
-            'tc_job': 3, 'tc_mesh': '', 'tc_T': '100 900 9', 'tc_solver': '', 'electronic': '', 'extra': ''}
+            'tc_job': 3, 'tc_mesh': '', 'tc_T': '50 1000 20', 'tc_solver': '', 'electronic': '', 'extra': ''}
 
 
 def settings_from_instr(text, done=None):
@@ -507,7 +507,7 @@ def clean_settings(d):
             t = [float(x) for x in str(s['tc_T']).split()]
             assert len(t) == 3 and t[1] >= t[0] >= 0 and t[2] >= 1 and t[2] == int(t[2])
         except (ValueError, AssertionError):
-            raise ValueError('THERMACOND temperatures: Tmin Tmax number (e.g. 100 900 9)')
+            raise ValueError('THERMACOND temperatures: Tmin Tmax number (e.g. 50 1000 20)')
         s['tc_T'] = f'{t[0]:g} {t[1]:g} {int(t[2])}'
     else:
         s['tc_T'] = ''
@@ -2552,7 +2552,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <label><input type="radio" name="tc_job" value="1" onchange="tcSolverUi()">phonon linewidths on the band path only</label></div>
   <div class="grid" style="margin-top:8px">
    <div><label>q mesh n1 n2 n3</label><input id="s_tc_mesh" placeholder="appears when the POSCAR is read"><div class="muted" id="s_tc_meshhint"></div></div>
-   <div><label>Temperatures: Tmin Tmax number (K)</label><input id="s_tc_T" placeholder="100 900 9"></div>
+   <div><label>Temperatures: Tmin Tmax number (K)</label><input id="s_tc_T" placeholder="50 1000 20"></div>
    <div id="tc_solver_box"><label>Solver of the full solution</label><select id="s_tc_solver"></select></div>
   </div>
   <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>

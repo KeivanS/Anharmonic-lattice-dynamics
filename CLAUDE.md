@@ -300,6 +300,9 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
     two rerun buttons under More were removed. A step marked "provided (collect.py on the cluster)" counts as run.
   - Tests: GUI/tests/guitest.py stepfiles, stepfiles_submit, fits, fits_submit.
   - Still open: the Calculation page as a wizard, offered beside the present page (user: two choices).
+- focex-agent 1.17 (2026-12-17, user): THERMACOND's latdyn.params line 6 is `50 1000 20` (TC_T_DEFAULT) unless
+  THERMACOND_T is given; FOCEX's line 6 (dense, from 0 K, for the thermodynamics) stays in 05_focex. Before, 07_thermacond
+  inherited `0 900 31` and THERMACOND stopped at T = 0 ("ERROR in N_BE: t=<0").
 - focex-agent 1.16 / aladyn-gui 0.4 (2026-12-16, user): the exact k-mesh rule of 1.14 is the default and the
   recommendation, not a condition. Agent: a SUPERCELL matrix, KPOINTS_snaps block or edited snap_*/KPOINTS without
   exactly the primitive k-points runs with WARNING (forces and pressure of the supercell not guaranteed to agree
