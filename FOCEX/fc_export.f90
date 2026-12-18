@@ -10,7 +10,8 @@
 !!              FORCE_CONSTANTS      the same second-order FCs, compact form (rows: atoms of the primitive cell)
 !!              BORN                 epsilon and Born charges (born_flag /= 0)
 !!              phonopy.yaml         cell, supercell and masses (what phonopy 4 starts from)
-!!              band.conf, mesh.conf settings: FOCEX's band path, mesh, masses, frequencies in 1/cm
+!!              band.conf, mesh.conf settings: FOCEX's band path, mesh, masses; frequencies in 1/cm in
+!!                                   band.conf, in THz (phonopy's default) in mesh.conf
 !!              README.txt
 !! Conventions common to all the files: the primitive cell of FOCEX (r01, r02, r03, Cartesian frame of
 !! structure.params), the atoms in FOCEX's order, their positions folded into the cell (reduced coordinates in
@@ -630,8 +631,10 @@
        write(u,'(a)') '  correction (NAC = .TRUE.). BORN: epsilon, then the Born charges of the symmetry-independent'
        write(u,'(a)') '  atoms.'
     endif
-    write(u,'(a)') 'The .conf files set FOCEX''s masses (MASS) and FREQUENCY_CONVERSION_FACTOR so that the'
-    write(u,'(a)') 'frequencies are in 1/cm, as in FOCEX, and FC_SYMMETRY = .FALSE.: phonopy then uses the force'
+    write(u,'(a)') 'The .conf files set FOCEX''s masses (MASS) and FC_SYMMETRY = .FALSE.; band.conf also sets'
+    write(u,'(a)') 'FREQUENCY_CONVERSION_FACTOR so that its frequencies are in 1/cm, as in FOCEX. mesh.conf keeps'
+    write(u,'(a)') 'phonopy''s THz (its thermal properties are wrong with any other unit), so the DOS is in THz.'
+    write(u,'(a)') 'With FC_SYMMETRY = .FALSE. phonopy uses the force'
     write(u,'(a)') 'constants as FOCEX has them. Without that line phonopy symmetrizes them (acoustic sum rule),'
     write(u,'(a)') 'which moves the acoustic modes next to Gamma when the Coulomb part of FOCEX does not obey the'
     write(u,'(a)') 'sum rule exactly (tenths of 1/cm in a wurtzite test).'
@@ -644,7 +647,8 @@
 !-----------------------------------------------------------
  subroutine write_phonopy_conf(nsc,ngr)
 !! phonopy/band.conf and phonopy/mesh.conf: supercell, primitive cell = POSCAR, force constants read from the
-!! file, FOCEX's masses, frequencies in 1/cm (FOCEX's conversion constant cnst), non-analytic correction when
+!! file, FOCEX's masses, frequencies in 1/cm in band.conf (FOCEX's conversion constant cnst; mesh.conf keeps
+!! phonopy's THz, which its thermal properties need), non-analytic correction when
 !! Born charges are used; band.conf follows the path of kpbs.params (corner points converted to reduced
 !! coordinates of the primitive reciprocal vectors, as common/band_path.f90 make_kp_bs_path does), mesh.conf
 !! uses the mesh of latdyn.params.
@@ -688,7 +692,10 @@
 ! phonopy symmetrizes the force constants it reads by default; switched off so that it uses FOCEX's as they are
     write(u,'(a)') 'FC_SYMMETRY = .FALSE.'
     write(u,'(a,999(1x,f0.6))') 'MASS =',(atom0(i)%mass,i=1,natom_prim_cell)
-    write(u,'(a,f0.7)') 'FREQUENCY_CONVERSION_FACTOR = ',cnst
+! band.conf: frequencies in 1/cm (FOCEX's constant cnst). mesh.conf keeps phonopy's default, THz: phonopy's
+! thermal properties convert the frequencies to eV as if they were in THz (thermal_properties.py), so with the
+! 1/cm factor Cv etc. were wrong (Ge, phonopy 3.5.0: Cv(300 K) 0.094 instead of 46.03 J/K/mol; 2026-12-18)
+    if (ifile.eq.1) write(u,'(a,f0.7)') 'FREQUENCY_CONVERSION_FACTOR = ',cnst
     if (born_flag.ne.0) write(u,'(a)') 'NAC = .TRUE.'
     if (ifile.eq.1) then
        if (ndir.gt.0) then

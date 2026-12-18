@@ -489,7 +489,7 @@ line 2.
 
 **5. Invariance flags** — ``itrans irot ihuang enforce_inv``. The first three
 are ``1`` to switch the constraint on, ``0`` off; ``enforce_inv`` selects how
-the fit is solved and takes the values 0 to 3.
+the fit is solved and takes the values 0 to 5.
 
   * ``itrans`` — translational invariance (acoustic sum rule). Keep it on;
     without it the acoustic branches will not go to zero at :math:`\Gamma`.
@@ -504,7 +504,8 @@ the fit is solved and takes the values 0 to 3.
     unrelaxed reference, set ``ihuang = 0`` (see the :doc:`faq`).
   * ``enforce_inv`` — how the fit is solved: ``0`` SVD of the stacked system (default),
     ``1`` fit inside the kernel of the invariances (exact), ``2`` the same with LASSO,
-    ``3`` LASSO followed by a refit; see the explanation just below.
+    ``3`` LASSO followed by a refit, ``4`` and ``5`` two variants of ``3`` that keep fewer
+    force constants; see the explanation just below.
 
 .. _focex-enforce-inv:
 
@@ -535,6 +536,12 @@ problems.
    * - ``3``
      - As ``2``, followed by a least-squares refit of the selected force
        constants under the same invariances. Use it when the forces are accurate.
+   * - ``4``
+     - As ``3``, then repeated with a penalty that is weaker on the large force
+       constants and stronger on the small ones (reweighted LASSO). Smaller model.
+   * - ``5``
+     - As ``3`` with the penalty :math:`\lambda\sum_j\sqrt{|z_j|+e_j}` instead of
+       :math:`\lambda\sum_j|z_j|`. Smaller model; the slowest of the three.
 
 **Which value to use.** ``1`` (see the :doc:`faq` for why, and for what ``2`` and ``3`` do).
 
@@ -575,6 +582,70 @@ rank. The selected terms are those with :math:`|w_j x_j|` above
 * ``2`` returns the LASSO solution. Its values are shrunk towards zero.
 * ``3`` refits the selected terms by least squares under the same invariances,
   which removes the shrinkage.
+* ``4`` starts from the result of ``3`` and repeats it (``default.params`` line 9 times, default 3;
+  it stops earlier when the selection no longer changes). In each round the penalty of term *j* is
+  multiplied by :math:`v_j = 1/\sqrt{|z_j| + e_j}`, scaled to mean 1: :math:`z_j` is the force
+  constant of the previous round in the LASSO's units (force constant times the rms of its column),
+  and :math:`e_j` its standard error in a least-squares fit of the same data (written to
+  ``svd-rwls.dat``), not smaller than the noise of the forces (the residual of that fit, at least
+  the force error of ``default.params`` line 2) divided by :math:`\sqrt{m}`, *m* force rows.
+  Each round has its own cross-validation and refit; the log lists, per round, the number selected,
+  added and dropped.
+* ``5`` minimises the forces' misfit plus :math:`\lambda\sum_j\sqrt{|z_j|+e_j}` (same
+  :math:`z_j`, :math:`e_j`; least-squares fit in ``svd-mmls.dat``), followed by the refit. This
+  penalty is not convex. It is minimised by a sequence of weighted LASSO fits, each lowering it,
+  until it changes by less than :math:`10^{-9}` (at most 200 fits per :math:`\lambda`), starting
+  from the least-squares fit at the smallest :math:`\lambda` and going up the grid. All 40 values
+  of the grid are computed, in every fold, which is why it is slow.
+
+``4`` and ``5`` are meant to give a smaller model than ``3`` of the same or better accuracy. Test
+(2026-12-18) on an exact pair model of monoclinic HfO\ :sub:`2` (48 atoms, ranks 1–4, 1449 force
+constants of which 582 are non-zero; translational and Huang invariances; 1 % noise on the forces;
+errors measured on six snapshots not used in the fit):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 20 20
+
+   * - 6 snapshots fitted (864 rows, 464 free parameters)
+     - free parameters kept
+     - force error (%)
+     - time (s)
+   * - ``1`` (least squares)
+     - 464
+     - 1.25
+     -
+   * - ``3``
+     - 255
+     - 0.83
+     - 154
+   * - ``4``
+     - 148
+     - 0.69
+     - 246
+   * - ``5``
+     - 161
+     - 0.65
+     - 1000
+   * - least squares on the 582 true terms
+     - 189
+     - 0.58
+     -
+
+Of the force constants larger than three times their standard error (in the least-squares fit on
+the true terms), ``5`` dropped none, ``3`` one of rank 1, ``4`` that one and two of rank 3. Times
+are for 3 threads. With two snapshots (288 rows, fewer than
+the free parameters) no LASSO setting recovered the model: the force error stayed at that of
+least squares (5–6 %), and ``4``, ``5`` only made the model smaller.
+
+**Which of the two.** ``5`` is recommended. It minimises one stated function, the misfit plus
+:math:`\lambda\sum_j\sqrt{|z_j|+e_j}`, with a single cross-validated :math:`\lambda`, and every
+step lowers that function. ``4`` is a shortened form of the same idea: each round chooses its own
+:math:`\lambda` and rescales the weights, so no single function is minimised and the result
+depends on the number of rounds. Both use the same :math:`e_j`, and since the penalty of ``5`` is
+not convex its result depends on the starting point (the least-squares fit). In the test above
+the two performed alike, ``5`` slightly better at four times the run time: use ``4`` when ``5``
+is too slow.
 
 **Choosing** :math:`\lambda`. FOCEX takes it by five-fold cross-validation on
 the force rows: for each :math:`\lambda` it fits on four fifths of the rows and
@@ -840,6 +911,7 @@ default"**, given in that comment, so in practice you copy this file unchanged
    0      LASSO (enforce_inv=2,3) lambda: 1 = noise test, 0 = smallest cross-validation error (default 0)
    0      LASSO L2 (ridge) prior term: 1 = add it, 0 = no (default 0)
    0      p/m above which LASSO (enforce_inv=3) is recommended (0 = default 0.3)
+   0      enforce_inv=4: number of reweighted rounds, 1 to 10 (0 = default 3)
 
 They are:
 
@@ -856,7 +928,7 @@ They are:
 * **margin** (default :math:`10^{-6}`) — FCs smaller than this are not written
   to the ``fcN.dat`` files.
 
-Optional **lines 6 and 7** matter only for LASSO (``enforce_inv = 2, 3``). Line 6 = ``1``: FOCEX
+Optional **lines 6 and 7** matter only for LASSO (``enforce_inv = 2`` to ``5``). Line 6 = ``1``: FOCEX
 keeps as few force constants as the noise in your forces allows (otherwise it uses
 cross-validation). Line 7 = ``1``: adds a mild ridge penalty; experimental. Both are explained in
 the technical notes.
@@ -865,6 +937,9 @@ Optional **line 8** (absent or 0: 0.3) is the ratio *p/m* of free parameters to 
 which the :ref:`fit diagnostics <fit-diagnostics>` warn that LASSO (``enforce_inv = 3``) may be
 needed. It is only a warning: the fit is never changed; choose LASSO yourself with ``enforce_inv``.
 Any other value is used as given; one outside [0.01, 1] is flagged in the log.
+
+Optional **line 9** (read only if line 8 is there; absent, 0 or outside 1–10: 3) is the number of
+reweighted rounds of ``enforce_inv = 4``.
 
 An optional **line 5** (absent or 0: off) relaxes the reference structure with the fitted force
 constants (since 2026-11-02): ``1`` on that line.
@@ -1195,7 +1270,7 @@ Diagnostics
     (``enforce_inv = 2, 3``): the same for the force constants LASSO kept, from
     which their error bars are computed.
 
-``lasso.dat`` (``enforce_inv = 2, 3``)
+``lasso.dat`` (``enforce_inv = 2`` to ``5``; with ``4`` one such block per round)
     The cross-validation scan used to pick :math:`\lambda`: one line per value
     computed (``k``, :math:`\lambda/\lambda_{max}`, CV error of the LASSO, CV error of
     the refit, standard error, then the number selected with all rows, given
@@ -1490,7 +1565,8 @@ ShengBTE or phonopy can be run there and compared with FOCEX and THERMACOND
 ``phonopy/``
     ``POSCAR`` (primitive cell), ``FORCE_CONSTANTS`` (the same second-order force constants in
     phonopy's compact form), ``BORN`` (with Born charges), ``band.conf`` (the path of
-    ``kpbs.params``), ``mesh.conf`` (the mesh of ``latdyn.params``; DOS and thermal properties) and
+    ``kpbs.params``), ``mesh.conf`` (the mesh of ``latdyn.params``; DOS and thermal properties, frequencies in THz;
+    ``band.conf`` gives 1/cm) and
     ``phonopy.yaml`` (cell, supercell and masses, what phonopy 4 starts from) and ``README.txt``.
     Both ``.conf`` files set FOCEX's masses, the frequency unit 1/cm and ``FC_SYMMETRY = .FALSE.``
     (phonopy then uses the force constants as FOCEX has them, without symmetrizing them), so that
@@ -1519,6 +1595,12 @@ Version history
 10.0 (2026-12-11)
     Folders ``shengbte/`` and ``phonopy/``: the fitted force constants and the input files for
     ShengBTE and phonopy (see *Using the results in ShengBTE and phonopy*).
+
+    ``enforce_inv = 4`` (reweighted LASSO) and ``5`` (square-root penalty): smaller models than
+    ``3``; ``default.params`` line 9.
+
+    ``phonopy/mesh.conf`` keeps phonopy's THz: with the 1/cm factor phonopy's thermal properties
+    were wrong (2026-12-18).
 
     Line 12: a missing ``fcNflag`` now means ``0`` (two-body and collinear clusters out to the FC2
     range, others within the shells); write ``0 1 1 1 1 1 1`` for the earlier behaviour. A rank read
