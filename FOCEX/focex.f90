@@ -61,6 +61,7 @@ use invariance_ranks, only : set_translational_inv_constraints, set_rotational_i
 use fc_read_clusters, only : rdc_init, rdc_report
 use fit_diag, only : diag_on, diag_label, fit_diag_reset, fit_report, set_basic
 use fc2_disorder, only : fcd_fit   ! FC2 disorder from the fit residual -> fc2_disorder.dat (2026-12-03)
+use fc_export, only : export_fcs   ! force constants for ShengBTE and phonopy (folders shengbte, phonopy)
 
 implicit none
 integer i,j,g,ti,rank,iunit,uio,nkernel,imax,n_hom,nt(maxrank),ntind(maxrank),tau,taup,nat,ncs(3),al,be,ia,jb
@@ -676,6 +677,9 @@ real(r15) presid, dev0pos, dpos
    write(*,*)'Entering set_band_structure '
 
    call set_band_structure 
+
+! force constants for ShengBTE and phonopy (folders shengbte, phonopy)
+   call export_fcs(ndyn)
 
   call cpu_time(tim)  !date_and_time(time=tim)
   write(utimes,'(a,f12.4)')' After phonon band structure,            TIME IS ',tim
