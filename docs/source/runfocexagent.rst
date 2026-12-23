@@ -929,6 +929,39 @@ parameter, bulk modulus, thermodynamic functions, free energy against volume). :
 describes every output file. The large VASP files (WAVECAR, CHGCAR, CHG, ...) are deleted when no
 longer needed; the OUTCARs never.
 
+.. _agent-bad-snapshots:
+
+Elimination of "bad" snapshots
+------------------------------
+
+A snapshot whose forces do not belong with the others (a VASP run that did not converge, was
+computed with other settings, or ended on another energy surface) spoils the fit of all the force
+constants. FOCEX (10.1 and later) looks for such snapshots after the fit and leaves them out, in
+every FOCEX run of the agent:
+
+1. The fit is done with all the snapshots, and ``force-error.dat`` is written in the FOCEX
+   folder: for every atom of every snapshot the displacement, the DFT force, the force of the
+   fitted model and their difference (12 numbers per line), and in the header line of each
+   snapshot, which starts with ``#``, the rms of that difference over the snapshot.
+2. A snapshot is "bad" when its rms force error is larger than 4 times the *median* of the rms
+   errors of all the snapshots. The median is used because the bad snapshots do not move it; at
+   most half of the snapshots can be above it.
+3. If there are bad snapshots their force rows are removed and the fit is done a second time with
+   the others. This is done once: the second fit is not examined again.
+
+The FOCEX log (``05_focex/log*.dat``) says what was done, in lines starting with
+``TRIM_SNAPSHOTS``: the threshold and the median, each removed snapshot (its number in
+``FORCEDISP1``, its rms error and the ratio to the median), how many were removed, or
+``none found`` with the largest ratio. All the results are those of the second fit.
+``force-error.dat`` is then the second fit, the snapshots keeping their numbers, and the first fit
+is kept in ``force-error-untrimmed.dat``. ``FORCEDISP1`` and the VASP runs are not changed. The
+table of all the snapshots is in the same log under ``FORCE_ERROR``.
+
+The factor 4 is line 10 of ``default.params`` (0 or absent: 4; a negative number: no elimination).
+To change it, put the whole file in a ``default_params`` block of the instruction file
+(:ref:`agent-override`) with another number on line 10. :ref:`bad-snapshots` in the FOCEX manual
+has the details.
+
 .. _agent-diagnose:
 
 When a run stops: diagnose.py

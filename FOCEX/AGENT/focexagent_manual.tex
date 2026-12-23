@@ -1168,6 +1168,36 @@ and \cmd{chi.pdf}. The FOCEX manual describes every output file. The large VASP 
 (WAVECAR, CHGCAR, CHG, \dots) are deleted when no longer needed; the OUTCARs never.
 
 % ============================================================
+\section{Elimination of ``bad'' snapshots}\label{sec:badsnaps}
+% ============================================================
+A snapshot whose forces do not belong with the others (a VASP run that did not converge, was
+computed with other settings, or ended on another energy surface) spoils the fit of all the force
+constants. FOCEX (10.1 and later) looks for such snapshots after the fit and leaves them out, in
+every FOCEX run of the agent:
+\begin{enumerate}
+\item The fit is done with all the snapshots, and \cmd{force-error.dat} is written in the FOCEX
+  folder: for every atom of every snapshot the displacement, the DFT force, the force of the
+  fitted model and their difference (12 numbers per line), and in the header line of each
+  snapshot, which starts with \texttt{\#}, the rms of that difference over the snapshot.
+\item A snapshot is ``bad'' when its rms force error is larger than 4 times the \emph{median} of
+  the rms errors of all the snapshots. The median is used because the bad snapshots do not move
+  it; at most half of the snapshots can be above it.
+\item If there are bad snapshots their force rows are removed and the fit is done a second time
+  with the others. This is done once: the second fit is not examined again.
+\end{enumerate}
+The FOCEX log (\cmd{05_focex/log*.dat}) says what was done, in lines starting with
+\cmd{TRIM_SNAPSHOTS}: the threshold and the median, each removed snapshot (its number in
+\cmd{FORCEDISP1}, its rms error and the ratio to the median), how many were removed, or
+\cmd{none found} with the largest ratio. All the results are those of the second fit.
+\cmd{force-error.dat} is then the second fit, the snapshots keeping their numbers, and the first
+fit is kept in \cmd{force-error-untrimmed.dat}. \cmd{FORCEDISP1} and the VASP runs are not
+changed. The table of all the snapshots is in the same log under \cmd{FORCE_ERROR}.
+
+The factor 4 is line 10 of \cmd{default.params} (0 or absent: 4; a negative number: no
+elimination). To change it, put the whole file in a \cmd{default_params} block of the instruction
+file (Section~\ref{sec:override}) with another number on line 10. The FOCEX manual has the details.
+
+% ============================================================
 \section{When a run stops: diagnose.py}\label{sec:diagnose}
 % ============================================================
 \begin{lstlisting}[language=bash]

@@ -1,25 +1,29 @@
-\contentsline {section}{\numberline {1}What the FOCEX agent does}{2}{section.1}%
-\contentsline {section}{\numberline {2}Installation, step by step}{2}{section.2}%
-\contentsline {subsection}{\numberline {2.1}What you need}{3}{subsection.2.1}%
-\contentsline {subsection}{\numberline {2.2}When step 4 reports a problem}{6}{subsection.2.2}%
-\contentsline {subsection}{\numberline {2.3}Settings outside the instruction file}{6}{subsection.2.3}%
-\contentsline {section}{\numberline {3}Quick start}{7}{section.3}%
-\contentsline {section}{\numberline {4}Mode from\_scratch: from a POSCAR to phonons}{9}{section.4}%
-\contentsline {subsection}{\numberline {4.1}Defaults}{11}{subsection.4.1}%
-\contentsline {subsection}{\numberline {4.2}The supercell}{11}{subsection.4.2}%
-\contentsline {subsection}{\numberline {4.3}The FOCEX frame}{11}{subsection.4.3}%
-\contentsline {subsection}{\numberline {4.4}The k-mesh of the supercells}{12}{subsection.4.4}%
-\contentsline {section}{\numberline {5}Mode extract\_only: FOCEX on existing data}{12}{section.5}%
-\contentsline {paragraph}{\nonumberline The data folder}{12}{paragraph*.1}%
-\contentsline {paragraph}{\nonumberline What the agent does.}{12}{paragraph*.2}%
-\contentsline {section}{\numberline {6}The instruction file}{12}{section.6}%
-\contentsline {subsection}{\numberline {6.1}The minimal file}{13}{subsection.6.1}%
-\contentsline {subsection}{\numberline {6.2}Everything else: the defaults, and how to change them}{13}{subsection.6.2}%
-\contentsline {section}{\numberline {7}Changing the files the agent writes}{15}{section.7}%
-\contentsline {paragraph}{\nonumberline Example.}{16}{paragraph*.3}%
-\contentsline {section}{\numberline {8}Born charges and the dielectric constant}{17}{section.8}%
-\contentsline {section}{\numberline {9}The project folder and the results}{17}{section.9}%
-\contentsline {section}{\numberline {10}When a run stops: diagnose.py}{19}{section.10}%
-\contentsline {section}{\numberline {11}Thermal conductivity}{19}{section.11}%
-\contentsline {section}{\numberline {12}Version history}{20}{section.12}%
+\contentsline {section}{\numberline {1}What the FOCEX agent does}{3}{section.1}%
+\contentsline {subsection}{\numberline {1.1}The three parts of the workflow}{3}{subsection.1.1}%
+\contentsline {section}{\numberline {2}Installation, step by step}{4}{section.2}%
+\contentsline {subsection}{\numberline {2.1}What you need}{5}{subsection.2.1}%
+\contentsline {subsection}{\numberline {2.2}When step 4 reports a problem}{9}{subsection.2.2}%
+\contentsline {subsection}{\numberline {2.3}Settings outside the instruction file}{9}{subsection.2.3}%
+\contentsline {section}{\numberline {3}Quick start}{10}{section.3}%
+\contentsline {section}{\numberline {4}Mode from\_scratch: from a POSCAR to phonons}{12}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Defaults}{15}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}The supercell}{15}{subsection.4.2}%
+\contentsline {paragraph}{\nonumberline Supercells that the k-mesh of the primitive cell allows.}{16}{paragraph*.1}%
+\contentsline {subsection}{\numberline {4.3}The FOCEX frame}{16}{subsection.4.3}%
+\contentsline {subsection}{\numberline {4.4}The k-mesh of the supercells}{16}{subsection.4.4}%
+\contentsline {section}{\numberline {5}Mode extract\_only: FOCEX on existing data}{17}{section.5}%
+\contentsline {paragraph}{\nonumberline The data folder}{17}{paragraph*.2}%
+\contentsline {paragraph}{\nonumberline What the agent does.}{17}{paragraph*.3}%
+\contentsline {section}{\numberline {6}The instruction file}{17}{section.6}%
+\contentsline {subsection}{\numberline {6.1}The minimal file}{17}{subsection.6.1}%
+\contentsline {subsection}{\numberline {6.2}Everything else: the defaults, and how to change them}{18}{subsection.6.2}%
+\contentsline {section}{\numberline {7}Changing the files the agent writes}{21}{section.7}%
+\contentsline {paragraph}{\nonumberline Example.}{21}{paragraph*.4}%
+\contentsline {section}{\numberline {8}Born charges and the dielectric constant}{22}{section.8}%
+\contentsline {section}{\numberline {9}The project folder and the results}{22}{section.9}%
+\contentsline {section}{\numberline {10}Elimination of ``bad'' snapshots}{23}{section.10}%
+\contentsline {section}{\numberline {11}When a run stops: diagnose.py}{25}{section.11}%
+\contentsline {section}{\numberline {12}Thermal conductivity}{26}{section.12}%
+\contentsline {section}{\numberline {13}Another fit of the same data}{26}{section.13}%
+\contentsline {section}{\numberline {14}Version history}{27}{section.14}%
 \providecommand \tocbasic@end@toc@file {}\tocbasic@end@toc@file 
