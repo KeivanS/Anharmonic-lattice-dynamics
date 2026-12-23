@@ -70,7 +70,7 @@
   \normalsize From a POSCAR to phonons and the thermal conductivity, in a browser:
   VASP $\cdot$ SC-SNAPS $\cdot$ FOCEX $\cdot$ THERMACOND\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v0.4 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+\date{v0.5 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
 
 \begin{document}
 \maketitle
@@ -254,6 +254,21 @@ file. \btn{Open a folder\dots} browses the folders of this computer (projects ma
 path) and opens a project anywhere. \btn{New project with these settings} starts a new project from the open
 one: every setting and the POSCAR are kept; give a name (and folder) and change what differs. Below it, five sections, each with
 defaults that work for a first calculation.
+
+\paragraph{Two layouts.} The switch \emph{Layout of this page} at the top offers the same boxes in two
+ways; the choice is remembered by the browser.
+\begin{itemize}
+\item \btn{Step by step} (the default) shows one section at a time: Project and structure, VASP, What to
+  compute, FOCEX, THERMACOND, Review and start. The steps are listed at the top and can be clicked;
+  \btn{$\leftarrow$ Back} and \btn{Next $\rightarrow$} are at the bottom. The FOCEX and THERMACOND steps
+  appear only when the choice of step 3 needs them. A new project needs a name and a POSCAR that could
+  be read before step 1 can be left. The last step lists what will be saved and run --- structure,
+  functional and k-mesh, supercell and the mesh of its runs (with the warning when it has not exactly the
+  k-points of the primitive mesh), snapshots, force constants, THERMACOND, where it runs --- each line
+  with a \emph{change} link to its step, and shows the notes of the last Save. \btn{Save} is on every step;
+  \btn{Save and start $\triangleright$} is on the last one.
+\item \btn{All on one page} shows all sections one below the other, as in versions up to 0.4.
+\end{itemize}
 
 \paragraph{Project.} A name, and the folder of the calculations: a full path, by default the working folder
 followed by the name. The folder is made if it does not exist; a folder that already holds files is not used
@@ -555,6 +570,9 @@ Only VASP is supported for now; the code-specific parts (job lines, result files
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[0.5] 2026-12-23: the Calculation page has two layouts, \emph{Step by step} (one section at a time,
+  with a review of the settings before the start) and \emph{All on one page} (Section~\ref{sec:calc}).
+  THERMACOND temperatures: 50 1000 20 by default (agent 1.17).
 \item[0.4] 2026-12-16 (with the FOCEX agent 1.16): the k-mesh and the supercell follow the agent's
   exact-mesh rule by default and show what it gives; another supercell or supercell k-mesh is accepted with
   a warning, the strict choice as the recommendation, and a confirmation at Save

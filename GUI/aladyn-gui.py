@@ -48,7 +48,7 @@ sys.dont_write_bytecode = True
 GUI_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(GUI_DIR)
 AGENT_PY = os.path.join(REPO, 'FOCEX', 'AGENT', 'focex-agent.py')
-VERSION = '0.4'
+VERSION = '0.5'
 
 
 def _load(path, name):
@@ -2373,6 +2373,11 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--accent);font-weight:60
 .tabs{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
 .tab{padding:4px 10px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;color:var(--sub);font-size:12.5px}
 .tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+#p-calc.wiz [data-w]:not(.won){display:none}#p-calc:not(.wiz) .wonly{display:none}
+#w_bar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.wstep{padding:6px 12px;border:1px solid var(--border);border-radius:16px;background:#fff;cursor:pointer;font-size:13px;color:var(--sub);font-weight:600}
+.wstep.on{background:var(--accent);color:#fff;border-color:var(--accent)}.wstep.done{color:var(--text)}
+#w_sum table{border-collapse:collapse}#w_sum td{padding:4px 14px 4px 0;vertical-align:top;font-size:13.5px}
 .term{background:var(--term-bg);color:var(--term-fg);font:12px ui-monospace,Menlo,monospace;padding:10px;border-radius:8px;height:380px;overflow:auto;white-space:pre-wrap}
 .banner{border-radius:10px;padding:14px 18px;margin-bottom:14px;border:1px solid var(--border);background:#fff}
 .banner h2{font-size:17px;margin-bottom:4px}.banner p{white-space:pre-wrap;font-size:13.5px}
@@ -2452,7 +2457,10 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
 
 <!-- ───────────────────────── page 2: calculation ───────────────────────── -->
 <section class="page" id="p-calc">
- <div class="card"><div class="ct">Project</div>
+ <div style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><span class="muted">Layout of this page:</span>
+  <div class="tab" id="ly-wiz" onclick="setLayout('wiz')">Step by step</div><div class="tab" id="ly-all" onclick="setLayout('all')">All on one page</div></div>
+ <div id="w_bar" class="wonly"></div>
+ <div class="card" data-w="1"><div class="ct">Project</div>
   <div class="grid">
    <div><label>Open</label><select id="plist" onchange="pickProject()"></select>
     <button class="btn" type="button" onclick="browse()">Open a folder…</button><button class="btn" type="button" id="b_newfrom" onclick="newFromThis()" style="display:none">New project with these settings</button></div>
@@ -2467,7 +2475,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
   <div style="margin-top:8px"><label>Folder of the calculations (full path; made if it does not exist; an existing folder that holds files is not used)</label>
    <input id="s_folder" placeholder="__WORKDIR__/<name>" oninput="this.dataset.user=this.value?1:''"></div><div id="c_notes"></div></div>
 
- <div class="card"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
+ <div class="card" data-w="1"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
   <div class="grid" style="grid-template-columns:2fr 1fr">
    <div><label>POSCAR (choose a file or paste)</label><button class="btn" type="button" onclick="choosePos()">Choose a POSCAR file…</button>
     <input type="file" id="s_file" onchange="readPos()" style="display:none"><div id="s_posnote"></div>
@@ -2476,7 +2484,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
     <label style="margin-top:10px"><input type="checkbox" id="s_relaxed" data-f="relaxed">Already relaxed with these same settings (skip the relaxation)</label></div>
   </div></div>
 
- <div class="card"><div class="ct">2 · VASP: relaxation, SCF, DFPT</div>
+ <div class="card" data-w="2"><div class="ct">2 · VASP: relaxation, SCF, DFPT</div>
   <div class="grid">
    <div><label>Functional <span class="lock" id="lk_functional"></span></label><select id="s_functional" data-f="functional"><option>R2SCAN</option><option>PBEsol</option><option>PBE</option><option>LDA</option><option>HSE06</option></select><div class="note" id="s_fnote"></div></div>
    <div><label>Accuracy</label><select id="s_accuracy" data-f="accuracy"><option value="Accurate">Accurate (ENCUT 600 eV, EDIFF 1E-7)</option><option value="Normal">Normal (450 eV, 1E-6)</option></select></div>
@@ -2510,23 +2518,23 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
    <textarea id="s_incar_relax" data-f="incar_relax" hidden></textarea><textarea id="s_incar_scf" data-f="incar_scf" hidden></textarea><textarea id="s_incar_dfpt" data-f="incar_dfpt" hidden></textarea>
   </details></div>
 
- <div class="card"><div class="ct">3 · What to compute</div>
+ <div class="card" data-w="3"><div class="ct">3 · What to compute</div>
   <div class="opts">
    <div class="opt" id="o-focex" onclick="setJob('focex')"><b>FOCEX</b><p>Force constants, phonon bands and DOS, Grüneisen parameters, elastic constants, thermodynamics.</p></div>
    <div class="opt" id="o-focex_tc" onclick="setJob('focex_tc')"><b>FOCEX + THERMACOND</b><p>All of FOCEX, then the phonon linewidths and the lattice thermal conductivity (needs the cubic force constants).</p></div>
    <div class="opt" id="o-dft" onclick="setJob('dft')"><b>DFT only</b><p>Relaxation, SCF, DFPT and the electronic-structure steps chosen in section 2; no phonons (a VASP-Flow-type run).</p></div>
   </div></div>
 
- <div class="card" id="c-fx"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
+ <div class="card" id="c-fx" data-w="4"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
   <div class="grid">
    <div><label>Supercell <span class="lock" id="lk_supercell"></span></label><select id="s_supercell" data-f="supercell" onchange="scUi()"></select>
-    <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell" oninput="advise()">
-    <label style="margin-top:6px;font-weight:normal"><input type="checkbox" id="s_exact_kmesh" data-f="exact_kmesh" checked onchange="advise()">small / large: only supercells whose k-mesh has exactly the k-points of the primitive cell's mesh (recommended: forces and pressure then agree with the primitive cell's)</label>
-    <div id="s_kadv" style="margin-top:4px"></div></div>
+    <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell" oninput="advise()"></div>
    <div><label>Snapshots <span class="lock" id="lk_snapshots"></span></label><input id="s_snapshots" data-f="snapshots" oninput="this.dataset.user=1;eqHint()"><div class="muted" id="s_snhint"></div></div>
    <div><label>Force constants</label><select id="s_ranks" data-f="ranks" onchange="eqHint()"><option value="1 1 0 0 0 0 0 0">harmonic</option><option value="1 1 1 0 0 0 0 0">harmonic + cubic</option><option value="1 1 1 1 0 0 0 0">harmonic + cubic + quartic</option></select></div>
    <div><label>Neighbour shells for ranks 2..8</label><input id="s_range" data-f="range"></div>
   </div>
+  <div style="margin-top:6px"><label style="font-weight:normal"><input type="checkbox" id="s_exact_kmesh" data-f="exact_kmesh" checked onchange="advise()">small / large supercell: only those whose k-mesh has exactly the k-points of the primitive cell's mesh (recommended: forces and pressure then agree with the primitive cell's)</label>
+   <div id="s_kadv" style="margin-top:4px"></div></div>
   <div style="margin-top:8px"><label>Displacements of the snapshots <span class="lock" id="lk_disp_mode"></span></label>
    <div class="radios"><label><input type="radio" name="disp_mode" value="target" data-f="disp_mode">rms displacement <input id="s_disp_target" data-f="disp_target" style="width:80px"> Å <small>(the temperature is tuned to it; default 0.02 Å)</small></label>
    <label><input type="radio" name="disp_mode" value="temperature" data-f="disp_mode">temperature <input id="s_temperature" data-f="temperature" style="width:80px"> K <small>(effective phonons at that temperature)</small></label></div></div>
@@ -2546,7 +2554,7 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
     <span class="muted">structure.params takes the relaxed cell after the relaxation and dielectric.params the DFPT result; your other lines stay.</span></div></div>
   </div></div>
 
- <div class="card" id="c-tc"><div class="ct">5 · THERMACOND</div>
+ <div class="card" id="c-tc" data-w="5"><div class="ct">5 · THERMACOND</div>
   <div class="radios"><label><input type="radio" name="tc_job" value="3" onchange="tcSolverUi()">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
    <label><input type="radio" name="tc_job" value="2" onchange="tcSolverUi()">thermal conductivity: RTA and full (direct) solution</label>
    <label><input type="radio" name="tc_job" value="1" onchange="tcSolverUi()">phonon linewidths on the band path only</label></div>
@@ -2558,12 +2566,14 @@ table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 
   <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>
  </div>
 
- <div class="card"><details><summary>Advanced: your own instruction lines</summary>
+ <div class="card wonly" data-w="6"><div class="ct">Review <small>what will be saved and run</small></div><div id="w_sum"></div><div id="w_notes"></div></div>
+ <div class="card" data-w="6"><details><summary>Advanced: your own instruction lines</summary>
   <p class="muted" style="margin:6px 0">Any keyword of the FOCEX agent or VASP-Flow (MAGMOM, GGA_U, ENCUT, LASSO_RATIO, ...), one per line.</p>
   <textarea id="s_extra" rows="4" data-f="extra"></textarea></details></div>
 
  <div class="foot"><span class="info" id="c_run"></span><span class="err" id="c_err"></span>
-  <button class="btn" onclick="save(false)">Save</button><button class="btn p big" onclick="save(true)">Save and start ▶</button></div>
+  <button class="btn wonly" id="w_back" onclick="wMove(-1)">← Back</button><button class="btn p wonly" id="w_next" onclick="wMove(1)">Next →</button>
+  <button class="btn" onclick="save(false)">Save</button><button class="btn p big" id="b_start" onclick="save(true)">Save and start ▶</button></div>
 </section>
 
 <!-- ───────────────────────── page 3: progress ───────────────────────── -->
@@ -2656,8 +2666,8 @@ function newFromThis(){const s=getSettings();const pos=$('s_poscar').value;P=nul
  $('plist').value='';$('b_newfrom').style.display='none';inspect();}
 function pickProject(){const v=$('plist').value;if(v)openProject(v);else newProject();}
 function newProject(){P=null;PAR=null;INFO=null;LOCKS={};setSettings(SYS.defaults);$('s_poscar').value='';$('s_info').textContent='The structure is read as you paste it.';
- $('c_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;
- $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();$('b_newfrom').style.display='none';}
+ $('c_notes').innerHTML=$('w_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;
+ $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();$('b_newfrom').style.display='none';WSTEP=1;wShow();}
 function folderUi(){if(P||$('s_folder').dataset.user)return;const n=$('s_name').value.trim().replace(/[^A-Za-z0-9_.-]+/g,'_').replace(/^[._]+|[._]+$/g,'');
  $('s_folder').value=n?WORKDIR+'/'+n:'';}
 async function openProject(path){const j=await api('/api/project?project='+q(path));if(!j.ok){$('c_err').textContent=j.error;return;}
@@ -2690,7 +2700,50 @@ function elNote(){const el=[...document.querySelectorAll('input[name=el]:checked
 let JOB='focex_tc';
 function setJob(j){JOB=j;for(const k of ['focex','focex_tc','dft'])$('o-'+k).classList.toggle('on',j===k);$('c-tc').style.display=j==='focex_tc'?'':'none';
  $('c-fx').style.display=j==='dft'?'none':'';elNote();
- if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();}
+ if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();runInfo();wShow();}
+// The two layouts of the Calculation page (the same boxes and the same Save): 'wiz' shows one section at a time
+// (cards with data-w = step), with Back / Next and a review of the settings as the last step; 'all' shows all of it.
+// The choice is kept in the browser (localStorage).
+const WNAMES={1:'Project and structure',2:'VASP',3:'What to compute',4:'FOCEX',5:'THERMACOND',6:'Review and start'};
+let LAYOUT='wiz',WSTEP=1;
+function wSteps(){return [1,2,3].concat(JOB==='dft'?[]:[4],JOB==='focex_tc'?[5]:[],[6]);}
+function setLayout(l){LAYOUT=l==='all'?'all':'wiz';try{localStorage.setItem('aladyn_layout',LAYOUT);}catch(e){}
+ $('p-calc').classList.toggle('wiz',LAYOUT==='wiz');$('ly-wiz').classList.toggle('on',LAYOUT==='wiz');$('ly-all').classList.toggle('on',LAYOUT==='all');wShow();}
+function wShow(){const st=wSteps();if(!st.includes(WSTEP))WSTEP=st.filter(x=>x<WSTEP).pop()||1;const k=st.indexOf(WSTEP);
+ document.querySelectorAll('#p-calc [data-w]').forEach(e=>e.classList.toggle('won',Number(e.dataset.w)===WSTEP));
+ $('w_bar').innerHTML=st.map((n,i)=>`<div class="wstep${n===WSTEP?' on':i<k?' done':''}" onclick="wGo(${n})">${i+1} · ${WNAMES[n]}</div>`).join('');
+ const wiz=LAYOUT==='wiz',last=k===st.length-1;$('w_back').disabled=k===0;$('w_next').style.display=wiz&&!last?'':'none';
+ $('b_start').style.display=wiz&&!last?'none':'';if(wiz&&WSTEP===6)wSum();}
+// leaving step 1 for a later one needs a name and a POSCAR that could be read (a new project)
+function wCheck(to){if(to>1&&!P){if(!$('s_name').value.trim()||!$('s_poscar').value.trim())return 'Give a name and a POSCAR first.';
+  if(!INFO)return 'The POSCAR could not be read: see the message beside it.';}return '';}
+function wGo(n){const e=wCheck(n);$('c_err').textContent=e;if(e)n=1;WSTEP=n;wShow();window.scrollTo(0,0);}
+function wMove(d){const st=wSteps(),k=st.indexOf(WSTEP)+d;if(k>=0&&k<st.length)wGo(st[k]);}
+function wSum(){const s=getSettings(),a=ADV,i=INFO,x=t=>String(t).replace(/ /g,'x'),
+  row=(k,v,st)=>`<tr><td class="muted" style="white-space:nowrap">${k}</td><td>${v}</td><td><a href="#" onclick="wGo(${st});return false">change</a></td></tr>`;
+ let h='<table>';
+ h+=row('Project',esc(s.name||'—')+' <span class="muted">in '+esc(P||$('s_folder').value||'—')+'</span>',1);
+ h+=row('Structure',i?`${esc(i.formula)}, ${i.natoms} atoms in the primitive cell, space group ${esc(i.sg)}`:'<span class="err">no POSCAR read yet</span>',1);
+ h+=row('VASP',`${esc(s.functional)}, ${esc(s.accuracy)}; k-mesh of relaxation and SCF ${a&&a.N?esc(x(a.N)):esc(s.kmesh)}`+(s.relaxed?'; the relaxation is skipped':'')+
+  ([s.incar_all,s.incar_relax,s.incar_scf,s.incar_dfpt].some(t=>t&&t.trim())?'; with your own INCAR tags':''),2);
+ h+=row('Born charges',({auto:'from DFPT when the SCF shows a band gap',on:'from DFPT',typed:'typed in dielectric.params',none:'none'})[s.born]||esc(s.born),2);
+ if(s.electronic)h+=row('Electronic structure',esc(s.electronic),2);
+ h+=row('Compute',({focex:'FOCEX',focex_tc:'FOCEX + THERMACOND',dft:'DFT only (no phonons)'})[s.job],3);
+ if(s.job!=='dft'){
+  h+=row('Supercell',a&&a.sc?esc(a.sc).replace(' A ',' Å '):esc(s.supercell),4);
+  h+=row('k-mesh of the supercell runs',a&&a.M?`Γ ${esc(x(a.M))}`+(a.own?' (your KPOINTS)':'')+(a.exact?': exactly the k-points of the primitive mesh':
+   ' <span class="note">not exactly the k-points of the primitive mesh: forces and pressure are not guaranteed to agree with the primitive cell; you are asked to confirm at Save</span>'):'—',4);
+  h+=row('Snapshots',`${esc(s.snapshots)}`+(a&&a.natoms?` × ${a.natoms} atoms`:'')+`; displacements: `+(s.disp_mode==='temperature'?`temperature ${esc(s.temperature)} K`:`rms ${esc(s.disp_target)} Å`),4);
+  h+=row('Force constants',`ranks ${esc(s.ranks)}; shells ${esc(s.range)}`+(Number(s.fc2range)?`; FC2 range ${esc(s.fc2range)}`:''),4);
+  if(PAR){const ed=Object.keys(PAR).filter(k=>(k===CUR?$('f_text').value:PAR[k].edit)!==PAR[k].generated);
+   if(ed.length)h+=row('FOCEX input files','your own: '+esc(ed.map(k=>k.replace('_params','.params')).join(', ')),4);}}
+ if(s.job==='focex_tc')h+=row('THERMACOND',({1:'linewidths on the band path',2:'RTA + direct solution',3:'RTA + iterative solution'})[s.tc_job]+
+  `; q mesh ${esc($('s_tc_mesh').value||'that of FOCEX')}; temperatures ${esc($('s_tc_T').value||'50 1000 20')} (Tmin Tmax number)`,5);
+ if(s.extra&&s.extra.trim())h+=row('Your instruction lines',esc(s.extra.trim().split(/\n/).length+' line(s)'),6);
+ h+=row('Runs',esc($('c_run').textContent),6)+'</table>';
+ const lk=Object.keys(LOCKS||{}).length;
+ h+=`<p class="muted" style="margin-top:8px">`+(lk?'Steps that are done keep their settings (🔒 on the boxes). ':'')+'<b>Save</b> writes the settings; <b>Save and start ▶</b> also starts the run.</p>';
+ $('w_sum').innerHTML=h;}
 function kmeshUi(){$('s_kmesh_c').style.display=$('s_kmesh').value==='custom'?'':'none';khint();}
 function khint(){advise();fillDefaults();}
 // ADV: what the server says the agent will do with the k-mesh and the supercell of the page's settings (/api/kmesh_advice):
@@ -2709,10 +2762,10 @@ function advShow(){const a=ADV,sel=$('s_supercell'),x=t=>t.replace(/ /g,'x');
  $('s_khint').textContent=t;if(a&&a.kpoints)autoFill('s_kpoints_snaps',a.kpoints);
  const w=$('s_kadv');
  if(a&&a.warning)w.innerHTML=`<p class="note" style="color:#b45309;margin:2px 0">${esc(a.warning)}</p>`+
-   (a.locked?'':(a.rec&&a.rec.text?`<button type="button" onclick="advUse()">Use the recommended</button> <span class="muted">or keep this choice: you are asked to confirm it when you save</span>`:''));
+   (a.locked?'':(a.rec&&a.rec.text?`<button class="btn" type="button" onclick="advUse()">Use the recommended</button> <span class="muted">or keep this choice: you are asked to confirm it when you save</span>`:''));
  else if(a&&a.exact)w.innerHTML=`<span class="muted">supercell runs: Γ mesh ${esc(x(a.M))}, exactly the k-points of the mesh ${esc(x(a.N))} of the primitive cell</span>`;
  else w.innerHTML=`<span class="muted">${esc((a&&a.note)||w.dataset.err||'')}</span>`;
- kpHint();eqHint();}
+ kpHint();eqHint();if(LAYOUT==='wiz'&&WSTEP===6)wSum();}
 function advUse(){const r=ADV&&ADV.rec;if(!r)return;const e=$('s_kpoints_snaps');if(!e.disabled){e.value='';delete e.dataset.auto;}
  if(r.supercell){$('s_exact_kmesh').checked=true;$('s_supercell').value=r.named||'SMALL';}scUi();}
 // The relaxation, SCF and DFPT inputs, generated by the server from the page's present settings (/api/incar_preview).
@@ -2808,7 +2861,7 @@ async function save(start){$('c_err').textContent='';const b={project:P,settings
    $('c_err').textContent='Not saved: choose the recommended supercell and k-mesh, or confirm your own.';$('d_sc').open=true;runInfo();return;}
   b.confirm_kmesh=true;j=await post('/api/save',b);}
  if(!j.ok){$('c_err').textContent=j.error;runInfo();return;}
- await projects(j.project);await openProject(j.project);$('c_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');runInfo();
+ await projects(j.project);await openProject(j.project);$('c_notes').innerHTML=$('w_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');runInfo();wShow();
  if(start)go('prog');}
 
 // ───── page 3
@@ -2895,7 +2948,7 @@ async function cloneProj(){const j=await post('/api/clone',{project:P,name:$('k_
 document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();});
 
 (async()=>{const j=await api('/api/system');if(!j.ok){document.body.innerHTML='<p class="err" style="padding:20px">'+esc(j.error)+'</p>';return;}
- fillSystem(j);const pl=await api('/api/projects');await projects(pl.last);if(pl.last)await openProject(pl.last);else newProject();go(j.saved?'calc':'sys');})();
+ fillSystem(j);const pl=await api('/api/projects');await projects(pl.last);if(pl.last)await openProject(pl.last);else newProject();let ly='wiz';try{ly=localStorage.getItem('aladyn_layout')||'wiz';}catch(e){}setLayout(ly);go(j.saved?'calc':'sys');})();
 </script></body></html>
 """
 

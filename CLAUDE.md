@@ -300,6 +300,11 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
     two rerun buttons under More were removed. A step marked "provided (collect.py on the cluster)" counts as run.
   - Tests: GUI/tests/guitest.py stepfiles, stepfiles_submit, fits, fits_submit.
   - Still open: the Calculation page as a wizard, offered beside the present page (user: two choices).
+- aladyn-gui 0.5 (2026-12-23, user: "give the user 2 choices"): the Calculation page has two layouts over the same
+  boxes and the same save(): 'wiz' (default; cards carry data-w = step 1..6, CSS hides the others; wSteps/wShow/wGo/
+  wMove/wSum, review card w_sum + w_notes) and 'all'; localStorage aladyn_layout. Page tests without Chrome: PyQt5
+  QtWebEngine of anaconda, offscreen (QT_QPA_PLATFORM=offscreen, runJavaScript + grab) against a scratch GUI on
+  another port.
 - focex-agent 1.17 (2026-12-17, user): THERMACOND's latdyn.params line 6 is `50 1000 20` (TC_T_DEFAULT) unless
   THERMACOND_T is given; FOCEX's line 6 (dense, from 0 K, for the thermodynamics) stays in 05_focex. Before, 07_thermacond
   inherited `0 900 31` and THERMACOND stopped at T = 0 ("ERROR in N_BE: t=<0").

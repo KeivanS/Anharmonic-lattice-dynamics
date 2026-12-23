@@ -47,7 +47,18 @@ Three pages
 
 The page checks each item (found / not found) before you go on.
 
-**2 Calculation**: one page, top to bottom.
+**2 Calculation**: the sections below, in one of two layouts chosen with the switch *Layout of this page* at
+the top (remembered by the browser):
+
+* **Step by step** (the default): one section at a time -- Project and structure, VASP, What to compute,
+  FOCEX, THERMACOND, Review and start -- with the steps listed at the top (they can be clicked) and
+  **Back** / **Next** at the bottom. The FOCEX and THERMACOND steps appear only when the choice of step 3
+  needs them. A new project needs a name and a POSCAR that could be read before step 1 can be left. The
+  last step lists what will be saved and run, each line with a *change* link to its step, and shows the
+  notes of the last Save. **Save** is on every step, **Save and start** on the last one.
+* **All on one page**: all sections one below the other, as in versions up to 0.4.
+
+The sections:
 
 0. *Project*: open one, or give a name and the folder of the calculations (full path; default the work folder
    / name). The folder is made if it does not exist; a folder that already holds files is not used.
