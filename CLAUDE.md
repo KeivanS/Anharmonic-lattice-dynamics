@@ -1027,6 +1027,26 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   vs the largest pair distance, nbody = distinct atoms; tail permutations listed once. Plotted by fcs.plt
   (index 0 = FC2 now explicit). MoTe2 check (python from fc3.dat): 506 triplets, norms to 3e-5 (rounding).
 
+## Force errors per snapshot, trimming of bad snapshots (FOCEX 10.1, tag focex-10.1, 2026-12-23, user)
+
+- FOCEX/force_error.f90 (module force_errors): fe_add_file keeps displ and force of each FORCEDISPi (before
+  subtract_coulomb_force), fe_write after the fit writes force-error.dat: per snapshot a '#' header (file, snapshot,
+  atoms, rms, max|dF|, atom, direction, ||dF||/||F_dft|| %, rms/median) and per atom u(3) F_dft(3) F_fit(3) diff(3);
+  F_dft - F_fit = A x - b on the force rows (complete model). Table in log/screen: FORCE_ERROR.
+- Trimming: default.params line 10 = trim_factor (absent/0 = 4, negative = off, outside (1,100] = 4; user
+  changed 3 to 4 after the tests: only big outliers; the tests below ran with 3 and were not repeated, user's choice). focex.f90 fit
+  section is a loop `trim_pass` of at most 2 passes: fe_trim removes the snapshots with rms > factor x median rms
+  from aforce/bforce, trim_snapshot_rows (fit_diag) and fcd_trim (fc2_disorder) follow; first fit's file renamed
+  force-error-untrimmed.dat; log lines TRIM_SNAPSHOTS. On by default.
+- User's first rule (any component > 3 x MAE) flags 35 of 36 Ge snapshots (3 x rms: 35 clean, 31 spoiled); median/MAD
+  z > 3.5 flags 5 good snapshots of the clean Ge run. rms > 3 x median: clean none (largest 2.94), spoiled only 17.
+- Tests (Ge, snapshot 17 forces x 1.05; scratch only): enforce_inv 0, 1, 3: every output of the trimmed run is
+  byte-identical to a run with snapshot 17 deleted from FORCEDISP1 and line 10 = -1 (except amatrx.dat's row count,
+  log, screen, times, timing columns of lasso_progress.dat, snapshot numbers in the force-error.dat headers); clean
+  run: outputs = installed 10.0 build. Not tested: fdfiles 2, born_flag 2, include_fc=2, enforce_inv 2/4/5.
+- Open (told the user): the bad snapshot is judged by a fit it took part in (masking); leave-one-snapshot-out error
+  per snapshot would be the next step. Linking on this Mac needs SDKROOT=$(xcrun --show-sdk-path) (2026-12-23).
+
 ## Things that bite
 
 - FIXED 2026-12-09 (user's AlAs: chi had off-diagonal elements in a cubic crystal): common/ewald.f90

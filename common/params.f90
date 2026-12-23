@@ -31,6 +31,10 @@ module params
 ! x_j from round r-1, s_j the standard error of the least-squares fit, w0_j the column rms: a convex
 ! approximation of an L_1/2 penalty (Candes, Wakin, Boyd 2008) with the floor s_j instead of a free epsilon.
  integer  :: lasso_rw = 0
+! trim_factor (default.params line 10, absent or 0 = 4, negative = no trimming; 2026-12-23, user): after the first fit a
+! snapshot whose rms force error exceeds trim_factor x the median rms error of the snapshots is removed and the
+! fit is redone, once (focex.f90, force_error.f90 fe_trim)
+ real(r15):: trim_factor = 4d0
  logical  :: pm_given = .false.
 ! svd_noise_check: svd_set compares the measured relative noise of its fit with line 2's guess and raises the
 ! cut (svd_ridge.f90). Only for fits of the forces themselves: focex.f90 sets it around them (off for fits of

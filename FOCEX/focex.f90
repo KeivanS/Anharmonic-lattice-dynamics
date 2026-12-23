@@ -59,13 +59,15 @@ use constants, only : r15,ee,pi,eps0,cnst
 use invariance_ranks, only : set_translational_inv_constraints, set_rotational_inv_constraints, write_map_dump, &
 &   merge_given_fcs
 use fc_read_clusters, only : rdc_init, rdc_report
-use fit_diag, only : diag_on, diag_label, fit_diag_reset, fit_report, set_basic
-use fc2_disorder, only : fcd_fit   ! FC2 disorder from the fit residual -> fc2_disorder.dat (2026-12-03)
+use fit_diag, only : diag_on, diag_label, fit_diag_reset, fit_report, set_basic, trim_snapshot_rows
+use fc2_disorder, only : fcd_fit, fcd_trim   ! FC2 disorder from the fit residual -> fc2_disorder.dat (2026-12-03)
+use force_errors, only : fe_write, fe_trim  ! force errors per snapshot -> force-error.dat (2026-12-23)
 use fc_export, only : export_fcs   ! force constants for ShengBTE and phonopy (folders shengbte, phonopy)
 
 implicit none
 integer i,j,g,ti,rank,iunit,uio,nkernel,imax,n_hom,nt(maxrank),ntind(maxrank),tau,taup,nat,ncs(3),al,be,ia,jb
-integer nnzero,ulasso
+integer nnzero,ulasso,ipass,ntrim
+logical, allocatable :: keepsnap(:)
 character xt*1,fn*7,now*10,today*8,zone*5,fni*11,bfl,bnp
 logical ex,isperiodic
 real(r15), allocatable :: foldedk(:,:),rand(:),rand2(:),phi_naq0(:,:,:,:),phi_na(:,:,:,:,:)
@@ -435,6 +437,11 @@ real(r15) presid, dev0pos, dpos
 
    endif
 
+! The fit is done at most twice (user, 2026-12-23): after the first fit the snapshots whose rms force error
+! exceeds trim_factor x the median (default.params line 10) are removed from the force rows (fe_trim) and
+! the fit is redone with the others; no further trimming after the second fit.
+   trim_pass: do ipass=1,2
+
       if(enforce_inv.ge.1) then
 ! Fit the force-displacement equations alone, then project on the kernel of
 ! a_hom so that the invariances hold exactly. enforce_inv=1 fits by SVD,
@@ -545,7 +552,8 @@ real(r15) presid, dev0pos, dpos
 
 ! FC2 disorder (user, 2026-12-03): variances of FC2 springs from the squared residuals -> fc2_disorder.dat
          call fcd_fit(force_constraints,dim_ac,aforce,bforce,fcs,real(nkernel,r15),'fc2_disorder.dat')
-         deallocate(kernelbasis,aforce,bforce,xpart)
+! force errors snapshot by snapshot (user, 2026-12-23): displacement, F_dft, F_fit, difference -> force-error.dat
+         call fe_write(force_constraints,dim_ac,aforce,bforce,fcs,'force-error.dat')
 
       else
 
@@ -564,7 +572,8 @@ real(r15) presid, dev0pos, dpos
          deallocate(vsdum)
 ! FC2 disorder (user, 2026-12-03): variances of FC2 springs from the squared residuals -> fc2_disorder.dat
          call fcd_fit(force_constraints,dim_ac,aforce,bforce,fcs,real(max(dim_ac-inv_constraints,0),r15),'fc2_disorder.dat')
-         deallocate (aforce,bforce)
+! force errors snapshot by snapshot (user, 2026-12-23) -> force-error.dat
+         call fe_write(force_constraints,dim_ac,aforce,bforce,fcs,'force-error.dat')
          write(ulog,'(a,f9.3,a)')'Percent error, || F_dft-F_fit || / || F_dft || =',sig,' %'
          call write_invariance_violations(ulog,dim_ac,fcs)
 ! invariance rows are in this SVD: only the sizes (free parameters = the kernel dimension)
@@ -574,6 +583,20 @@ real(r15) presid, dev0pos, dpos
          deallocate(amat,bmat)
 
       endif
+
+      if (ipass.eq.2 .or. trim_factor.le.0) exit trim_pass
+      call fe_trim(trim_factor,force_constraints,aforce,bforce,keepsnap,ntrim)
+      if (ntrim.eq.0) exit trim_pass
+! the other modules that keep one entry per snapshot, and the file of the first fit
+      call trim_snapshot_rows(keepsnap)
+      call fcd_trim(keepsnap)
+      call rename('force-error.dat','force-error-untrimmed.dat')
+      write(ulog,*)'MAIN: second fit, force rows=',force_constraints
+
+   enddo trim_pass
+   deallocate(aforce,bforce)
+   if (allocated(kernelbasis)) deallocate(kernelbasis)
+   if (allocated(xpart)) deallocate(xpart)
 
    endif   ! fit (not done when every rank is read)
    close(uio)
@@ -748,6 +771,7 @@ real(r15) presid, dev0pos, dpos
  use linalgb
  use fit_diag, only : add_snapshot_rows
  use fc2_disorder, only : fcd_add_file
+ use force_errors, only : fe_add_file
  implicit none
  integer, intent(out) :: frc_cnstr(fdfiles),nconfigs
 ! real(r15), intent(out) :: energies(nconfigs),disp(3,natom_super_cell,nconfigs),force(3,natom_super_cell,nconfigs)
@@ -802,6 +826,8 @@ real(r15) presid, dev0pos, dpos
         call allocate_edf(natom_super_cell,ncfg)
         write(*,*)' Allocation of energy, dsp and frc arrays DONE!'
         call read_force_position_data(outcar,ncfg,energy,displ,force,nlin2)  ! displ does not include equilibrium positions
+! force errors per snapshot: keep displacements and DFT forces as read (before the Coulomb subtraction)
+        call fe_add_file(i,ncfg,natom_super_cell,displ,force)
         call fcd_add_file(ncfg)   ! FC2 disorder: keep the displacements and the FC2 pair partners of this supercell
 
         if(frc_cnstr(i) .ne. ncfg*natom_super_cell*3) then

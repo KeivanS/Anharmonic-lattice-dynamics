@@ -44,6 +44,7 @@ SUBF90 = \
   ios.f90 \
   fit_diagnostics.f90 \
   fc2_disorder.f90 \
+  force_error.f90 \
   svd_ridge.f90 \
   lasso_lars.f90 \
   lasso_constrained.f90 \
@@ -91,7 +92,7 @@ M=`date "+%F-%k_%M"`
 # below contains seconds as well as minutes and everything else
 A=`date "+%F_%T"`
 B=`date "+%F"`
-ver=10.0
+ver=10.1
 backup=FCX_$(ver)_$(M)
 arch=focex_$(ver)_$(M)
 exe=focex-$(ver).x

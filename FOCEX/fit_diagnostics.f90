@@ -21,7 +21,8 @@
  use constants, only : r15
  implicit none
  private
- public :: diag_on, diag_label, d_refit, add_snapshot_rows, fit_stats, fit_report, fit_diag_reset, set_basic
+ public :: diag_on, diag_label, d_refit, add_snapshot_rows, fit_stats, fit_report, fit_diag_reset, set_basic, &
+ &         trim_snapshot_rows
 
  integer, allocatable, save :: snap_rows(:)          ! rows of each snapshot, in the order of aforce
  integer, save :: nsnap = 0
@@ -53,6 +54,24 @@
  call move_alloc(tmp, snap_rows)
  nsnap = nsnap + ncfg
  end subroutine add_snapshot_rows
+!------------------------------------------------------------------------------
+ subroutine trim_snapshot_rows(keep)
+!! removes snapshots from the list of snapshot rows (focex.f90, after the first fit: snapshots with too large
+!! force errors are left out of the second fit).
+!! In: keep(:) (logical, one per snapshot in the order of aforce) .false. = removed.
+!! Side effects (module fit_diag): snap_rows compacted, nsnap lowered.
+ logical, intent(in) :: keep(:)
+ integer i, k
+ if (.not. allocated(snap_rows) .or. size(keep).ne.nsnap) return
+ k = 0
+ do i = 1, nsnap
+    if (keep(i)) then
+       k = k+1 ; snap_rows(k) = snap_rows(i)
+    endif
+ enddo
+ nsnap = k
+ snap_rows = snap_rows(1:k)
+ end subroutine trim_snapshot_rows
 !------------------------------------------------------------------------------
  subroutine fit_diag_reset
  d_done = .false.; d_snap_done = .false.; d_refit = -1; d_pbound = .false.

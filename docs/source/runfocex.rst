@@ -91,7 +91,7 @@ conventional cubic cell, :math:`a = 5.7022565` Å) and 36 snapshots.
    # after compiling (see the Installation chapter)
    mkdir -p ~/runs/Ge && cd ~/runs/Ge
    cp <path-to-repo>/FOCEX/example/Ge/{structure.params,dielectric.params,latdyn.params,kpbs.params,default.params,POSCAR1,FORCEDISP1} .
-   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-10.0.x
+   <path-to-your-binary>          # e.g.  ~/ALADYN/bin/focex-10.1.x
 
 On a single modern core the run takes a few minutes. It should end with
 
@@ -912,6 +912,7 @@ default"**, given in that comment, so in practice you copy this file unchanged
    0      LASSO L2 (ridge) prior term: 1 = add it, 0 = no (default 0)
    0      p/m above which LASSO (enforce_inv=3) is recommended (0 = default 0.3)
    0      enforce_inv=4: number of reweighted rounds, 1 to 10 (0 = default 3)
+   0      snapshots with rms force error above this x the median are removed, fit redone once (0 = default 4, negative = off)
 
 They are:
 
@@ -940,6 +941,9 @@ Any other value is used as given; one outside [0.01, 1] is flagged in the log.
 
 Optional **line 9** (read only if line 8 is there; absent, 0 or outside 1–10: 3) is the number of
 reweighted rounds of ``enforce_inv = 4``.
+
+Optional **line 10** (read only if line 9 is there; absent or 0: 4; negative: off; a value outside
+(1, 100]: 4) is the factor of the :ref:`elimination of "bad" snapshots <bad-snapshots>`.
 
 An optional **line 5** (absent or 0: off) relaxes the reference structure with the fitted force
 constants (since 2026-11-02): ``1`` on that line.
@@ -996,7 +1000,7 @@ input files in one directory, ``cd`` into it and run the binary.
    ls
    # default.params  dielectric.params  kpbs.params  latdyn.params
    # structure.params  POSCAR1  FORCEDISP1
-   ~/ALADYN/bin/focex-10.0.x | tee focex.out
+   ~/ALADYN/bin/focex-10.1.x | tee focex.out
 
 The run is serial and memory-bound: the largest array is the fit matrix, of
 size (number of force components + constraints) × (number of independent FCs).
@@ -1270,6 +1274,24 @@ Diagnostics
     (``enforce_inv = 2, 3``): the same for the force constants LASSO kept, from
     which their error bars are computed.
 
+``force-error.dat``
+    The force errors of the fit, snapshot by snapshot, to find a snapshot that spoils the fit
+    (not converged, other settings, another energy surface). For every snapshot of every
+    ``FORCEDISPi``, in the order they are read: a header line starting with ``#``, then one line
+    per atom with 12 numbers: displacement (3, Å), DFT force (3, eV/Å), force of the fitted model
+    (3), DFT minus model (3). The model force is that of the complete model (with ``born_flag = 2``
+    it includes the Coulomb force subtracted before the fit, and the ranks that were read). The
+    header gives the ``FORCEDISP`` file, the number of the snapshot in it, the number of atoms,
+    the rms and the largest component of the difference (eV/Å) with its atom and direction,
+    ``||dF||/||F_dft||`` in percent and the rms divided by the median rms of all snapshots.
+    ``grep '#' force-error.dat`` lists the snapshots; the same table is in the log and on the
+    screen (``FORCE_ERROR``), followed by the snapshot with the largest rms error and the one
+    with the largest single error. When snapshots are removed (:ref:`bad-snapshots`) this
+    file is that of the second fit, without them, and the first fit is in
+    ``force-error-untrimmed.dat``; the snapshots keep their numbers. To leave any other snapshot
+    out, remove its block from ``FORCEDISPi`` and run again. A snapshot with zero forces (the undistorted supercell) shows 100 %: its
+    forces are round-off.
+
 ``lasso.dat`` (``enforce_inv = 2`` to ``5``; with ``4`` one such block per round)
     The cross-validation scan used to pick :math:`\lambda`: one line per value
     computed (``k``, :math:`\lambda/\lambda_{max}`, CV error of the LASSO, CV error of
@@ -1360,6 +1382,41 @@ After a run, look at these numbers, in this order:
 
 #. **The decay of the FCs**: plot ``trace_fc.dat`` and confirm that the harmonic
    interaction has decayed well before your cutoff radius.
+
+.. _bad-snapshots:
+
+Elimination of "bad" snapshots
+------------------------------
+
+A snapshot whose forces do not belong with the others (not converged, computed with other
+settings, or on another energy surface) spoils the fit of all the force constants. FOCEX looks for
+such snapshots after the fit and leaves them out:
+
+1. The fit is done with all the snapshots, and ``force-error.dat`` is written: for every atom of
+   every snapshot the displacement, the DFT force, the force of the fitted model and their
+   difference, and in the header line of each snapshot the rms of that difference over the
+   snapshot.
+2. A snapshot is "bad" when its rms force error is larger than 4 times the **median** of the rms
+   errors of all the snapshots. The median is used because the bad snapshots do not move it; at
+   most half of the snapshots can be above it. The factor is line 10 of ``default.params``
+   (absent or 0: 4; negative: no elimination).
+3. If there are bad snapshots their force rows are removed and the fit is done a second time
+   with the others. This is done **once**: the second fit is not examined again.
+
+The log and the screen say what is done, in lines starting with ``TRIM_SNAPSHOTS``: the
+threshold and the median, each removed snapshot (its ``FORCEDISP`` file, its number in that file,
+its rms error and the ratio to the median), how many were removed, or ``none found`` with the
+largest ratio. All the results are those of the second fit. ``force-error.dat`` is then the
+second fit, with the snapshots keeping their numbers, and the first fit is kept in
+``force-error-untrimmed.dat``. The ``FORCEDISPi`` files are not changed.
+
+The result is the same as deleting those snapshots from ``FORCEDISPi`` by hand. On the Ge example
+with the forces of one snapshot scaled by 1.05, that snapshot is at 18 times the median, the next
+one at 1.6; the fit error goes from 0.93 % to 0.035 %. In the unchanged example the largest ratio
+is 2.9 and nothing is removed.
+
+To leave out a snapshot that this test does not find, look at the table ``FORCE_ERROR`` (log,
+screen, or ``grep '#' force-error.dat``), delete its block from ``FORCEDISPi`` and run again.
 
 Plotting the results
 --------------------
@@ -1591,6 +1648,12 @@ The full supercell file ShengBTE needs is large (Ge with a 7x7x7 supercell: 100 
 
 Version history
 ---------------
+
+10.1 (2026-12-23)
+    New output ``force-error.dat`` (2026-12-23): displacement, DFT force, model force and their
+    difference for every atom of every snapshot, with the error of each snapshot in its header.
+    Snapshots whose rms force error exceeds 4 times the median (``default.params`` line 10) are
+    removed and the fit is redone once (see *Elimination of "bad" snapshots*).
 
 10.0 (2026-12-11)
     Folders ``shengbte/`` and ``phonopy/``: the fitted force constants and the input files for

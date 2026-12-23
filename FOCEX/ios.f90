@@ -76,6 +76,15 @@
       read(uparams,*,iostat=ios_cc) lasso_rw
       if(ios_cc.ne.0 .or. lasso_rw.lt.1 .or. lasso_rw.gt.10) lasso_rw = 0
    endif
+! line 10 (optional; 2026-12-23, user): trim_factor, see params. Absent or 0 = 4; negative = no trimming; a value
+! in (1,100] is used; anything else = 4 (older long default.params files have other numbers on line 10).
+! Read only if line 9 was there.
+   trim_factor = 0
+   if(ios_l7.eq.0 .and. ios_cc.eq.0) then
+      read(uparams,*,iostat=ios_cc) trim_factor
+      if(ios_cc.ne.0) trim_factor = 0
+   endif
+   if(trim_factor.ge.0 .and. (trim_factor.le.1d0 .or. trim_factor.gt.100d0)) trim_factor = 4d0
  close(uparams)
 
  open(uparams,file='structure.params',status='old')
@@ -199,6 +208,12 @@
     write(ulog,*)'WARNING: default.params line 8: p/m threshold ',pm_max,' is outside [0.01,1] (p/m is'
     write(ulog,*)'         between 0 and 1; ~0.2-0.5 is usual); it is used as given'
     write(*   ,*)'WARNING: default.params line 8: p/m threshold ',pm_max,' outside [0.01,1]; used as given'
+ endif
+ if(trim_factor.gt.0) then
+    write(ulog,'(a,f8.3,a)') ' snapshots with rms force error above',trim_factor, &
+ &     ' x the median are removed and the fit redone once (default.params line 10)'
+ else
+    write(ulog,*) 'no trimming of snapshots (default.params line 10 negative)'
  endif
  write(ulog,*) svdcut   ,'   cutoff for smallest eigenvalue w to be included for inversion'
  write(ulog,*) tolerance,'   tolerance(Ang) for equating two variables '

@@ -27,7 +27,7 @@
  use constants, only : r15
  implicit none
  private
- public :: fcd_add_file, fcd_fit
+ public :: fcd_add_file, fcd_fit, fcd_trim
 
  ! pairs: one entry per directed primitive pair (tau1 in cell 0, neighbour atom index iat2 of atompos)
  ! class = orbit of bonds: FC2 groups are orbits of tensor COMPONENTS, so one pair is in several groups (xx-type,
@@ -110,6 +110,25 @@
  enddo
  nsnap = nsnap+ncfg
  end subroutine fcd_add_file
+
+!------------------------------------------------------------------------------
+ subroutine fcd_trim(keep)
+!! removes snapshots from the stored list (focex.f90, after the first fit: snapshots with too large force errors
+!! are left out of the second fit, and fcd_fit must see the same rows as the fit).
+!! In: keep(:) (logical, one per snapshot in the order of the force rows) .false. = removed.
+!! Side effects (module fc2_disorder): snap_file, snap_off compacted, nsnap lowered; dsp keeps the removed
+!!      snapshots' displacements (they are reached only through snap_off).
+ logical, intent(in) :: keep(:)
+ integer i,k
+ if (.not.active .or. size(keep).ne.nsnap) return
+ k = 0
+ do i=1,nsnap
+    if (keep(i)) then
+       k = k+1 ; snap_file(k) = snap_file(i) ; snap_off(k) = snap_off(i)
+    endif
+ enddo
+ nsnap = k
+ end subroutine fcd_trim
 
 !------------------------------------------------------------------------------
  subroutine make_pairs()
