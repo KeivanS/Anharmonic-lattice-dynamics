@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""allplots [DIR] [--name NAME] [--no-run]: the PDF plots of a FOCEX run (2026-11-02, user's request).
+"""allplots [DIR] [--name NAME] [--no-run] [--gnuplot | --python]: the PDF plots of a FOCEX run (2026-11-02, user's request).
+
+Plots with gnuplot, or with matplotlib (pyplots.py of this folder; kappaplots for a THERMACOND folder) where
+gnuplot cannot be used (2026-12-23, user's request): when ./configure found no gnuplot that writes PDFs
+(make.local: PLOTS = python), or when at run time there is no gnuplot with the pdfcairo terminal. --gnuplot and
+--python choose by hand. The matplotlib files have the names of the gnuplot ones (kappaplots: *_mpl-NAME.pdf).
+
+The gnuplot way:
 
 Fills the gnuplot templates next to this script (bandgen, bandgrun, bvel, all, qha, thermo, fcs, chi .plt; kappa.plt for a
 THERMACOND folder) for the FOCEX output in DIR (default .), writes the filled copies into DIR and runs gnuplot on each (log: <name>.log).
@@ -107,14 +114,40 @@ def fill(text, sub, name, base):
     return text, left - {'B_T', 'C_V', 'C_P'}
 
 
+def configured_plots():
+    """PLOTS of make.local (written by ./configure at the top of the repository): 'gnuplot', 'python' or None"""
+    try:
+        m = re.search(r'^\s*PLOTS\s*=\s*(\w+)', open(os.path.join(HERE, '..', '..', 'make.local')).read(), re.M)
+    except OSError:
+        return None
+    return m.group(1).lower() if m else None
+
+
+def python_plots(d, name):
+    """the matplotlib scripts of this folder on d: pyplots.py (FOCEX output), kappaplots (THERMACOND output)"""
+    st, done = 0, False
+    for script, need in (('pyplots.py', 'KTICS.BS'), ('kappaplots', 'kappa_summary.dat')):
+        if not os.path.isfile(os.path.join(d, need)):
+            continue
+        done = True
+        r = subprocess.run([sys.executable, os.path.join(HERE, script), d, '--name', name])
+        if r.returncode != 0:
+            print(f'allplots: {script} failed (it needs numpy and matplotlib in {sys.executable})'); st = 1
+    if not done:
+        print(f'allplots: no KTICS.BS (FOCEX) or kappa_summary.dat (THERMACOND) in {os.path.abspath(d)}: nothing to plot'); st = 1
+    return st
+
+
 def main(argv):
-    args, name, run = [], None, True
+    args, name, run, how = [], None, True, None
     it = iter(argv)
     for a in it:
         if a == '--name':
             name = next(it)
         elif a == '--no-run':
             run = False
+        elif a in ('--gnuplot', '--python'):
+            how = a[2:]
         elif a in ('-h', '--help'):
             print(__doc__); return 0
         else:
@@ -126,7 +159,14 @@ def main(argv):
     if gp is not None:            # the templates write PDFs with pdfcairo, which some gnuplot builds lack
         t = subprocess.run([gp, '-e', 'set terminal pdfcairo'], capture_output=True, text=True)
         if t.returncode != 0 or 'unknown' in (t.stdout + t.stderr):
-            print(f'allplots: {gp} has no pdfcairo terminal: scripts only'); gp = None
+            print(f'allplots: {gp} has no pdfcairo terminal'); gp = None
+    if run and how != 'gnuplot':                 # --no-run and --gnuplot: the gnuplot scripts, as before
+        conf = configured_plots()
+        if how == 'python' or conf == 'python' or gp is None:
+            why = '--python' if how == 'python' else 'make.local: PLOTS = python (./configure found no gnuplot that writes PDFs)' \
+                if conf == 'python' else 'no gnuplot with the pdfcairo terminal here'
+            print(f'allplots: plotting with matplotlib ({why}); allplots --gnuplot for the gnuplot scripts')
+            return python_plots(d, name)
     print(f'allplots: {os.path.abspath(d)}  NAME={name}  ' +
           '  '.join(f'{k}={v}' for k, v in sub.items() if k != 'KTICS'))
     st = 0

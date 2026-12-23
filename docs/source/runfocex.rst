@@ -1435,6 +1435,12 @@ folder (the path labels from ``KTICS.BS``; frequency up to at most 2000 1/cm, gr
 parent folder; ``--name LaP`` sets it), writes them there and makes the PDFs. A script whose data files are missing is
 skipped. The focex-agent's ``makeplots.sh`` runs it.
 
+Where gnuplot cannot write PDFs, ``allplots`` makes the same graphs with matplotlib instead
+(``FOCEX/PLOTTING/pyplots.py``; ``kappaplots`` in a THERMACOND folder), under the same file names: when
+``./configure`` found no gnuplot with the pdfcairo terminal (it writes ``PLOTS = python`` in ``make.local``;
+``PLOTS = gnuplot`` otherwise), or when there is none at run time. ``allplots --python`` and
+``allplots --gnuplot`` choose by hand.
+
 To run a script by hand, copy it into the output folder and run ``gnuplot <script>``. Scripts that do
 not set a terminal draw on the screen.
 

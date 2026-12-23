@@ -134,6 +134,10 @@ if [ $HASMOD = 1 ] && ! command -v gnuplot >/dev/null 2>&1; then
         fi
     fi
 fi
+# which program allplots uses (make.local PLOTS): gnuplot when it writes PDFs (pdfcairo terminal), else matplotlib
+PLOTS=python
+if command -v gnuplot >/dev/null 2>&1 && ! gnuplot -e 'set terminal pdfcairo' 2>&1 | grep -q 'unknown'; then PLOTS=gnuplot
+else ok "no gnuplot that writes PDFs: allplots will plot with matplotlib (FOCEX/PLOTTING/pyplots.py)"; fi
 USERMODS=$(printf '%s\n' $START_MODS $EXTRA_MODS | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ *$//')
 # the Python for the launchers make writes (make.local PYTHON): one that has the agent's packages
 PYOK=""
@@ -247,6 +251,8 @@ if [ "$FAM" = intel ]; then FLAGS="-O2 -check bounds"; else FLAGS="-O2 -fcheck=a
     if [ -n "$SDK" ]; then echo "# macOS: the SDK the linker needs"; echo "SDKROOT = $SDK"; fi
     if [ -n "$PYOK" ]; then echo "# Python with numpy, spglib, pymatgen: make python-tools writes launchers (focex-agent, ...) that use it"; echo "PYTHON = $PYOK"
     else echo "# PYTHON: not found (a Python with numpy, spglib, pymatgen); focex-agent etc. are then symlinks run by python3"; fi
+    echo "# what allplots plots with: gnuplot (found, writes PDFs) or python (matplotlib: pyplots.py, kappaplots)"
+    echo "PLOTS = $PLOTS"
 } > "$MAKEINC"
 sed 's/^/  | /' "$MAKEINC"
 
