@@ -2379,7 +2379,7 @@ enddo
  use geometry
  use lattice, only : volume_g
  use atoms_force_constants, only : natoms0, atom0
- use phonon_rules, only : gamma_limit, freq_vel, freq_routine
+ use phonon_rules, only : gamma_limit, fd_direction, freq_vel, freq_routine
  implicit none
  integer, intent(in) :: nkp,ndn,uio,nv,ipath ! no of wanted eivecs
  real(8), intent(in) :: kp(3,nkp),dk(nkp)
@@ -2397,7 +2397,7 @@ enddo
  integer, parameter :: uveltest=331
  logical, save :: first_call=.true.
  procedure(freq_routine) :: get_freq_hf
- real(8) q(3),dir(3),vtmp(3,ndn),mass(natoms0)
+ real(8) q(3),dir(3),fdir(3),vtmp(3,ndn),mass(natoms0)
  character(len=8) veltest
 
 ! open files and write the group velocities
@@ -2434,7 +2434,9 @@ write(800,*)i
 ! write(uio,*)'############ before setting up dynmat, kp number ',i
     if (ipath.eq.1) then
        call gamma_limit(i,nkp,kp,ipath,q,dir)
-       call freq_vel(get_freq_hf,q,dir,volume_g**0.33333333,natoms0,mass,ndn, &
+       call fd_direction(i,nkp,kp,ipath,fdir)
+       call freq_vel(get_freq_hf,q,dir,fdir,volume_g**0.33333333,natoms0,mass,ndn, &
+ &                   cnst*1d-10*100*2*pi, &         ! the velocity factor of get_freq_vg (units of c_light)
  &                   vg(:,:,i),eivl,eivc,ulog)
     else
        call get_freq_vg(kp(:,i),ndn,eivl,eivc,vg(:,:,i))       ! Hellmann-Feynman velocities

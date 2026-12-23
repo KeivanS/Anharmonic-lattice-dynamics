@@ -1144,7 +1144,17 @@ Phonons and thermodynamics
     small fixed step away (3e-4 of the reciprocal-cell size), which separates degenerate
     bands. :math:`\Gamma` is the limit along the path segment it belongs to, so at
     :math:`\Gamma` of a polar crystal the LO branches jump, as they should; the three
-    rigid translations there are exactly 0. ``FOCEX_VELTEST=1`` also writes
+    rigid translations there are exactly 0. The velocities are Hellmann-Feynman,
+    :math:`\langle e|\partial D/\partial {\bf k}|e\rangle/2\omega`, except within 3 % of the
+    reciprocal-cell size of :math:`\Gamma`, where they are the finite difference of the
+    frequency along the line through :math:`\Gamma`, times the unit vector of that line: at
+    :math:`\Gamma` (and at a path point closer to it than the step above, such as a
+    ``kpbs.params`` entry ``0 0 0.0001``) along the path segment, which gives the sound
+    velocities of that direction for the acoustic branches; next to :math:`\Gamma` along
+    :math:`{\bf k}` itself. The reason is the non-analytic term of a polar crystal: the
+    frequency of an infrared-active mode at :math:`\Gamma` depends on the direction of
+    :math:`{\bf k}`, so its gradient across :math:`{\bf k}` grows like :math:`1/k`, and only the
+    derivative along a line through :math:`\Gamma` has a limit. ``FOCEX_VELTEST=1`` also writes
     ``veltest.dat``, the finite-difference check of the velocities.
 
 ``bands.dat``

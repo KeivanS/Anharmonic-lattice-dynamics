@@ -412,7 +412,7 @@
  use lattice, only : volume_g0
  use atoms_force_constants, only : natom_prim_cell, atom0
  use ios, only : ulog
- use phonon_rules, only : gamma_limit, freq_vel, freq_routine
+ use phonon_rules, only : gamma_limit, fd_direction, freq_vel, freq_routine
  implicit none
  integer, intent(in) :: nkp,ndn,nv,ipath ! no of wanted eivecs
  real(r15), intent(in) :: kp(3,nkp),dk(nkp)
@@ -420,7 +420,7 @@
  complex(r15), intent(out) :: eivec(ndn,ndn,nkp)
  procedure(freq_routine) :: get_freq
  integer i
- real(r15) eivl(ndn),vel(3,ndn),q(3),dir(3),gsize,mass(natom_prim_cell)
+ real(r15) eivl(ndn),vel(3,ndn),q(3),dir(3),fdir(3),gsize,mass(natom_prim_cell)
  complex(r15) eivc(ndn,ndn)
  character(len=8) veltest
 
@@ -430,7 +430,9 @@
 
  kloop: do i=1,nkp
     call gamma_limit(i,nkp,kp,ipath,q,dir)
-    call freq_vel(get_freq,q,dir,gsize,natom_prim_cell,mass,ndn, &
+    call fd_direction(i,nkp,kp,ipath,fdir)
+    call freq_vel(get_freq,q,dir,fdir,gsize,natom_prim_cell,mass,ndn, &
+ &                cnst*1d-10*100*2*pi*c_light, &     ! the velocity factor of get_freq (m/s)
  &                vg(:,:,i),eival(:,i),eivec(:,1:nv,i),ulog)
     if (veltest(1:1).eq.'1') call finitedif_vel(kp(:,i),ndn,vel,eivl,eivc)
  enddo kloop

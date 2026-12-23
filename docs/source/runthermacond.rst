@@ -290,6 +290,9 @@ How it is computed
 * Group velocities: Hellmann-Feynman, v = <e|dD/dq|e>/2omega, including the derivative of the
   non-analytic (Born charge) term. The finite-difference velocities are written next to them in
   ``veltest.dat`` as a check; they agree to about 1e-4 except at band crossings.
+  On the band path, at :math:`\Gamma` and within 3 % of the reciprocal-cell size of it, the
+  velocities are instead the finite difference of the frequency along the line through
+  :math:`\Gamma` (the same routine as FOCEX; see ``bs_freq.dat`` in the FOCEX manual).
 * ``structure.params`` is optional: without it the cell, species, masses and positions are
   taken from ``lat_fc.dat`` (written by FOCEX since 23 October 2026, with the conventional
   cell). Results are identical either way (Ge 4x4x4 job 3).
