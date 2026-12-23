@@ -122,10 +122,13 @@
 !!   |q| = 2e-4 1/A, 7 km/s at the first path point after Gamma). Along a line through Gamma omega is smooth.
 !!   Only the component along n is kept there; the others are returned as 0 (exact on a path through Gamma along a
 !!   symmetry direction; for the acoustic modes off such a direction the part c'(theta) across q is lost).
-!!   The 3 rigid translations: their omega^2 at Gamma (not exactly 0, e.g. -0.03 1/cm with Born charges) is
-!!   subtracted from omega^2 of those branches before the square root, else it spoils the sound speed at
-!!   these small s (c h is of the same size). Bands at the points of the difference are paired by their
-!!   ascending order (h is small: only modes degenerate at Gamma can interchange, and those share the limit).
+!!   The 3 acoustic branches (the bands that are rigid translations in the Gamma limit along n): their omega^2 at
+!!   Gamma is not exactly 0 (e.g. -(0.03 1/cm)^2 with Born charges), omega^2 = off + c^2 s^2, and off is of the
+!!   size of (c h)^2. Their velocity is therefore the sound speed from a difference of omega^2, in which off
+!!   cancels: at Gamma c^2 = (omega^2(2H) - omega^2(H))/(3 H^2) with H = 3e-3 gsize; next to Gamma
+!!   c^2 = (omega^2(|qq|+h) - omega^2(|qq|-h))/(4 |qq| h).
+!!   Bands at the points of a difference are paired by their ascending order (the steps are small: only modes
+!!   degenerate at Gamma can interchange, and those share the limit).
 !! At Gamma (|qq| < gamma_tol) the rigid translations get omega^2 = 0 exactly: they are not vibrations (the value
 !! before is written to ulog).
 !! Arguments:
@@ -147,7 +150,8 @@
  real(r15), intent(in) :: qq(3),shdir(3),fddir(3),gsize,mass(nat),vfac
  real(r15), intent(out) :: vgr(3,ndn),evl0(ndn)
  complex(r15), intent(out) :: evc0(ndn,ndn)
- real(r15) qr(3),v2(3,ndn),nhat(3),h,s0,e1(ndn),e2(ndn),eg(ndn),off(ndn),dw
+ real(r15) qr(3),v2(3,ndn),nhat(3),h,s0,e1(ndn),e2(ndn),eg(ndn),a1(ndn),a2(ndn),dw
+ logical acoustic(ndn)
  complex(r15) evct(ndn,ndn),evc2(ndn,ndn)
  logical atgamma,neargamma
  integer l
@@ -164,12 +168,12 @@
     else
        nhat=qq/s0
     endif
-! omega^2 of the rigid translations at the Gamma limit along nhat: the offset of the acoustic branches
+! the acoustic branches: the bands that are rigid translations in the Gamma limit along nhat
     call getf(1d-6*nhat,ndn,v2,eg,evct)
-    off=0
+    acoustic=.false.
     do l=1,ndn
        if (translation_weight(nat,mass,evct(:,l)).gt.translation_min) then
-          off(l)=eg(l)
+          acoustic(l)=.true.
           if (atgamma) then
              write(ulog,'(a,i4,a,g12.4,a)')' FREQ_VEL: Gamma, mode',l,' is a rigid translation, omega^2=', &
  &                  evl0(l),' set to 0'
@@ -182,8 +186,14 @@
        h=3d-4*gsize
        call getf(h*nhat,ndn,v2,e1,evc2)
        call getf(2*h*nhat,ndn,v2,e2,evc2)
+       call getf(10*h*nhat,ndn,v2,a1,evc2)
+       call getf(20*h*nhat,ndn,v2,a2,evc2)
        do l=1,ndn
-          dw=(-3*ssqrt(eg(l)-off(l))+4*ssqrt(e1(l)-off(l))-ssqrt(e2(l)-off(l)))/(2*h)
+          if (acoustic(l)) then
+             dw=ssqrt((a2(l)-a1(l))/(3*(10*h)**2))
+          else
+             dw=(-3*ssqrt(eg(l))+4*ssqrt(e1(l))-ssqrt(e2(l)))/(2*h)
+          endif
           vgr(:,l)=vfac*dw*nhat
        enddo
     else
@@ -191,7 +201,11 @@
        call getf(qq-h*nhat,ndn,v2,e1,evc2)
        call getf(qq+h*nhat,ndn,v2,e2,evc2)
        do l=1,ndn
-          dw=(ssqrt(e2(l)-off(l))-ssqrt(e1(l)-off(l)))/(2*h)
+          if (acoustic(l)) then
+             dw=ssqrt((e2(l)-e1(l))/(4*s0*h))
+          else
+             dw=(ssqrt(e2(l))-ssqrt(e1(l)))/(2*h)
+          endif
           vgr(:,l)=vfac*dw*nhat
        enddo
     endif
