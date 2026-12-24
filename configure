@@ -417,6 +417,7 @@ BIN=$(expand "$DEST")
         [ -n "$ENVMODS" ] && echo "type module >/dev/null 2>&1 && module load $ENVMODS >/dev/null 2>&1   # compiler, MPI, Python: the modules configure built and tested with"
     fi
     echo "case \":\$PATH:\" in *\":$BIN:\"*) ;; *) export PATH=\"$BIN:\$PATH\" ;; esac   # the ALADYN programs"
+    echo "export ALADYN_BIN=\"$BIN\"   # folder of the ALADYN programs: read from this file by the agent and aladyn-gui"
     [ -n "$OMPI_FC_SET" ] && echo "export OMPI_FC=\"$OMPI_FC_SET\"   # Open MPI on macOS: mpif90 calls this gfortran"
     [ -n "$SDK" ] && echo "export SDKROOT=\"\$(xcrun --show-sdk-path 2>/dev/null)\"   # macOS linker SDK (follows Xcode updates)"
     echo "export OPENBLAS_NUM_THREADS=1   # one BLAS thread per MPI rank"

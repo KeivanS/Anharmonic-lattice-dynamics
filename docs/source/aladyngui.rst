@@ -37,6 +37,8 @@ Three pages
 -----------
 
 **1 System**: where the calculations run, set once per computer (saved in ``~/.aladyn/gui-system.json``).
+Before the first save the fields show what ``configure`` found (POTCAR library, VASP, MPI launcher, the folder of
+the ALADYN programs), read from ``~/.aladyn.env`` and ``~/.focex-agent.env`` whatever shell started the GUI.
 
 * *This workstation*: the VASP command, its version (read from the binary; r2SCAN needs VASP 6, so with
   VASP 5 the default functional is PBEsol), the MPI launcher and the number of ranks (default: the physical

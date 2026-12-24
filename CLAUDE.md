@@ -325,6 +325,19 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
     aladyngui_manual.tex) and GUI/aladyngui_quickstart.tex (short, from the user's aladyngui_manual_simple.tex);
     aladyngui_manual.* and aladyngui_manual_simple.* stay as they were at 0.5. With docs/source/aladyngui.rst:
     change all three.
+- focex-agent 1.18 (2026-12-24, user: configure should write the paths of the executables and POTCARs where the
+  agent and the GUI read them): focex-configure.sh writes `export ALADYN_BIN` (= DESTDIR of make.local, the folder of
+  the programs; the programs found are listed as comments) and `export LOBSTER_X` (if lobster is found) into
+  ~/.focex-agent.env; configure writes ALADYN_BIN into ~/.aladyn.env too. focex-agent.py `configured_env()` parses the
+  literal `export KEY=value` lines (CONFIG_KEYS) of ~/.aladyn.env (ALADYN_ENV) and ~/.focex-agent.env (FOCEX_AGENT_ENV;
+  wins), ALADYN_BIN else from make.local, and at import does os.environ.setdefault for each: the environment wins, and
+  bundle.py, VASP-Flow and aladyn-gui (system_defaults) see them without sourcing anything. `aladyn_bin()` replaces the
+  fixed ~/ALADYN/bin in newest_focex, newest_tcond, default_sc_snaps, default_read_outcar; FOCEX_X, SC_SNAPS_X,
+  READ_OUTCAR_X, THERMACOND_X also from the environment (keyword first). No fixed FOCEX_X is written on purpose: a
+  pinned path would keep an old version after the next make. Tested in scratch (env -i shell): files with another
+  folder; environment wins; no files -> make.local; --env/--agent-env/--makeinc runs of both configure scripts; argon
+  run_test.sh and guitest.py workstation pass. The user's own ~/.aladyn.env, ~/.focex-agent.env get ALADYN_BIN only
+  when ./configure is run again (without it: make.local, same folder).
 - focex-agent 1.17 (2026-12-17, user): THERMACOND's latdyn.params line 6 is `50 1000 20` (TC_T_DEFAULT) unless
   THERMACOND_T is given; FOCEX's line 6 (dense, from 0 K, for the thermodynamics) stays in 05_focex. Before, 07_thermacond
   inherited `0 900 31` and THERMACOND stopped at T = 0 ("ERROR in N_BE: t=<0").

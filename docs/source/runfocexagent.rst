@@ -143,10 +143,15 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.17
+   focex-agent --version                # focex-agent 1.18
 
-The agent finds the programs at these places; a program installed elsewhere is named in the
-instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
+The agent finds the programs in the folder ``configure`` installed them in: ``ALADYN_BIN``, which
+``configure`` writes into ``~/.aladyn.env`` and ``~/.focex-agent.env``. The agent and aladyn-gui read these two
+files themselves (the POTCAR library, VASP, the MPI launcher, VASP-Flow, the profile and ``ALADYN_BIN``), so the
+settings hold also in a shell that never read them; a variable set in the environment wins. Without the files:
+``DESTDIR`` of ``make.local``, else ``~/ALADYN/bin``. One particular program is named in the
+instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, ``THERMACOND_X``, :ref:`agent-keywords`) or by an
+``export`` line of the same name in ``~/.focex-agent.env``. ``focex-agent`` and
 ``focex-diagnose`` in ``~/ALADYN/bin`` are launchers that start ``FOCEX/AGENT/focex-agent.py`` and
 ``diagnose.py`` with ``~/myenv``'s Python, so they work in any shell and batch job.
 
@@ -772,16 +777,16 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      -
      -
    * - ``FOCEX_X``
-     - newest ``~/ALADYN/bin/focex-*.x``
+     - newest ``focex-*.x`` of ``ALADYN_BIN`` (``~/ALADYN/bin``)
      - the FOCEX binary
    * - ``SC_SNAPS_X``
-     - ``~/ALADYN/bin/sc_snaps.x``
+     - ``sc_snaps.x`` of ``ALADYN_BIN``
      - SC-SNAPS
    * - ``READ_OUTCAR_X``
-     - ``~/ALADYN/bin/read_outcar.x``
+     - ``read_outcar.x`` of ``ALADYN_BIN``
      - reads OUTCARs
    * - ``THERMACOND_X``
-     - newest ``~/ALADYN/bin/tcond-*.x`` (MPI build; the serial one if there is none)
+     - newest ``tcond-*.x`` of ``ALADYN_BIN`` (MPI build; the serial one if there is none)
      - THERMACOND; the serial build (``tcond-*-serial.x``) runs as one process on the job's cores as
        threads (no ``srun``), see :doc:`runthermacond`
 
@@ -1114,6 +1119,12 @@ Progress page ("Other fits of the same data").
 Version history
 ---------------
 
+1.18
+   2026-12-24: ``configure`` writes the folder of the programs (``ALADYN_BIN``; ``LOBSTER_X`` when LOBSTER is
+   found) next to the POTCAR library and VASP in ``~/.focex-agent.env`` and ``~/.aladyn.env``; the agent and
+   aladyn-gui read these files themselves and look for FOCEX, THERMACOND, SC-SNAPS and ``read_outcar.x`` in
+   that folder (it was always ``~/ALADYN/bin``); ``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, ``THERMACOND_X``
+   are also taken from the environment.
 1.17
    2026-12-17: THERMACOND runs at 50 to 1000 K in steps of 50 K unless ``THERMACOND_T`` is given (it
    took the temperature line of FOCEX, which starts at 0 K, where THERMACOND stops).

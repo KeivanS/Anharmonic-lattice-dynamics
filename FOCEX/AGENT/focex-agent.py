@@ -70,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.17'
+__version__ = '1.18'
 
 
 def gnuplot_pdf():
@@ -86,6 +86,49 @@ def gnuplot_pdf():
     return None if (r.returncode != 0 or 'unknown' in (r.stdout + r.stderr)) else gp
 AGENT = os.path.dirname(os.path.realpath(__file__))          # FOCEX/AGENT (realpath: works through a symlink)
 HERE = os.path.dirname(AGENT)                                # the FOCEX folder: templates, utility/
+
+# what ./configure and focex-configure.sh found on this computer; a variable set in the environment wins
+CONFIG_KEYS = ('VASP_POTCAR_DIR', 'VASP_POTCAR_DIR_LDA', 'VASP_STD', 'VASP_VERSION', 'MPI_LAUNCH', 'VASP_FLOW_DIR',
+               'FOCEX_PROFILE', 'ALADYN_BIN', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X', 'LOBSTER_X')
+
+
+def configured_env():
+    """The settings written by ./configure (~/.aladyn.env; ALADYN_ENV names another file) and focex-configure.sh
+    (~/.focex-agent.env; FOCEX_AGENT_ENV), read from the files themselves, so that they hold also when the shell
+    that started the agent or aladyn-gui never read them (a desktop launcher, cron, a batch job without the login
+    files). Only lines `export KEY="value"` or `export KEY=value` with KEY in CONFIG_KEYS and a literal value (no $);
+    the agent's file is read last and wins. ALADYN_BIN, where make installs the programs: from those files, else
+    DESTDIR of make.local of this repository. Returns {KEY: value}."""
+    out = {}
+    for var, default in (('ALADYN_ENV', '~/.aladyn.env'), ('FOCEX_AGENT_ENV', '~/.focex-agent.env')):
+        f = os.path.expanduser(os.environ.get(var) or default)
+        if not os.path.isfile(f):
+            continue
+        for line in open(f, errors='replace'):
+            m = re.match(r'\s*export\s+([A-Z_0-9]+)=("([^"]*)"|\'([^\']*)\'|(\S*))', line)
+            if not m or m.group(1) not in CONFIG_KEYS:
+                continue
+            v = next(g for g in m.groups()[2:] if g is not None)
+            if v and '$' not in v and '`' not in v:
+                out[m.group(1)] = v
+    if 'ALADYN_BIN' not in out:
+        mk = os.path.join(os.path.dirname(HERE), 'make.local')
+        if os.path.isfile(mk):
+            m = re.search(r'^\s*DESTDIR\s*=\s*([^#\n]+)', open(mk, errors='replace').read(), re.M)
+            if m and '$' not in m.group(1):
+                out['ALADYN_BIN'] = m.group(1).strip()
+    return out
+
+
+for _k, _v in configured_env().items():
+    os.environ.setdefault(_k, _v)
+
+
+def aladyn_bin():
+    """The folder of the ALADYN programs (focex-*.x, tcond-*.x, sc_snaps.x, read_outcar.x): ALADYN_BIN (environment,
+    else what configure wrote, see configured_env), else ~/ALADYN/bin. With ~ expanded."""
+    return os.path.expanduser(os.environ.get('ALADYN_BIN') or '~/ALADYN/bin')
+
 VASPFLOW = os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow'))
 
 
@@ -273,7 +316,7 @@ def parse_instructions(path):
     fx['dfpt'] = (keyword(rest, 'DFPT') or 'auto').lower()
     fx['lasso_ratio'] = float(keyword(rest, 'LASSO_RATIO', 2.0))
     fx['born_transpose'] = (keyword(rest, 'BORN_TRANSPOSE') or 'yes').lower() in ('yes', 'true', '1')
-    fx['focex_x'] = os.path.expanduser(keyword(rest, 'FOCEX_X') or newest_focex())
+    fx['focex_x'] = os.path.expanduser(keyword(rest, 'FOCEX_X') or os.environ.get('FOCEX_X') or newest_focex())
     fx['data'] = os.path.expanduser(keyword(rest, 'DATA') or '')
     mode = (keyword(rest, 'MODE') or ('extract_only' if fx['data'] else 'from_scratch')).lower()
     if mode not in MODES:
@@ -315,9 +358,8 @@ def parse_instructions(path):
     pdir = os.path.expanduser(keyword(rest, 'PROJECT_DIR') or vagent.slugify(fx['project']))
     fx['project_dir'] = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), pdir))
     fx['species'] = (keyword(rest, 'SPECIES') or '').split()
-    fx['sc_snaps_x'] = os.path.expanduser(keyword(rest, 'SC_SNAPS_X') or first_file(
-        '~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'))
-    fx['read_outcar_x'] = os.path.expanduser(keyword(rest, 'READ_OUTCAR_X') or '~/ALADYN/bin/read_outcar.x')
+    fx['sc_snaps_x'] = os.path.expanduser(keyword(rest, 'SC_SNAPS_X') or default_sc_snaps())
+    fx['read_outcar_x'] = os.path.expanduser(keyword(rest, 'READ_OUTCAR_X') or default_read_outcar())
     # PROFILE: of the instruction file only; the default FOCEX_PROFILE (written to ~/.aladyn.env by ./configure on
     # a cluster) is applied at setup (init) after --profile, and the choice is kept in state.json: at run time
     # it must not replace the --profile given at setup (it did in 1.8-1.9: a --profile workstation test ran srun)
@@ -341,7 +383,7 @@ def parse_instructions(path):
     fx['tc_solver'] = keyword(rest, 'THERMACOND_SOLVER')
     if fx['tc_mesh'] and len(fx['tc_mesh']) != 3 or fx['tc_T'] and len(fx['tc_T']) != 3:
         sys.exit('THERMACOND_MESH needs 3 integers (n1 n2 n3), THERMACOND_T 3 numbers (Tmin Tmax nT)')
-    fx['thermacond_x'] = os.path.expanduser(keyword(rest, 'THERMACOND_X') or newest_tcond())
+    fx['thermacond_x'] = os.path.expanduser(keyword(rest, 'THERMACOND_X') or os.environ.get('THERMACOND_X') or newest_tcond())
     # where VASP and THERMACOND run: 'here' (the agent starts them) or 'external' (the agent writes the
     # inputs and stops as WAITING; aladyn-gui bundles them for a cluster, or submits them there, and the
     # agent continues when the outputs are in the folders)
@@ -392,9 +434,9 @@ def first_file(*paths):
 
 
 def newest_tcond():
-    """The newest MPI build ~/ALADYN/bin/tcond-<version>.x, else (no MPI build, e.g. no mpif90) the newest serial one,
+    """The newest MPI build tcond-<version>.x of aladyn_bin(), else (no MPI build, e.g. no mpif90) the newest serial one,
     tcond-<version>-serial.x. THERMACOND_X chooses another; a serial build runs on threads (is_serial_tcond)."""
-    c = sorted(glob.glob(os.path.expanduser('~/ALADYN/bin/tcond-[0-9]*.x')), key=os.path.getmtime)
+    c = sorted(glob.glob(os.path.join(aladyn_bin(), 'tcond-[0-9]*.x')), key=os.path.getmtime)
     mpi = [f for f in c if 'serial' not in os.path.basename(f)]
     if mpi or c:
         return (mpi or c)[-1]
@@ -405,7 +447,7 @@ def newest_tcond():
         ver = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M).group(1)
     except (OSError, AttributeError):
         ver = '2.3'
-    return f'~/ALADYN/bin/tcond-{ver}.x'
+    return os.path.join(aladyn_bin(), f'tcond-{ver}.x')
 
 
 def is_serial_tcond(exe):
@@ -414,13 +456,23 @@ def is_serial_tcond(exe):
 
 
 def newest_focex():
-    """The newest ~/ALADYN/bin/focex-<version>.x (the Makefile's since 8.19), else the newest
+    """The newest focex-<version>.x of aladyn_bin() (the Makefile's since 8.19), else the newest
     ~/BIN/v<version> (where 8.18 and earlier were installed)."""
-    for pat in ('~/ALADYN/bin/focex-[0-9]*.x', '~/BIN/v[0-9]*'):
+    for pat in (os.path.join(aladyn_bin(), 'focex-[0-9]*.x'), '~/BIN/v[0-9]*'):
         c = sorted(glob.glob(os.path.expanduser(pat)), key=os.path.getmtime)
         if c:
             return c[-1]
-    return '~/ALADYN/bin/focex-9.1.x'
+    return os.path.join(aladyn_bin(), 'focex-9.1.x')
+
+
+def default_sc_snaps():
+    """sc_snaps.x: SC_SNAPS_X of the environment, else the one in aladyn_bin(), else ~/BIN/sc_snaps.x."""
+    return os.environ.get('SC_SNAPS_X') or first_file(os.path.join(aladyn_bin(), 'sc_snaps.x'), '~/BIN/sc_snaps.x')
+
+
+def default_read_outcar():
+    """read_outcar.x: READ_OUTCAR_X of the environment, else the one in aladyn_bin()."""
+    return os.environ.get('READ_OUTCAR_X') or os.path.join(aladyn_bin(), 'read_outcar.x')
 
 
 # tags that fix the magnetic order and +U: given in any INCAR block they apply to every step (relax, SCF, DFPT,

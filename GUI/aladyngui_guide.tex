@@ -211,10 +211,10 @@ file), so this page is done once per computer; the GUI opens on page 2 afterward
 \medskip\noindent
 \begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
 \thead Field & Meaning (default) \\ \midrule
-VASP command & e.g.\ \cmd{vasp_std} or its full path (from VASP-Flow's \cmd{site.env} if there is one) \\
+VASP command & e.g.\ \cmd{vasp_std} or its full path (default: \cmd{VASP_STD} as \cmd{configure} found it, else VASP-Flow's \cmd{site.env}, else \cmd{vasp_std} on the PATH) \\
 VASP version & read from the binary; r$^2$SCAN needs VASP 6, so with VASP 5 the default functional is PBEsol \\
 MPI launcher, ranks & e.g.\ \cmd{mpirun -np}; ranks: the physical cores (not the hardware threads of Hyper-Threading) less 2 \\
-THERMACOND binary & the newest \cmd{~/ALADYN/bin/tcond-*.x} \\
+THERMACOND binary & the newest \cmd{tcond-*.x} of the folder \cmd{configure} installed the programs in (\cmd{ALADYN_BIN}; \cmd{~/ALADYN/bin}) \\
 LOBSTER binary & only for the LOBSTER option: \cmd{\$LOBSTER_X}, else \cmd{lobster} on the PATH; on the cluster
   its own field (\cmd{lobster} by default) \\
 \bottomrule
@@ -243,7 +243,7 @@ Submit & automatically when \cmd{sbatch} is found, or always make bundles \\
 \end{tabularx}
 
 \paragraph{For both.} The POTCAR library (\cmd{VASP_POTCAR_DIR}), and the FOCEX, SC-SNAPS and
-\cmd{read_outcar.x} binaries where the GUI runs (found in \cmd{~/ALADYN/bin}).
+\cmd{read_outcar.x} binaries where the GUI runs. The defaults of this page are what \cmd{configure} wrote into \cmd{~/.aladyn.env} and \cmd{~/.focex-agent.env} (POTCAR library, VASP, MPI launcher, and \cmd{ALADYN_BIN}, the folder of the programs, where the newest \cmd{focex-*.x} is taken); the GUI reads these files itself, whatever shell started it. Once the page is saved, its own file is used.
 
 % ============================================================
 \section{Page 2: Calculation}\label{sec:calc}

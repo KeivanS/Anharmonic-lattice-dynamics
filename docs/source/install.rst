@@ -74,7 +74,7 @@ POTCARs, VASP, gnuplot; ``--no-agent`` skips them). It writes (the previous vers
   top-level ``make`` passes these to every part.
 * ``~/.aladyn.env``: on a cluster the ``module load`` line (the modules loaded when ``configure`` ran,
   and those it loaded itself: the module of ``~/myenv``'s Python, found from ``~/myenv/pyvenv.cfg``,
-  and gnuplot if its module has the ``pdfcairo`` terminal the plots use), ``PATH`` with ``DESTDIR``, ``OMPI_FC`` and ``SDKROOT`` (macOS), ``FOCEX_PROFILE``
+  and gnuplot if its module has the ``pdfcairo`` terminal the plots use), ``PATH`` with ``DESTDIR``, ``ALADYN_BIN`` (= ``DESTDIR``: where the agent and aladyn-gui look for the programs), ``OMPI_FC`` and ``SDKROOT`` (macOS), ``FOCEX_PROFILE``
   (cluster), and it reads ``~/.focex-agent.env`` (:ref:`focex-configure`).
 * with ``--install``: one line at the end of ``~/.bashrc`` (Linux), ``~/.bash_profile`` (macOS with bash)
   or ``~/.zshrc`` that reads ``~/.aladyn.env``, never twice (a separate older line for
@@ -306,7 +306,9 @@ It looks at, in this order: the computer (operating system, processor, cores, Sl
 ``read_outcar.x`` binaries, Python with numpy, spglib and pymatgen, VASP-Flow, the POTCAR library,
 ``vasp_std`` (one whose libraries are missing, ``ldd ... not found``, is rejected), MPI and ``gnuplot``.
 It then writes the settings to ``~/.focex-agent.env`` (``VASP_POTCAR_DIR``, ``VASP_STD``, ``MPI_LAUNCH``,
-``VASP_FLOW_DIR``, ``~/ALADYN/bin`` and the Python environment's ``bin`` at the front of ``PATH``) and checks
+``VASP_FLOW_DIR``, ``ALADYN_BIN`` = the folder of the programs, ``LOBSTER_X`` if ``lobster`` is found,
+``~/ALADYN/bin`` and the Python environment's ``bin`` at the front of ``PATH``; the agent and aladyn-gui read
+the ``export`` lines of this file and of ``~/.aladyn.env`` themselves, so their defaults are right in any shell) and checks
 them by building a POTCAR with VASP-Flow's own functions and by starting ``focex-agent.py
 --version``. It ends with ``Ready`` and the number of warnings. When the search finds the wrong
 program or nothing, tell it where to look:

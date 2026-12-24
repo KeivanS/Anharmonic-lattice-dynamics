@@ -75,10 +75,15 @@ BIN=$(expand "${BIN:-~/ALADYN/bin}")
 FOCEX_X=$(ls -t "$BIN"/focex-[0-9]*.x 2>/dev/null | head -1)
 if [ -n "$FOCEX_X" ]; then ok "FOCEX: $FOCEX_X (the newest; the agent takes the same)"
 else fail "no focex-*.x in $BIN" "cd $REPO && make focex sc_snaps"; fi
+# THERMACOND: the newest MPI build, else the newest serial one (as the agent's newest_tcond); optional
+TCOND_X=$(ls -t "$BIN"/tcond-[0-9]*.x 2>/dev/null | grep -v serial | head -1)
+[ -z "$TCOND_X" ] && TCOND_X=$(ls -t "$BIN"/tcond-[0-9]*.x 2>/dev/null | head -1)
+LOBSTER=${LOBSTER_X:-$(command -v lobster 2>/dev/null)}
+[ -n "$LOBSTER" ] && ok "LOBSTER: $LOBSTER"
 for x in sc_snaps.x read_outcar.x; do
     if [ -x "$BIN/$x" ]; then ok "$x: $BIN/$x"; else fail "$x not in $BIN" "cd $REPO && make focex sc_snaps"; fi
 done
-if ls "$BIN"/tcond-[0-9]*.x >/dev/null 2>&1; then ok "THERMACOND: $(ls -t "$BIN"/tcond-[0-9]*.x | grep -v serial | head -1)"
+if [ -n "$TCOND_X" ]; then ok "THERMACOND: $TCOND_X"
 else warn "no THERMACOND in $BIN (needed only for THERMACOND_JOB 1-3)" "cd $REPO && make thermacond"; fi
 case ":$PATH:" in *":$BIN:"*) INPATH=1 ;; *) INPATH=0 ;; esac
 
@@ -212,6 +217,13 @@ head_ "8. Settings written to $ENVFILE"
     [ -n "$VVER" ] && echo "export VASP_VERSION=\"$VVER\"   # the agent warns when a FUNCTIONAL needs a newer VASP"
     [ -n "$MPI_LAUNCH" ] && echo "export MPI_LAUNCH=\"$MPI_LAUNCH\""
     [ -n "$VF" ] && echo "export VASP_FLOW_DIR=\"$VF\""
+    # the programs: the agent and aladyn-gui read these lines from this file (focex-agent.py configured_env)
+    echo "export ALADYN_BIN=\"$BIN\"   # folder of the ALADYN programs; the agent and aladyn-gui take the newest focex-*.x, tcond-*.x there"
+    for x in "$FOCEX_X" "$TCOND_X" "$BIN/sc_snaps.x" "$BIN/read_outcar.x"; do
+        [ -n "$x" ] && [ -x "$x" ] && echo "#   found: $x"
+    done
+    echo "# to use one particular build: export FOCEX_X=..., THERMACOND_X=..., SC_SNAPS_X=..., READ_OUTCAR_X=... (lines added here are read)"
+    [ -n "$LOBSTER" ] && echo "export LOBSTER_X=\"$LOBSTER\"   # LOBSTER (ELECTRONIC: lobster)"
     echo "case \":\$PATH:\" in *\":$BIN:\"*) ;; *) export PATH=\"$BIN:\$PATH\" ;; esac   # focex-agent, focex-diagnose"
     if [ -n "$PY" ]; then
         echo "# Python for the agent: $PY"

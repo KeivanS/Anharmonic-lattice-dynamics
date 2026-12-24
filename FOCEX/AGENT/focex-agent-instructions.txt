@@ -63,7 +63,7 @@ THERMACOND_JOB: 0           # 0: no THERMACOND (FOCEX already gives bands, DOS, 
 # THERMACOND_SOLVER: 0       # line 9: job 2: 0 GMRES, 1 SVD; job 3: 2 GMRES (recommended), 0 iteration
 
 # ── programs (defaults shown) ──
-# FOCEX_X: ~/ALADYN/bin/focex-9.1.x    # default: the newest ~/ALADYN/bin/focex-*.x
+# FOCEX_X: ~/ALADYN/bin/focex-9.1.x    # default: the newest focex-*.x of ALADYN_BIN (configure; ~/ALADYN/bin)
 # SC_SNAPS_X: ~/ALADYN/bin/sc_snaps.x   # (else ~/BIN/sc_snaps.x)
 # READ_OUTCAR_X: ~/ALADYN/bin/read_outcar.x
 # THERMACOND_X: ~/ALADYN/bin/tcond-2.0.x   # default: the newest ~/ALADYN/bin/tcond-*.x (MPI build)

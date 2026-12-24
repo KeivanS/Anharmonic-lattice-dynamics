@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.17 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.18 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -344,9 +344,13 @@ VASP-Flow, the POTCAR library (\cmd{VASP_POTCAR_DIR}, else folders named \cmd{po
 \begin{itemize}\itemsep0pt
 \item \cmd{make.local}: compilers, \cmd{DESTDIR} (\cmd{~/ALADYN/bin}) and \cmd{PYTHON} for the Makefiles;
 \item \cmd{~/.aladyn.env}: the \cmd{module load} line (cluster), \cmd{~/ALADYN/bin} in \cmd{PATH},
-  \cmd{FOCEX_PROFILE} (cluster), and it reads \cmd{~/.focex-agent.env};
+  \cmd{ALADYN_BIN} (the folder of the programs), \cmd{FOCEX_PROFILE} (cluster), and it reads \cmd{~/.focex-agent.env};
 \item \cmd{~/.focex-agent.env}: \cmd{VASP_POTCAR_DIR}, \cmd{VASP_STD} (workstation), \cmd{MPI_LAUNCH},
-  \cmd{VASP_FLOW_DIR}, and \cmd{~/myenv/bin} at the front of \cmd{PATH};
+  \cmd{VASP_FLOW_DIR}, \cmd{ALADYN_BIN}, \cmd{LOBSTER_X} (if LOBSTER is found), and \cmd{~/myenv/bin} at the
+  front of \cmd{PATH}. The agent and aladyn-gui read these two files themselves, so the settings hold also in a
+  shell that never read them (a variable set in the environment wins); they take the newest \cmd{focex-*.x} and
+  \cmd{tcond-*.x} of \cmd{ALADYN_BIN}; a line \cmd{export FOCEX_X=...} (\cmd{THERMACOND_X}, \cmd{SC_SNAPS_X},
+  \cmd{READ_OUTCAR_X}) added there names one particular program;
 \item one line at the end of \cmd{~/.bashrc} (Linux), \cmd{~/.bash_profile} (Mac with bash) or
   \cmd{~/.zshrc} (zsh) that reads \cmd{~/.aladyn.env}; never twice;
 \item the launchers \cmd{focex-agent}, \cmd{focex-diagnose}, \cmd{aladyn-gui}, \cmd{allplots},
@@ -401,7 +405,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.17
+focex-agent --version                 # prints: focex-agent 1.18
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -1321,6 +1325,11 @@ the Progress page (``Other fits of the same data'').
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.18] 2026-12-24: \cmd{configure} writes the folder of the programs (\cmd{ALADYN_BIN}; \cmd{LOBSTER_X}
+  when LOBSTER is found) next to the POTCAR library and VASP in \cmd{~/.focex-agent.env} and
+  \cmd{~/.aladyn.env}; the agent and aladyn-gui read these files themselves and look for FOCEX, THERMACOND,
+  SC-SNAPS and \cmd{read_outcar.x} in that folder (it was always \cmd{~/ALADYN/bin}); \cmd{FOCEX_X},
+  \cmd{SC_SNAPS_X}, \cmd{READ_OUTCAR_X}, \cmd{THERMACOND_X} are also taken from the environment.
 \item[1.17] 2026-12-17: THERMACOND runs at 50 to 1000\,K in steps of 50\,K unless \cmd{THERMACOND_T}
   is given (it took the temperature line of FOCEX, which starts at 0\,K, where THERMACOND stops).
 \item[1.16] 2026-12-16: the exact k-mesh rule of 1.14 is the recommendation and the default, no

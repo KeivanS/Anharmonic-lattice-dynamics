@@ -159,9 +159,12 @@ def default_ranks():
 
 
 def system_defaults():
+    """The System page before its first Save. Each value: the environment, which the agent (fa.configured_env, at
+    import) has completed from the files ./configure wrote (~/.aladyn.env, ~/.focex-agent.env: POTCARs, VASP, MPI
+    launcher, VASP-Flow, SLURM profile, ALADYN_BIN = where make installed the programs); then VASP-Flow's site.env;
+    then PATH. FOCEX and THERMACOND: the newest build in ALADYN_BIN unless FOCEX_X / THERMACOND_X is set."""
     se = site_env()
     env = lambda k, d='': os.environ.get(k) or se.get(k) or d
-    first = lambda *p: fa.first_file(*p)
     h = dict(bd.HPC_DEFAULTS)
     h.update(bd.profile_hpc())
     return {
@@ -171,10 +174,10 @@ def system_defaults():
         'vasp_version': '',                     # '' = read from the VASP binary
         'mpi_launch': env('MPI_LAUNCH', 'mpirun -np'),
         'ranks': default_ranks(),
-        'focex_x': fa.newest_focex(),
-        'sc_snaps_x': first('~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'),
-        'read_outcar_x': '~/ALADYN/bin/read_outcar.x',
-        'tcond_x': fa.newest_tcond(),
+        'focex_x': env('FOCEX_X') or fa.newest_focex(),
+        'sc_snaps_x': fa.default_sc_snaps(),
+        'read_outcar_x': fa.default_read_outcar(),
+        'tcond_x': env('THERMACOND_X') or fa.newest_tcond(),
         'lobster_x': env('LOBSTER_X') or shutil.which('lobster') or '',
         'submit': 'auto',                       # auto: sbatch here when it exists, else bundles; bundle: always
         'slurm': h,
