@@ -305,6 +305,26 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   wMove/wSum, review card w_sum + w_notes) and 'all'; localStorage aladyn_layout. Page tests without Chrome: PyQt5
   QtWebEngine of anaconda, offscreen (QT_QPA_PLATFORM=offscreen, runJavaScript + grab) against a scratch GUI on
   another port.
+- aladyn-gui 0.6 (2026-12-23, user's list of 7 suggestions for a first-time user + the split):
+  - The page is no longer a string in aladyn-gui.py: GUI/templates/index.html, GUI/static/aladyn-gui.css, aladyn-gui.js
+    (index() fills __WORKDIR__, __VERSION__, __STAMP__ = version + mtimes, so the browser never keeps an old copy;
+    Flask gets the two folders by GUI_DIR). Checked: the page served after the split = before, byte for byte.
+  - Goal cards named by the result, programs in small print (GOALS, WNAMES in the js); section 4 shows supercell,
+    snapshots, s_kadv and a recommendation (fxRec); everything else in <details id=d_fxadv> "Advanced settings", opened
+    when a value differs from SYS.defaults, by layout 'all' and by the k-mesh confirmation. Review: wPlan() = "This will
+    run" (N snapshots = N + 1 supercell runs, + sym_000 unless R2SCAN or a SNAPS_START line) + "Where".
+  - status(): 'verdict' = interpret_fit (limits from the programs: w2min -10, fit error 5 % = fit_diagnostics eps_model,
+    eq/unk 1/0.3 = pm_max, wmax 2500) and 'recovery' = recovery(task, message) for a failed step (what, next, retry
+    label, wstep); action 'diagnose' runs diagnose.py and returns its report. The log tabs are in <details id=g_tech>.
+  - Cards, tabs, wizard steps, page links and the Files / Run-again links are <button>; aria-pressed follows the class
+    'on' through one MutationObserver (pressSync). Layout tab "All on one page" -> "Advanced: show all settings".
+  - Page tests here (no Chrome, no PyQt5 on this Mac since anaconda went): jsdom 22 under node 18 against a scratch
+    server (page script run, DOM read) and headless Firefox screenshots (an <img> served 8 s late holds the load event
+    until the injected script has run). Scratch only; guitest.py workstation, fail_then_fix, kmesh, stepfiles pass.
+  - Manuals of 0.6 (user: new names, so that the old ones stay available): GUI/aladyngui_guide.tex (full, from
+    aladyngui_manual.tex) and GUI/aladyngui_quickstart.tex (short, from the user's aladyngui_manual_simple.tex);
+    aladyngui_manual.* and aladyngui_manual_simple.* stay as they were at 0.5. With docs/source/aladyngui.rst:
+    change all three.
 - focex-agent 1.17 (2026-12-17, user): THERMACOND's latdyn.params line 6 is `50 1000 20` (TC_T_DEFAULT) unless
   THERMACOND_T is given; FOCEX's line 6 (dense, from 0 K, for the thermodynamics) stays in 05_focex. Before, 07_thermacond
   inherited `0 900 31` and THERMACOND stopped at T = 0 ("ERROR in N_BE: t=<0").

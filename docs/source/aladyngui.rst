@@ -3,12 +3,13 @@
 ALADYN GUI: the whole calculation in a browser
 ==============================================
 
-``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.2, 2026-12-08) sets up and runs a calculation from a
+``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.6, 2026-12-23) sets up and runs a calculation from a
 POSCAR to phonons and the thermal conductivity: VASP relaxation, SCF and Born charges, SC-SNAPS snapshots,
 the supercell VASP runs, FOCEX and THERMACOND. Underneath it is the FOCEX agent (:doc:`runfocexagent`):
 each project is an agent project folder, and the GUI writes its instruction file and runs its tasks.
 
-The user's guide, step by step: ``GUI/aladyngui_manual.pdf`` in the repository.
+The user's guides in the repository: ``GUI/aladyngui_quickstart.pdf`` (a first calculation) and
+``GUI/aladyngui_guide.pdf`` (every field and file).
 
 Starting it
 -----------
@@ -50,13 +51,16 @@ The page checks each item (found / not found) before you go on.
 **2 Calculation**: the sections below, in one of two layouts chosen with the switch *Layout of this page* at
 the top (remembered by the browser):
 
-* **Step by step** (the default): one section at a time -- Project and structure, VASP, What to compute,
-  FOCEX, THERMACOND, Review and start -- with the steps listed at the top (they can be clicked) and
-  **Back** / **Next** at the bottom. The FOCEX and THERMACOND steps appear only when the choice of step 3
-  needs them. A new project needs a name and a POSCAR that could be read before step 1 can be left. The
-  last step lists what will be saved and run, each line with a *change* link to its step, and shows the
+* **Step by step (recommended)** (the default): one section at a time -- Project and structure, VASP, What
+  to compute, Supercell and snapshots, Thermal conductivity, Review and start -- with the steps listed at the
+  top (they can be clicked) and **Back** / **Next** at the bottom. Steps 4 and 5 appear only when the choice
+  of step 3 needs them. A new project needs a name and a POSCAR that could be read before step 1 can be left.
+  The last step first says in plain words what will run and where (*This will run*: the relaxation, the SCF,
+  the DFPT if any, the number of supercell VASP jobs, the fit, THERMACOND; *Where*: this computer, SLURM jobs,
+  or bundles), then lists what will be saved, each line with a *change* link to its step, and shows the
   notes of the last Save. **Save** is on every step, **Save and start** on the last one.
-* **All on one page**: all sections one below the other, as in versions up to 0.4.
+* **Advanced: show all settings**: all sections one below the other, with the advanced settings of section 4
+  open.
 
 The sections:
 
@@ -79,18 +83,20 @@ The sections:
    plots on the SCF of the relaxed cell, after DFPT, in ``08_bands`` to ``11_lobster``; the PDFs appear with
    the results. With HSE06 only the ELF runs. Steps ticked after the others are done run at the next
    Continue.
-3. *What to compute*: FOCEX, FOCEX + THERMACOND (this switches the cubic force constants on), or DFT only
-   (relaxation, SCF, DFPT and the electronic-structure steps, no phonons: ``STOP_AFTER: electronic``; sections
-   4 and 5 are hidden). Choosing FOCEX later goes on to the phonons from where the run stopped.
-4. *FOCEX*: the supercell (small or large, shown with its size and face distance, or your 9 integers), the
-   number of snapshots (suggested from the supercell size and the force-constant ranks: about 15000
-   force components for harmonic + cubic, 10 to 100 snapshots), the displacements (rms target or
-   temperature), the force-constant ranks and shells, and the five FOCEX input files, editable. Under
-   "VASP of the supercell runs": their INCAR tags and their KPOINTS. The KPOINTS box shows the Gamma mesh the
+3. *What to compute*: three cards, each with the programs it runs in small print: *Phonons and thermodynamic
+   properties* (FOCEX), *Thermal conductivity (slower; needs more calculations)* (FOCEX + THERMACOND; this
+   switches the cubic force constants on), or *Electronic structure only (no phonons)* (DFT only: relaxation, SCF, DFPT and the electronic-structure steps, no phonons: ``STOP_AFTER: electronic``; sections
+   4 and 5 are hidden). Choosing the phonons later goes on to the phonons from where the run stopped.
+4. *Supercell and snapshots* (FOCEX): the supercell (small or large, shown with its size and face distance, or
+   your 9 integers) and the number of snapshots (suggested from the supercell size and the force-constant
+   ranks: about 15000 force components for harmonic + cubic, 10 to 100 snapshots), with a recommendation in
+   plain words. Under *Advanced settings* (closed unless one of them differs from its default): the
+   force-constant ranks and shells, the FC2 range, the displacements (rms target or temperature), and the five
+   FOCEX input files, editable. Also there, under "VASP of the supercell runs": their INCAR tags and their KPOINTS. The KPOINTS box shows the Gamma mesh the
    supercells get: by default the one with exactly the k-points of the mesh of the relaxation and SCF (see
    "The k-mesh and the supercell" below); edit it to use your own (another mesh is warned about and must be
    confirmed).
-5. *THERMACOND*: RTA + iterative or direct solution, or linewidths only. The q mesh (shown: about 1000
+5. *Thermal conductivity* (THERMACOND): RTA + iterative or direct solution, or linewidths only. The q mesh (shown: about 1000
    k-points per atom), the temperatures (Tmin Tmax number, shown: 50 1000 20) and the solver of the full
    solution, a menu that follows the choice: iterative (0, default) or matrix-free GMRES (2) for the iterative
    job; GMRES on the full collision matrix (0, default) or SVD (1) for the direct one; none for linewidths.
@@ -103,9 +109,18 @@ change the inputs on the page. Every file whose content a save changes is named 
 locked; changing the relaxation settings before the relaxation has run writes its inputs again and moves
 the old outputs to ``01_relax/previous_<k>/``.
 
-**3 Progress and results**: the steps with their status and messages, the output of the run, ``report.log``,
-the instruction file, the results (fit error, equations/unknowns, highest frequency, lowest omega^2, band
-gap, Born charges), the PDF plots and the snapshot histograms.
+**3 Progress and results**: the steps with their status and messages, and the results. The results start with
+what the fit means, one line each: *No imaginary modes detected* (lowest omega^2 on the band path >= -10
+(1/cm)^2) or *Review: imaginary mode found*; *The model reproduces the VASP forces* (fit error up to 5 %) or
+*Review: fit error*; *Enough data for the fit* (at least 3.3 force equations per unknown) or *More snapshots
+may be needed*; *Review: highest frequency* above 2500 1/cm. Then the space group, band gap and Born charges,
+the numbers of the fit under *Technical details of the fit*, the PDF plots and the snapshot histograms. The
+output of the run, ``report.log`` and the instruction file are under *Technical details*, closed at first.
+
+When a step failed the banner shows *What failed* (the step and its message) and the *Likely next step*, with
+the buttons **Retry this step** (for the supercell runs: **Retry the snapshots that did not finish**), **Open
+diagnostics** (runs the agent's ``diagnose.py`` and shows its report) and **Go to the settings of this
+step**.
 
 *Editing the files of a step.* Each step with input files has a link **Files**, each finished or failed step
 a link **Run again from here**. **Files** opens the real files of the run folder (INCAR, KPOINTS, POSCAR and

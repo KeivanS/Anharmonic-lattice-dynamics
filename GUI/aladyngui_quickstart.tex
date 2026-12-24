@@ -1,0 +1,377 @@
+\documentclass[11pt,a4paper]{scrartcl}
+\usepackage[margin=1in,top=1.1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usepackage{tcolorbox}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{scrlayer-scrpage}
+\usepackage[colorlinks=true,linkcolor=mainblue,urlcolor=accentblue,
+            citecolor=mainblue,pdfborder={0 0 0}]{hyperref}
+
+\definecolor{mainblue}   {RGB}{  0,  74, 153}
+\definecolor{accentblue} {RGB}{ 30, 120, 210}
+\definecolor{lightblue}  {RGB}{210, 228, 255}
+\definecolor{dftgreen}   {RGB}{226, 242, 226}
+\definecolor{fxorange}   {RGB}{255, 236, 214}
+\definecolor{notebg}     {RGB}{255, 250, 225}
+\definecolor{notebar}    {RGB}{200, 130,   0}
+
+\setkomafont{section}      {\color{mainblue}\large\bfseries}
+\setkomafont{subsection}   {\color{mainblue}\normalsize\bfseries}
+\pagestyle{scrheadings}
+\clearpairofpagestyles
+\ohead{\small\textcolor{mainblue!60!black}{ALADYN GUI --- Quick start}}
+\ihead{\small\textcolor{mainblue!60!black}{\headmark}}
+\cfoot{\pagemark}
+\addtokomafont{pageheadfoot}{\normalfont\small}
+\setlength{\emergencystretch}{3em}
+
+\newcommand{\thead}{\rowcolor{lightblue}}
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\btn}[1]{\fcolorbox{mainblue}{lightblue!40}{\small\textsf{#1}}}
+\newtcolorbox{keypoint}{colback=lightblue!35,colframe=mainblue,boxrule=0.8pt,
+  arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+\newtcolorbox{warnbox}{colback=notebg,colframe=notebar,boxrule=0.8pt,
+  arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+
+\title{%
+  \vspace*{-10pt}{\color{mainblue}\rule{\linewidth}{2pt}}\\[8pt]%
+  \textbf{\Huge ALADYN GUI}\\[4pt]\large A simple guide to your first phonon calculation\\[6pt]%
+  \normalsize From a POSCAR to force constants, phonons, and thermal conductivity\\[6pt]%
+  {\color{mainblue}\rule{\linewidth}{0.5pt}}}
+\author{Keivan Esfarjani}
+\date{v0.6 \(\cdot\) December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+
+\begin{document}
+\maketitle
+
+\begin{keypoint}
+\textbf{Start here.} For a first calculation, use the \emph{Step by step (recommended)} layout, accept the suggested
+supercell and snapshot count, and leave advanced input files unchanged. You need a reasonable
+primitive-cell \cmd{POSCAR} and a working VASP setup. The GUI prepares and follows the remaining jobs.
+\end{keypoint}
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{What the GUI does}
+% ============================================================
+The ALADYN GUI leads you through a lattice-dynamics calculation in a web browser. It relaxes the crystal,
+runs VASP for a set of displaced supercells, fits a force model to the VASP forces, and makes phonon plots.
+If requested, it then calculates phonon scattering and lattice thermal conductivity.
+
+\begin{center}
+\begin{tikzpicture}[node distance=2.7mm and 2.4mm, every node/.style={font=\footnotesize},
+  s/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, text width=20mm},
+  d/.style={s, fill=dftgreen}, f/.style={s, fill=fxorange}, l/.style={s, fill=lightblue!50},
+  a/.style={-{Stealth[length=2mm]}, thick, mainblue}]
+  \node[l] (p) {Your\\\cmd{POSCAR}};
+  \node[d, right=of p] (r) {Relaxed\\crystal};
+  \node[d, right=of r] (v) {VASP forces for\\displaced supercells};
+  \node[f, right=of v] (f) {FOCEX\\force constants\\and phonons};
+  \node[f, right=of f] (t) {THERMA-\\COND\\thermal conductivity};
+  \foreach \i/\j in {p/r,r/v,v/f,f/t} \draw[a] (\i) -- (\j);
+\end{tikzpicture}
+\end{center}
+
+\begin{tabularx}{\dimexpr\linewidth-11pt\relax}{@{}>{\bfseries}p{0.26\linewidth}X@{}}
+\thead You choose & The GUI does the rest \\ \midrule
+Calculation goal & Runs the appropriate stages in order and stops if a stage fails. \\
+Structure and DFT settings & Writes VASP inputs, including the POTCAR and supercell inputs. \\
+Supercell and snapshots & Creates displaced structures, starts VASP jobs, and collects usable forces. \\
+Run location & Runs locally, submits SLURM jobs, or makes a bundle for a separate cluster. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{What you receive}
+\begin{description}
+\item[Phonons and thermodynamic properties (FOCEX)] Harmonic and cubic force constants, phonon bands and density of states, mode Gr\"uneisen parameters,
+elastic constants, and thermodynamic quantities. Choose this for a standard phonon calculation.
+\item[Thermal conductivity (FOCEX + THERMACOND)] Everything from FOCEX, plus phonon linewidths,
+scattering rates, and lattice thermal conductivity. It is slower and needs more calculations. Choose this only when you need transport properties.
+\item[Electronic structure only (DFT only)] Relaxation, SCF, DFPT, and any selected electronic-structure plots. This is useful for
+checking the DFT setup before creating supercells; it does not calculate phonons.
+\end{description}
+
+\begin{warnbox}
+\textbf{A completed run is not automatically a converged physical result.} Before reporting a result,
+check relaxation and electronic convergence, the force-constant fit, and convergence with supercell size,
+snapshot count, and q mesh. Ask an experienced collaborator for help when the material or result is new.
+\end{warnbox}
+
+% ============================================================
+\section{Before your first run}
+% ============================================================
+You need the following from yourself or the person who installed ALADYN:
+
+\begin{itemize}
+\item a primitive-cell \cmd{POSCAR};
+\item a working VASP executable and POTCAR library;
+\item the ALADYN programs (FOCEX, SC-SNAPS, and THERMACOND) already built; and
+\item either a workstation or the SLURM details for your cluster.
+\end{itemize}
+
+The GUI is installed with the ALADYN repository. On a configured computer, start it with:
+
+\begin{keypoint}
+\centering\cmd{aladyngui}
+\end{keypoint}
+
+It opens \url{http://localhost:5070}. Keep the terminal open while you use the GUI. If it does not open a
+browser automatically, open that address yourself.
+
+\subsection{First-time setup: System}
+The System page is normally completed once per computer. Choose the card that matches where calculations
+will run, fill in the requested paths or SLURM settings, and click \btn{Save and go on \(\rightarrow\)}.
+The page checks whether required programs can be found.
+
+\begin{tabularx}{\dimexpr\linewidth-11pt\relax}{@{}>{\bfseries}p{0.28\linewidth}X@{}}
+\thead Choose & Use it when \\ \midrule
+This workstation & VASP and ALADYN programs run on the same computer as the GUI. Give the VASP command,
+MPI launcher, number of ranks, and THERMACOND binary. \\
+HPC cluster (SLURM) & VASP or THERMACOND runs through SLURM. Give the account, partition, resources,
+commands, and any \cmd{module load} lines required at your site. \\
+\bottomrule
+\end{tabularx}
+
+If a check says that a program is not found, do not start a calculation yet. Correct the path, load the
+required module, or ask the person who maintains the installation.
+
+% ============================================================
+\section{Your first calculation}
+% ============================================================
+On the Calculation page, choose \emph{a new project} in the \emph{Open} menu and keep the \emph{Step by step
+(recommended)} layout selected. It is the
+safest way to make a first project because every choice is reviewed before a run begins.
+
+\subsection{1. Project and structure}
+Give the project a clear name and choose or paste a \cmd{POSCAR}. The GUI shows the formula, space group,
+and cell information. The project folder must be empty; the GUI does not overwrite an existing calculation.
+
+Tick \emph{Already relaxed} only if this exact structure was relaxed with the same VASP settings you will
+use here. Otherwise let the GUI relax it. Force constants describe small vibrations around this equilibrium
+structure, so a consistent relaxation matters.
+
+\subsection{2. VASP settings}
+For a first run, use the recommended functional, accuracy, and k mesh unless your project has an established
+DFT protocol. The k mesh applies to the relaxation and SCF calculation. The supercell mesh is then chosen
+to stay consistent with it.
+
+For an insulating polar crystal, leave the Born-charge choice at its standard setting. The GUI uses DFPT
+when appropriate. Choose \emph{None} only when long-range electrostatic corrections are not wanted, or
+\emph{I give them} only when you have trusted dielectric and Born-charge data.
+
+The \emph{INCAR and KPOINTS} panel is for experienced users. You may add material-specific settings such
+as spin polarization or Hubbard \(U\), but avoid changing generated tags casually. The GUI keeps lines you
+edit as your own settings.
+
+\subsection{3. Choose the calculation goal}
+Choose one card:
+
+\begin{itemize}
+\item \textbf{Phonons and thermodynamic properties} (FOCEX) for phonon properties and force constants.
+\item \textbf{Thermal conductivity} (FOCEX + THERMACOND) for lattice thermal conductivity. It is slower and
+needs more calculations.
+\item \textbf{Electronic structure only} (DFT only) to relax and check electronic properties without
+generating phonons.
+\end{itemize}
+
+Steps 4 and 5 appear only when they are needed.
+
+\subsection{4. Supercell and snapshots}
+A \emph{supercell} is a larger periodic copy of the primitive cell. A \emph{snapshot} is one version of
+that supercell in which atoms have been moved slightly. VASP calculates forces for every snapshot. FOCEX
+uses the displacements and forces to find the force constants.
+
+The step shows only the supercell and the number of snapshots, with a recommendation in plain words. For a
+first calculation, choose the \emph{small} supercell and use the suggested number of snapshots. The suggestions are based on the number of force
+components available for the fit. A transport calculation needs more snapshots than a harmonic-only fit.
+
+\begin{keypoint}
+\textbf{Leave \emph{Advanced settings} closed for the first run.} It holds the force-constant ranks and
+ranges, the displacement size, the \cmd{KPOINTS} and \cmd{INCAR} of the supercell runs, the FOCEX input files,
+and the checkbox that keeps the supercell k mesh on exactly the k-points of the primitive-cell mesh (ticked
+by default: primitive-cell and supercell forces then stay consistent). If you choose a custom supercell or
+\cmd{KPOINTS} file, read its warning and confirm it only when you understand it.
+\end{keypoint}
+
+The default fits harmonic and cubic force constants; the cubic ones are needed for scattering and thermal
+conductivity. Quartic fits are advanced calculations that require substantially more data and validation.
+
+\subsection{5. Thermal conductivity (THERMACOND)}
+This section appears only for the \emph{Thermal conductivity} card. Keep the initial q mesh, temperature range, and
+solver defaults unless you are repeating a converged calculation. The q mesh controls how finely the phonon
+Brillouin zone is sampled; it must be converged before quoting a thermal conductivity.
+
+\subsection{6. Review and start}
+The final step first says in plain words what will run and where, for example one relaxation, one SCF, a
+DFPT calculation if the SCF shows a band gap, and the number of displaced-supercell VASP jobs. Below it, it
+lists the structure, DFT settings, supercell, snapshot count, force-constant rank, and run location. Use a \emph{change} link to correct anything. Then click \btn{Save and start \(\triangleright\)}.
+\btn{Save} stores settings without starting calculations.
+
+% ============================================================
+\section{Follow the run and read the results}
+% ============================================================
+The Progress and results page shows the current stage, its latest message, and buttons that are valid for
+that stage. Usually you only need to wait. On a cluster, the GUI checks submitted jobs regularly; use
+\btn{Check now} if you know the jobs have just finished.
+
+\begin{tabularx}{\dimexpr\linewidth-11pt\relax}{@{}>{\bfseries}p{0.27\linewidth}X@{}}
+\thead If the banner says & Do this \\ \midrule
+Ready to start & Click \btn{Start \(\triangleright\)} or return to Settings. \\
+Running & Let the current stage finish. Use \btn{Stop} only when you intend to pause the workflow. \\
+Waiting for cluster jobs & Keep the GUI running (the browser page may be closed); it checks the queue every 30\,s. Or click \btn{Check now} after the scheduler jobs disappear. \\
+Inputs ready, stopped & Correct settings if needed, then click \btn{Continue \(\triangleright\)}. \\
+A step failed & Read \emph{What failed} and \emph{Likely next step}. \btn{Open diagnostics} explains the
+cause; correct it, then click \btn{Retry this step \(\triangleright\)}. \\
+Done & Inspect results and plots before treating the calculation as final. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{What the Results card tells you}
+When the fit is done, the Results card starts with short verdicts, green when fine and amber when you should
+look closer:
+
+\begin{tabularx}{\dimexpr\linewidth-11pt\relax}{@{}>{\bfseries}p{0.40\linewidth}X@{}}
+\thead Verdict & Meaning \\ \midrule
+No imaginary modes detected & The phonon frequencies on the band path are real. \\
+Review: imaginary mode found & Look at the band plot. The structure may be unstable, the relaxation not
+converged, the snapshots too few, or the force-constant range unsuited to the supercell. \\
+The model reproduces the VASP forces & The fit error is at most 5\,\%. \\
+Review: fit error & Above 5\,\%: the model is incomplete or the forces are noisy. \\
+Enough data for the fit & At least about 3.3 force equations per unknown. \\
+More snapshots may be needed & Fewer than that. Raise the number of snapshots; only the new ones are run. \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+The numbers behind the verdicts are under \emph{Technical details of the fit}; the output of the run,
+\cmd{report.log} and the instruction file are under \emph{Technical details}.
+
+\subsection{A quick results checklist}
+\begin{enumerate}
+\item \textbf{Relaxation and VASP jobs:} all required stages finished and electronic iterations converged.
+\item \textbf{Supercell data:} every snapshot used by the fit completed and passed collection checks.
+\item \textbf{FOCEX fit:} inspect fit error and the number of equations versus unknowns. A fit with too little
+data is not reliable merely because it completed.
+\item \textbf{Phonons:} inspect band and density-of-states plots. Significant imaginary modes can signal an
+unstable structure, inadequate relaxation, insufficient sampling, or an unsuitable force-constant model.
+\item \textbf{THERMACOND:} inspect conductivity versus temperature and repeat with denser q meshes, larger
+supercells, or more snapshots until the result is stable for your purpose.
+\end{enumerate}
+
+The page also keeps PDF plots and displacement histograms. They are useful records when you compare calculations.
+
+% ============================================================
+\section{Where calculations run}
+% ============================================================
+\subsection{All programs on the workstation}
+The GUI runs VASP, FOCEX, plotting, and THERMACOND one stage at a time on the computer where the GUI is
+running. This is the simplest route for small or test calculations.
+
+\subsection{GUI on a SLURM cluster}
+Run the GUI on the cluster login node and view it through an SSH tunnel. The GUI submits the DFT and
+THERMACOND stages, waits for the scheduler, and continues when each stage ends. FOCEX runs where the GUI
+runs. This is normally the easiest cluster workflow because no files need to be transferred manually.
+
+\subsection{GUI and cluster are separate}
+When the GUI cannot submit jobs directly, it prepares a bundle for each VASP stage. Download the bundle,
+follow the commands in its \cmd{README_HPC.txt} on the cluster, wait for jobs to finish, run
+\cmd{pack_results.sh}, and import the resulting archive on the Progress page. The GUI then continues from
+the imported results.
+
+\begin{warnbox}
+\textbf{Before launching an expensive campaign,} test the full path with a small supercell or a DFT-only
+project. Confirm that VASP, the scheduler, and file transfers behave as expected.
+\end{warnbox}
+
+% ============================================================
+\section{Changing a calculation safely}
+% ============================================================
+\subsection{Before a stage starts}
+Use the Calculation page. The review page shows what will run. Settings for a completed or running stage are
+locked so that later results remain consistent with earlier inputs.
+
+\subsection{After a stage finishes}
+Use \emph{Files} on the Progress page to inspect or edit a stage's actual input files. The command
+\emph{Save and run again from this step} reruns that stage and every later stage. Old outputs are retained rather
+than silently deleted. Use \btn{Back to the generated file} to return an edited file to GUI control.
+
+\subsection{Try another fit without repeating VASP}
+After FOCEX runs, \emph{Other fits of the same data} lets you copy a force-constant fit, change its fitting
+parameters, and run it against the same collected displacements and forces. This is the right way to compare
+ranges or fitting choices without paying for the VASP snapshots again. The original fit remains unchanged.
+
+\subsection{Reuse an earlier relaxed cell}
+\emph{New project from this one} retains the relaxation, SCF, and DFPT results, then creates a new set of
+snapshots. Use it to compare a new supercell, temperature, or snapshot count.
+
+% ============================================================
+\section{Common problems}
+% ============================================================
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.31\linewidth}X@{}}
+\thead Problem & What to do \\ \midrule
+A System-page check fails & Correct the executable or POTCAR path, load the required module, or ask the
+installation maintainer. \\
+A VASP stage fails & Read \emph{What failed} in the banner and click \btn{Open diagnostics}. Correct the
+input or resources, then retry. For the supercell runs, the retry runs only the snapshots that did not
+finish. \\
+The page waits for SLURM jobs & Check the scheduler first. When jobs are gone, click \btn{Check now}.
+Do not retry jobs that are still running. \\
+Some snapshots were not collected & Read \cmd{04_supercells/collect.log}, rerun only the named snapshots,
+then collect and import or continue again. \\
+Born charges were not used & Read \cmd{report.log}. The DFPT result may have failed consistency checks;
+redo DFPT or provide trusted values. \\
+\bottomrule
+\end{tabularx}
+
+% ============================================================
+\section{Small glossary}
+% ============================================================
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.25\linewidth}X@{}}
+\thead Term & Meaning \\ \midrule
+Primitive cell & The smallest periodically repeated structural cell used as the starting point. \\
+Relaxation & VASP adjusts cell and atomic positions to a low-energy equilibrium structure. \\
+SCF & A self-consistent electronic calculation on the relaxed structure. \\
+DFPT & Density-functional perturbation theory; here it can provide dielectric properties and Born charges. \\
+Supercell & A larger periodic copy of the primitive cell used to capture interactions between atoms. \\
+Snapshot & A supercell with small atomic displacements. VASP forces from many snapshots are the data for
+the force-constant fit. \\
+Harmonic force constants & The leading, quadratic relationship between small displacements and forces.
+They determine standard phonon properties. \\
+Cubic force constants & The next-order relationship between displacements and forces. They enable
+three-phonon scattering and lattice thermal conductivity. \\
+q mesh & The grid of phonon wavevectors used to calculate bulk phonon and transport properties. \\
+\bottomrule
+\end{tabularx}
+
+% ============================================================
+\section{For advanced users: files and folders}
+% ============================================================
+The GUI writes a normal FOCEX-agent project. The directories most users will consult are:
+
+\begin{tabularx}{\dimexpr\linewidth-11pt\relax}{@{}>{\ttfamily}p{0.30\linewidth}>{\raggedright\arraybackslash}X@{}}
+\thead \normalfont\bfseries Location & \textbf{Purpose} \\ \midrule
+01\_relax/ & Structure relaxation. \\
+02\_scf/ and 06\_dfpt/ & SCF and dielectric/Born-charge calculations. \\
+04\_supercells/ & Displaced supercells and collected force data. \\
+05\_focex/ & Force-constant fit and phonon plots. \\
+07\_thermacond/ & Thermal-conductivity calculation and plots. \\
+report.log & Workflow record and the first place to look after an error. \\
+\bottomrule
+\end{tabularx}
+
+The five FOCEX input files and generated VASP inputs are available in the GUI. Edit them only when you know
+which modelling choice you are changing; otherwise the defaults remain easier to reproduce and compare.
+
+\end{document}
+

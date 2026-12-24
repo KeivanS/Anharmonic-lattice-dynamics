@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """aladyn-gui -- browser interface for the ALADYN suite: from a POSCAR to force constants (FOCEX), phonons
-and the thermal conductivity (THERMACOND). Version 0.3, 2026-12-16.
+and the thermal conductivity (THERMACOND). Version 0.6, 2026-12-23.
 
     aladyngui (= aladyn-gui) [--workdir DIR] [--port 5070] [--host 127.0.0.1] [--no-browser]
     opens http://localhost:5070 in the browser (only that when the GUI is running already); the projects go in
@@ -48,7 +48,7 @@ sys.dont_write_bytecode = True
 GUI_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(GUI_DIR)
 AGENT_PY = os.path.join(REPO, 'FOCEX', 'AGENT', 'focex-agent.py')
-VERSION = '0.5'
+VERSION = '0.6'
 
 
 def _load(path, name):
@@ -65,7 +65,9 @@ try:
 except Exception:                                                     # histograms are optional
     snapgui = None
 
-app = Flask(__name__)
+# the page: templates/index.html, static/aladyn-gui.css and static/aladyn-gui.js, next to this file (GUI_DIR is its real
+# folder: the launcher in DESTDIR starts this file by its full path)
+app = Flask(__name__, template_folder=os.path.join(GUI_DIR, 'templates'), static_folder=os.path.join(GUI_DIR, 'static'))
 app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 ** 3
 WORKDIR = os.getcwd()
 INSTR = fa.INSTR
@@ -1603,6 +1605,79 @@ def last_messages(proj):
     return out
 
 
+# What the numbers of a fit mean, in plain words (Progress page, "Results"). The limits are those of the programs:
+W2_IMAGINARY = -10.0      # (1/cm)^2: below it the agent's LASSO comparison calls a fit "NOT positive" (focex-agent t_focex)
+FIT_ERROR_REVIEW = 5.0    # %: above it FOCEX's fit diagnostics say "model incomplete or noisy forces" (fit_diagnostics.f90 eps_model)
+ROWS_PER_UNKNOWN = 1 / 0.3   # FOCEX warns when unknowns/equations > 0.3 (default.params line 8, pm_max)
+WMAX_REVIEW = 2500.0      # 1/cm: the agent's warning for the highest frequency (focex-agent fit_summary)
+
+
+def interpret_fit(fx):
+    """[{level: 'ok' | 'review', text, detail}] for the numbers of a FOCEX fit (err %, eq, unk, w2min, wmax as the
+    agent keeps them in state.json): imaginary modes, fit error, amount of data. A missing number gives no line."""
+    out = []
+    add = lambda level, text, detail='': out.append({'level': level, 'text': text, 'detail': detail})
+    w2, e, eq, unk, wmax = (fx.get(k) for k in ('w2min', 'err', 'eq', 'unk', 'wmax'))
+    if w2 is not None:
+        if w2 >= W2_IMAGINARY:
+            add('ok', 'No imaginary modes detected', f'lowest ω² on the band path: {w2:.1f} (1/cm)²')
+        else:
+            add('review', 'Review: imaginary mode found',
+                f'lowest ω² on the band path: {w2:.1f} (1/cm)², a frequency of about {math.sqrt(-w2):.0f}i 1/cm. '
+                'Look at the band plot. Possible causes: an unstable structure, a relaxation that is not converged, too '
+                'few snapshots, or a range of the force constants that does not suit the supercell.')
+    if e is not None:
+        if e <= FIT_ERROR_REVIEW:
+            add('ok', f'The model reproduces the VASP forces: fit error {e:.2f} %')
+        else:
+            add('review', f'Review: fit error {e:.1f} %',
+                f'above {FIT_ERROR_REVIEW:g} % FOCEX calls the model incomplete (range or order of the force constants) '
+                'or the forces noisy.')
+    if eq and unk:
+        r = eq / unk
+        if r >= ROWS_PER_UNKNOWN:
+            add('ok', f'Enough data for the fit: {r:.1f} force equations per unknown')
+        else:
+            add('review', 'More snapshots may be needed',
+                f'{eq} force equations for {unk} unknowns ({r:.1f} per unknown; FOCEX warns below about '
+                f'{ROWS_PER_UNKNOWN:.1f}). Raise the number of snapshots: only the new ones are run.')
+    if wmax is not None and wmax > WMAX_REVIEW:
+        add('review', f'Review: highest frequency {wmax:.0f} 1/cm', f'the agent flags a highest frequency above {WMAX_REVIEW:g} 1/cm: look at the band plot and check that it is physical.')
+    return out
+
+
+# a failed step: what kind it is, and the step of the Calculation page that holds its settings
+VASP_TASKS = ('relax', 'scf', 'dfpt', 'electronic', 'vasp_snaps')
+TASK_WSTEP = {'relax': 2, 'poscar0': 1, 'scf': 2, 'dfpt': 2, 'electronic': 2, 'snaps': 4, 'supercells': 4,
+              'vasp_snaps': 4, 'collect': 4, 'focex': 4, 'plots': 4, 'thermacond': 5}
+
+
+def recovery(task, message):
+    """For the Progress page when a step failed: {task, title, what (first lines of its message), next (what to do,
+    plain words), retry (label of the Retry button), wstep (step of the Calculation page with its settings)}."""
+    title = dict((a, b) for a, b, _ in TASK_INFO).get(task, task)
+    lines = [l for l in re.sub(r'^\(\s*[\d.]+ min\):?\s*', '', message or '').splitlines() if l.strip()]   # without the run time
+    if task == 'vasp_snaps':
+        nxt = ('Open the diagnostics: they read the VASP output of the runs that failed and name the cause. If it was a '
+               'time limit or an interruption, Retry is enough: it runs only the snapshots that did not finish; the '
+               'finished ones are kept.')
+        retry = 'Retry the snapshots that did not finish ▶'
+    elif task in VASP_TASKS:
+        nxt = ('Open the diagnostics: they read the VASP output of this step and name the cause. If it was a time limit '
+               'or an interruption, Retry is enough; otherwise change the setting the diagnostics name, then Retry.')
+        retry = 'Retry this step ▶'
+    elif task == 'focex':
+        nxt = ('Read the message: FOCEX says why it stopped. The diagnostics explain the known messages. The settings of '
+               'the fit are the FOCEX input files (Files, beside the step): change what the message names, then run '
+               'again from this step.')
+        retry = 'Retry this step ▶'
+    else:
+        nxt = ('Read the message. Open the diagnostics for an explanation, correct the setting it names, then Retry.')
+        retry = 'Retry this step ▶'
+    return {'task': task, 'title': title, 'what': '\n'.join(lines[:4]) or 'no message in report.log', 'next': nxt,
+            'retry': retry, 'wstep': TASK_WSTEP.get(task, 1), 'more': '\n'.join(lines[4:])[:4000]}
+
+
 def status(proj):
     st = load_state(proj)
     cfg = gui_cfg(proj)
@@ -1611,6 +1686,7 @@ def status(proj):
     tc_job = fa.parse_instructions(instr_path(proj))[1]['tc_job']
     msgs = last_messages(proj)
     steps = []
+    rec = None
     tasks = project_tasks(proj)
     for t, title, what in TASK_INFO:
         if t not in tasks:
@@ -1653,7 +1729,8 @@ def status(proj):
         phase, text = 'waiting', f"Inputs of {wt} are ready ({len(w['dirs'])} folder(s)): press Continue."
     elif failed:
         m = msgs.get(failed, ('', ''))[1]
-        phase, text = 'failed', f'{failed} failed: {m[:1200]}'
+        phase, text = 'failed', f'{dict((a, b) for a, b, _ in TASK_INFO).get(failed, failed)} did not finish.'
+        rec = recovery(failed, m)
     elif all(t in done for t in tasks):
         phase, text = 'done', 'All steps are done: results below.'
     elif done:
@@ -1672,6 +1749,7 @@ def status(proj):
             'job': {'running': bool(job.get('running')), 'result': job.get('result', ''), 'lines': job.get('lines', [])[-400:]},
             'report': tail(os.path.join(proj, 'report.log'), 200), 'pdfs': pdfs, 'bundles': bundles,
             'focex': {k: fx.get(k) for k in ('err', 'eq', 'unk', 'wmax', 'w2min')} if fx else None,
+            'verdict': interpret_fit(fx) if fx else [], 'recovery': rec,
             'fits': fits_info(proj, st), 'can_fit': bool(main_fit), 'tc_on': tc_job != 0,
             'sg': st.get('sg'), 'gap': st.get('gap'), 'born': bool(st.get('Z')),
             'snaps': os.path.isfile(os.path.join(proj, '03_snaps', 'snapshots.xyz')),
@@ -1690,7 +1768,16 @@ def err(msg, code=400):
 
 @app.route('/')
 def index():
-    return Response(HTML.replace('__WORKDIR__', WORKDIR).replace('__VERSION__', VERSION), mimetype='text/html')
+    """The page: templates/index.html with the projects' folder, the version, and a stamp on the links to the
+    style sheet and the script (version + their modification times), so that the browser never shows an old copy."""
+    page = open(os.path.join(GUI_DIR, 'templates', 'index.html'), encoding='utf-8').read()
+    stamp = VERSION + '-' + '-'.join(str(int(os.path.getmtime(os.path.join(GUI_DIR, 'static', f))))
+                                     for f in ('aladyn-gui.css', 'aladyn-gui.js'))
+    esc = lambda t: t.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;')
+    r = Response(page.replace('__WORKDIR__', esc(WORKDIR)).replace('__VERSION__', VERSION).replace('__STAMP__', stamp),
+                 mimetype='text/html')
+    r.headers['Cache-Control'] = 'no-cache'
+    return r
 
 
 @app.route('/api/system', methods=['GET', 'POST'])
@@ -1945,7 +2032,7 @@ def api_status():
 
 @app.route('/api/action', methods=['POST'])
 def api_action():
-    """start | retry | stop | cancel | run_from (task) | rerun_focex | rerun_thermacond | check_jobs"""
+    """start | retry | stop | cancel | run_from (task) | rerun_focex | rerun_thermacond | check_jobs | diagnose"""
     d = request.json or {}
     try:
         proj = proj_path(d.get('project'))
@@ -1974,6 +2061,12 @@ def api_action():
         if a == 'run_from':
             redo = run_again_from(proj, d.get('task'))
             return ok(message='running again: ' + ', '.join(redo))
+        if a == 'diagnose':          # the agent's diagnose.py: reads the outputs, writes diagnosis/report.txt and fix_it.sh
+            r = subprocess.run([sys.executable, os.path.join(REPO, 'FOCEX', 'AGENT', 'diagnose.py'), proj],
+                               capture_output=True, text=True, timeout=600, env=agent_env())
+            if r.returncode != 0 and not r.stdout.strip():
+                return err('diagnose.py: ' + (r.stderr.strip()[-600:] or f'exit code {r.returncode}'))
+            return ok(message='diagnosis written in ' + os.path.join(proj, 'diagnosis'), report=r.stdout[-20000:])
         if a == 'check_jobs':
             cfg = gui_cfg(proj)
             alive = jobs_alive(cfg.get('jobs', []))
@@ -2328,631 +2421,7 @@ def api_histogram(kind):
         return err(e, 500)
 
 
-# ── page ──────────────────────────────────────────────────────────────────────
-HTML = r"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ALADYN GUI</title>
-<style>
-:root{--bg:#f0f4f8;--card:#fff;--border:#e2e8f0;--accent:#0369a1;--accent-light:#e0f2fe;--text:#1e293b;--sub:#64748b;
---term-bg:#0f172a;--term-fg:#e2e8f0;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;}
-*{box-sizing:border-box;margin:0;padding:0}
-body{font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--accent);color:#fff;padding:10px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-header h1{font-size:19px}header .v{font-size:12.5px;opacity:.8}
-nav{display:flex;gap:6px;margin-left:12px}
-nav a{color:#fff;text-decoration:none;padding:6px 14px;border-radius:18px;background:rgba(255,255,255,.12);font-weight:600;font-size:13.5px;cursor:pointer}
-nav a.on{background:#fff;color:var(--accent)}nav a b{display:inline-block;width:20px;height:20px;border-radius:50%;background:rgba(255,255,255,.25);text-align:center;line-height:20px;margin-right:6px;font-size:12px}
-nav a.on b{background:var(--accent);color:#fff}
-#hdrproj{margin-left:auto;font-size:13px;opacity:.9}
-.page{display:none;max-width:1180px;margin:0 auto;padding:18px 18px 90px}.page.on{display:block}
-.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:14px}
-.ct{font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--accent);margin-bottom:8px}
-.ct small{font-weight:400;color:var(--sub);margin-left:8px}
-label{font-size:12.5px;color:var(--sub);display:block;margin-bottom:2px}
-input,select,textarea{font:13px system-ui;border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%;background:#fff;color:var(--text)}
-input:disabled,select:disabled,textarea:disabled{background:#f1f5f9;color:#64748b}
-input[type=radio],input[type=checkbox]{width:auto;margin-right:6px;vertical-align:-1px}
-textarea{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.45}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px}
-.btn{padding:7px 16px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;margin:4px 6px 4px 0;color:var(--text)}
-.btn.p{background:var(--accent);color:#fff;border-color:var(--accent)}.btn.big{padding:10px 22px;font-size:15px}
-.btn.danger{color:var(--bad);border-color:#fecaca}.btn:disabled{opacity:.45;cursor:default}
-.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-.opt{border:2px solid var(--border);border-radius:10px;padding:12px 14px;cursor:pointer;background:#fff}
-.opt.on{border-color:var(--accent);background:var(--accent-light)}.opt b{font-size:15px}.opt p{color:var(--sub);font-size:12.5px;margin-top:4px}
-.radios label{display:block;color:var(--text);font-size:13px;margin:3px 0;cursor:pointer}
-.radios label small{color:var(--sub)}
-.muted{color:var(--sub);font-size:12.5px}.note{font-size:12.5px;color:var(--warn);margin:4px 0}
-.err{color:var(--bad);font-size:13px;margin:4px 0;white-space:pre-wrap}
-.lock{font-size:11.5px;color:var(--warn)}
-.checks div{padding:3px 0;font-size:13px}.checks .y{color:var(--ok)}.checks .n{color:var(--bad)}.checks .q{color:var(--sub)}
-details{margin-top:8px}summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}
-.summary{background:var(--accent-light);border-radius:8px;padding:8px 12px;font-size:13px;margin-top:8px}
-.foot{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--border);padding:10px 24px;display:flex;gap:10px;align-items:center;z-index:5}
-.foot .info{flex:1;font-size:13px;color:var(--sub)}
-.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
-.tab{padding:4px 10px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-weight:600;color:var(--sub);font-size:12.5px}
-.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
-#p-calc.wiz [data-w]:not(.won){display:none}#p-calc:not(.wiz) .wonly{display:none}
-#w_bar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
-.wstep{padding:6px 12px;border:1px solid var(--border);border-radius:16px;background:#fff;cursor:pointer;font-size:13px;color:var(--sub);font-weight:600}
-.wstep.on{background:var(--accent);color:#fff;border-color:var(--accent)}.wstep.done{color:var(--text)}
-#w_sum table{border-collapse:collapse}#w_sum td{padding:4px 14px 4px 0;vertical-align:top;font-size:13.5px}
-.term{background:var(--term-bg);color:var(--term-fg);font:12px ui-monospace,Menlo,monospace;padding:10px;border-radius:8px;height:380px;overflow:auto;white-space:pre-wrap}
-.banner{border-radius:10px;padding:14px 18px;margin-bottom:14px;border:1px solid var(--border);background:#fff}
-.banner h2{font-size:17px;margin-bottom:4px}.banner p{white-space:pre-wrap;font-size:13.5px}
-.banner.running,.banner.jobs{border-left:6px solid var(--accent)}.banner.bundle,.banner.waiting,.banner.stopped{border-left:6px solid var(--warn)}
-.banner.failed{border-left:6px solid var(--bad)}.banner.done{border-left:6px solid var(--ok)}.banner.new{border-left:6px solid #94a3b8}
-.two{display:grid;grid-template-columns:340px 1fr;gap:14px}
-.step{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--border)}.step:last-child{border:none}
-.dot{width:20px;height:20px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;background:#cbd5e1}
-.done .dot,.provided .dot{background:var(--ok)}.running .dot{background:var(--accent)}.waiting .dot{background:var(--warn)}.failed .dot{background:var(--bad)}.skipped .dot{background:#94a3b8}
-.step a.sa{font-size:11.5px;margin-left:8px;cursor:pointer;color:var(--accent);text-decoration:underline}.step b{font-size:13px}.step small{display:block;color:var(--sub);font-size:11.5px;white-space:pre-wrap;max-height:90px;overflow:auto}
-.pill{display:inline-block;padding:1px 8px;border-radius:10px;background:var(--accent-light);color:var(--accent);font-size:12px;font-weight:600}
-iframe{width:100%;height:640px;border:1px solid var(--border);border-radius:8px;margin-top:8px}
-table.k{border-collapse:collapse;font-size:13px}table.k td{padding:2px 12px 2px 0}
-@media(max-width:900px){.two{grid-template-columns:1fr}}
-</style></head><body>
-<header><h1>ALADYN GUI</h1><span class="v">FOCEX · SC-SNAPS · THERMACOND — v__VERSION__</span>
-<nav><a id="n-sys" onclick="go('sys')"><b>1</b>System</a><a id="n-calc" onclick="go('calc')"><b>2</b>Calculation</a><a id="n-prog" onclick="go('prog')"><b>3</b>Progress and results</a></nav>
-<span id="hdrproj"></span></header>
-
-<!-- ───────────────────────── page 1: system ───────────────────────── -->
-<section class="page" id="p-sys">
- <div class="card"><div class="ct">Where do the calculations run?</div>
-  <div class="opts">
-   <div class="opt" id="o-workstation" onclick="setMode('workstation')"><b>This workstation</b>
-    <p>VASP, FOCEX and THERMACOND run on this computer, one step after the other, until the end.</p></div>
-   <div class="opt" id="o-slurm" onclick="setMode('slurm')"><b>HPC cluster (SLURM)</b>
-    <p>Every DFT stage and THERMACOND run as SLURM jobs. When this GUI runs on the cluster (login node, through an ssh
-    tunnel) it submits them and goes on by itself when they are done; elsewhere it makes bundles to run there.</p></div>
-  </div></div>
-
- <div class="card" id="c-ws"><div class="ct">This workstation</div>
-  <div class="grid">
-   <div><label>VASP command (vasp_std)</label><input id="y_vasp_exec"></div>
-   <div><label>VASP version</label><select id="y_vasp_version"><option value="">read from the binary</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
-   <div><label>MPI launcher (the rank count follows it)</label><input id="y_mpi_launch"></div>
-   <div><label>MPI ranks (cores: <span id="y_cores"></span>)</label><input id="y_ranks"></div>
-   <div><label>THERMACOND binary</label><input id="y_tcond_x"></div>
-   <div><label>LOBSTER binary <small>(only for the LOBSTER option)</small></label><input id="y_lobster_x" placeholder="e.g. ~/bin/lobster-5.1.1"></div>
-  </div></div>
-
- <div class="card" id="c-slurm"><div class="ct">The cluster</div>
-  <p class="muted" id="y_sbatch"></p>
-  <div class="grid">
-   <div><label>Account (allocation)</label><input id="h_account"></div>
-   <div><label>Partition</label><input id="h_partition"></div>
-   <div><label>Nodes per VASP job</label><input id="h_nodes"></div>
-   <div><label>Tasks (MPI ranks) per node</label><input id="h_ntasks_per_node"></div>
-   <div><label>Walltime of a VASP job</label><input id="h_time"></div>
-   <div><label>Walltime of THERMACOND</label><input id="h_time_thermacond"></div>
-   <div><label>Memory (optional, e.g. 64G)</label><input id="h_mem"></div>
-   <div><label>MPI launcher (srun or mpirun)</label><input id="h_mpi_cmd"></div>
-   <div><label>VASP command on the cluster</label><input id="h_vasp_exec"></div>
-   <div><label>VASP version on the cluster</label><select id="y_vasp_version2"><option value="">unknown</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
-   <div><label>THERMACOND binary on the cluster</label><input id="h_tcond_exec"></div>
-   <div><label>LOBSTER binary on the cluster <small>(LOBSTER option)</small></label><input id="h_lobster_exec"></div>
-   <div><label>python3 on the cluster</label><input id="h_python"></div>
-   <div><label>Jobs</label><select id="y_submit"><option value="auto">submit from here when sbatch is here, else bundles</option><option value="bundle">always bundles</option></select></div>
-  </div>
-  <div class="grid" style="margin-top:8px;grid-template-columns:1fr 1fr">
-   <div><label>Lines run before VASP / THERMACOND in every job (module load ...)</label><textarea id="h_modules" rows="3"></textarea></div>
-   <div><label>More #SBATCH lines (optional)</label><textarea id="h_extra_sbatch" rows="3"></textarea></div>
-  </div></div>
-
- <div class="card"><div class="ct">Here (where this GUI runs)</div>
-  <div class="grid">
-   <div><label>POTCAR library (VASP_POTCAR_DIR)</label><input id="y_potcar_dir"></div>
-   <div><label>FOCEX</label><input id="y_focex_x"></div>
-   <div><label>SC-SNAPS</label><input id="y_sc_snaps_x"></div>
-   <div><label>read_outcar</label><input id="y_read_outcar_x"></div>
-  </div>
-  <p class="muted" style="margin-top:6px">The POTCAR is built here and FOCEX runs here (on a cluster: on the login node, 4 threads).</p></div>
-
- <div class="card"><div class="ct">Check <small id="y_file"></small></div><div class="checks" id="y_checks"></div><div class="err" id="y_err"></div></div>
- <div class="foot"><span class="info" id="y_info"></span>
-  <button class="btn" onclick="saveSystem(false)">Save</button><button class="btn p big" onclick="saveSystem(true)">Save and go on →</button></div>
-</section>
-
-<!-- ───────────────────────── page 2: calculation ───────────────────────── -->
-<section class="page" id="p-calc">
- <div style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><span class="muted">Layout of this page:</span>
-  <div class="tab" id="ly-wiz" onclick="setLayout('wiz')">Step by step</div><div class="tab" id="ly-all" onclick="setLayout('all')">All on one page</div></div>
- <div id="w_bar" class="wonly"></div>
- <div class="card" data-w="1"><div class="ct">Project</div>
-  <div class="grid">
-   <div><label>Open</label><select id="plist" onchange="pickProject()"></select>
-    <button class="btn" type="button" onclick="browse()">Open a folder…</button><button class="btn" type="button" id="b_newfrom" onclick="newFromThis()" style="display:none">New project with these settings</button></div>
-   <div><label>Name of the project</label><input id="s_name" placeholder="e.g. AlAs" oninput="folderUi()"></div>
-  </div>
-  <div id="br_box" style="display:none;margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:8px">
-   <div style="display:flex;gap:6px;align-items:center"><button class="btn" type="button" onclick="browse(BR.parent)">↑ up</button>
-    <input id="br_path" style="flex:1" onkeydown="if(event.key==='Enter')browse(this.value)"><button class="btn" type="button" onclick="browse($('br_path').value)">Go</button>
-    <button class="btn" type="button" onclick="$('br_box').style.display='none'">Close</button></div>
-   <div class="muted" id="br_msg" style="margin:4px 0"></div>
-   <div id="br_list" style="max-height:260px;overflow:auto"></div></div>
-  <div style="margin-top:8px"><label>Folder of the calculations (full path; made if it does not exist; an existing folder that holds files is not used)</label>
-   <input id="s_folder" placeholder="__WORKDIR__/<name>" oninput="this.dataset.user=this.value?1:''"></div><div id="c_notes"></div></div>
-
- <div class="card" data-w="1"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
-  <div class="grid" style="grid-template-columns:2fr 1fr">
-   <div><label>POSCAR (choose a file or paste)</label><button class="btn" type="button" onclick="choosePos()">Choose a POSCAR file…</button>
-    <input type="file" id="s_file" onchange="readPos()" style="display:none"><div id="s_posnote"></div>
-    <textarea id="s_poscar" rows="9" placeholder="POSCAR" oninput="poscarChanged()" data-f="poscar"></textarea></div>
-   <div><div id="s_info" class="muted">The structure is read as you paste it.</div>
-    <label style="margin-top:10px"><input type="checkbox" id="s_relaxed" data-f="relaxed">Already relaxed with these same settings (skip the relaxation)</label></div>
-  </div></div>
-
- <div class="card" data-w="2"><div class="ct">2 · VASP: relaxation, SCF, DFPT</div>
-  <div class="grid">
-   <div><label>Functional <span class="lock" id="lk_functional"></span></label><select id="s_functional" data-f="functional"><option>R2SCAN</option><option>PBEsol</option><option>PBE</option><option>LDA</option><option>HSE06</option></select><div class="note" id="s_fnote"></div></div>
-   <div><label>Accuracy</label><select id="s_accuracy" data-f="accuracy"><option value="Accurate">Accurate (ENCUT 600 eV, EDIFF 1E-7)</option><option value="Normal">Normal (450 eV, 1E-6)</option></select></div>
-   <div><label>k-mesh of relaxation and SCF</label><select id="s_kmesh" data-f="kmesh" onchange="kmeshUi()"><option value="coarse">coarse (1000 k-points per atom)</option><option value="fine">fine (6000; metals)</option><option value="custom">n1 n2 n3 ...</option></select>
-    <input id="s_kmesh_c" placeholder="8 8 8" style="display:none;margin-top:4px" data-f="kmesh" oninput="advise()"><div class="muted" id="s_khint"></div></div>
-  </div>
-  <div style="margin-top:10px"><label>Born charges and ε∞ (LO-TO splitting of polar crystals) <span class="lock" id="lk_born"></span></label>
-   <div class="radios" id="s_born">
-    <label><input type="radio" name="born" value="auto" data-f="born">from DFPT when the SCF shows a band gap <small>(default)</small></label>
-    <label><input type="radio" name="born" value="on" data-f="born">from DFPT always</label>
-    <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
-    <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
-   </div></div>
-  <div style="margin-top:10px"><label>Electronic structure on the SCF of the relaxed cell <small>(optional; VASP-Flow's steps and plots, after the DFPT)</small></label>
-   <div class="radios" id="s_el">
-    <label><input type="checkbox" name="el" value="bands" onchange="elNote()">band structure <small>(non-self-consistent along the high-symmetry path; fat bands) → 08_bands</small></label>
-    <label><input type="checkbox" name="el" value="dos" onchange="elNote()">density of states <small>(2× the SCF k-mesh, tetrahedra; projected on the elements) → 09_dos</small></label>
-    <label><input type="checkbox" name="el" value="elf" onchange="elNote()">electron localization function <small>(ELFCAR; bond profiles and a plane) → 10_elf</small></label>
-    <label><input type="checkbox" name="el" value="lobster" onchange="elNote()">LOBSTER <small>(COHP, COBI, COOP, charge spilling; needs the LOBSTER binary of the System page) → 11_lobster</small></label>
-   </div><div class="note" id="s_elnote"></div></div>
-  <details id="d_incar"><summary>INCAR and KPOINTS of the relaxation, SCF and DFPT (generated from the choices above; the INCARs are editable)</summary>
-   <p class="muted" style="margin:6px 0">Each INCAR follows the functional, accuracy, k-mesh and Born-charge choices as you change them. Edit a step's INCAR directly: the lines you change or add are kept as yours and the rest keeps following the choices above. Tags such as MAGMOM, ISPIN, LDAU* apply to every step, the supercell runs included (those have their own box in section 4).</p>
-   <div class="tabs" id="pv_tabs"><div class="tab on" id="pvt-relax" onclick="pvPick('relax')">relaxation</div><div class="tab" id="pvt-scf" onclick="pvPick('scf')">SCF</div><div class="tab" id="pvt-dfpt" onclick="pvPick('dfpt')">DFPT</div></div>
-   <div class="grid" style="grid-template-columns:3fr 2fr">
-    <div><label>INCAR <span class="lock" id="pv_lock"></span> <span class="muted" id="pv_src"></span></label><textarea id="pv_incar" rows="18" spellcheck="false" oninput="pvEdited()" onchange="pvRefresh()"></textarea>
-     <div class="muted" id="pv_mine"></div><button class="btn" type="button" onclick="pvReset()">Back to generated</button></div>
-    <div><label>KPOINTS <span class="muted">(from the k-mesh box)</span></label><textarea id="pv_kpoints" rows="8" readonly></textarea>
-     <label style="margin-top:8px">INCAR tags for every step, the supercell runs included <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="4" data-f="incar_all" placeholder="e.g. ISPIN = 2" onchange="pvRefresh()"></textarea></div>
-   </div>
-   <p class="muted" id="pv_later" style="margin:6px 0"></p>
-   <textarea id="s_incar_relax" data-f="incar_relax" hidden></textarea><textarea id="s_incar_scf" data-f="incar_scf" hidden></textarea><textarea id="s_incar_dfpt" data-f="incar_dfpt" hidden></textarea>
-  </details></div>
-
- <div class="card" data-w="3"><div class="ct">3 · What to compute</div>
-  <div class="opts">
-   <div class="opt" id="o-focex" onclick="setJob('focex')"><b>FOCEX</b><p>Force constants, phonon bands and DOS, Grüneisen parameters, elastic constants, thermodynamics.</p></div>
-   <div class="opt" id="o-focex_tc" onclick="setJob('focex_tc')"><b>FOCEX + THERMACOND</b><p>All of FOCEX, then the phonon linewidths and the lattice thermal conductivity (needs the cubic force constants).</p></div>
-   <div class="opt" id="o-dft" onclick="setJob('dft')"><b>DFT only</b><p>Relaxation, SCF, DFPT and the electronic-structure steps chosen in section 2; no phonons (a VASP-Flow-type run).</p></div>
-  </div></div>
-
- <div class="card" id="c-fx" data-w="4"><div class="ct">4 · FOCEX: supercell, snapshots, force constants</div>
-  <div class="grid">
-   <div><label>Supercell <span class="lock" id="lk_supercell"></span></label><select id="s_supercell" data-f="supercell" onchange="scUi()"></select>
-    <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell" oninput="advise()"></div>
-   <div><label>Snapshots <span class="lock" id="lk_snapshots"></span></label><input id="s_snapshots" data-f="snapshots" oninput="this.dataset.user=1;eqHint()"><div class="muted" id="s_snhint"></div></div>
-   <div><label>Force constants</label><select id="s_ranks" data-f="ranks" onchange="eqHint()"><option value="1 1 0 0 0 0 0 0">harmonic</option><option value="1 1 1 0 0 0 0 0">harmonic + cubic</option><option value="1 1 1 1 0 0 0 0">harmonic + cubic + quartic</option></select></div>
-   <div><label>Neighbour shells for ranks 2..8</label><input id="s_range" data-f="range"></div>
-  </div>
-  <div style="margin-top:6px"><label style="font-weight:normal"><input type="checkbox" id="s_exact_kmesh" data-f="exact_kmesh" checked onchange="advise()">small / large supercell: only those whose k-mesh has exactly the k-points of the primitive cell's mesh (recommended: forces and pressure then agree with the primitive cell's)</label>
-   <div id="s_kadv" style="margin-top:4px"></div></div>
-  <div style="margin-top:8px"><label>Displacements of the snapshots <span class="lock" id="lk_disp_mode"></span></label>
-   <div class="radios"><label><input type="radio" name="disp_mode" value="target" data-f="disp_mode">rms displacement <input id="s_disp_target" data-f="disp_target" style="width:80px"> Å <small>(the temperature is tuned to it; default 0.02 Å)</small></label>
-   <label><input type="radio" name="disp_mode" value="temperature" data-f="disp_mode">temperature <input id="s_temperature" data-f="temperature" style="width:80px"> K <small>(effective phonons at that temperature)</small></label></div></div>
-  <details><summary>more: FC2 range</summary><div class="grid" style="margin-top:6px"><div><label>FC2 range (0: from the supercell)</label><input id="s_fc2range" data-f="fc2range"></div></div></details>
-  <details id="d_sc"><summary>VASP of the supercell runs: INCAR tags and KPOINTS (optional)</summary>
-   <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:6px">
-    <div><label>INCAR tags of the supercell runs <span class="lock" id="lk_incar_snaps"></span></label><textarea id="s_incar_snaps" rows="5" data-f="incar_snaps" placeholder="none: the generated static INCAR as it is&#10;e.g. NELM = 150"></textarea>
-     <div class="muted">TAG = value lines added to (or replacing) the generated INCAR of the supercell runs.</div></div>
-    <div><label>KPOINTS of the supercell runs <span class="lock" id="lk_kpoints_snaps"></span></label><textarea id="s_kpoints_snaps" rows="5" data-f="kpoints_snaps" placeholder="appears when the POSCAR is read" oninput="kpHint();advise()"></textarea>
-     <div class="muted" id="s_kphint"></div></div>
-   </div></details>
-  <div style="margin-top:10px"><div class="ct" style="margin-bottom:2px">The five FOCEX input files <small>as FOCEX will read them; edit what you need</small></div>
-   <div id="f_none" class="muted">They appear once the project exists: <button class="btn" onclick="save(false)">Create the project and show them</button></div>
-   <div id="f_box" style="display:none"><div id="f_notes"></div><div class="tabs" id="f_tabs"></div>
-    <textarea id="f_text" rows="20" spellcheck="false"></textarea>
-    <div><span class="pill" id="f_src"></span> <button class="btn" onclick="resetFile()">Back to the generated file</button>
-    <span class="muted">structure.params takes the relaxed cell after the relaxation and dielectric.params the DFPT result; your other lines stay.</span></div></div>
-  </div></div>
-
- <div class="card" id="c-tc" data-w="5"><div class="ct">5 · THERMACOND</div>
-  <div class="radios"><label><input type="radio" name="tc_job" value="3" onchange="tcSolverUi()">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
-   <label><input type="radio" name="tc_job" value="2" onchange="tcSolverUi()">thermal conductivity: RTA and full (direct) solution</label>
-   <label><input type="radio" name="tc_job" value="1" onchange="tcSolverUi()">phonon linewidths on the band path only</label></div>
-  <div class="grid" style="margin-top:8px">
-   <div><label>q mesh n1 n2 n3</label><input id="s_tc_mesh" placeholder="appears when the POSCAR is read"><div class="muted" id="s_tc_meshhint"></div></div>
-   <div><label>Temperatures: Tmin Tmax number (K)</label><input id="s_tc_T" placeholder="50 1000 20"></div>
-   <div id="tc_solver_box"><label>Solver of the full solution</label><select id="s_tc_solver"></select></div>
-  </div>
-  <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>
- </div>
-
- <div class="card wonly" data-w="6"><div class="ct">Review <small>what will be saved and run</small></div><div id="w_sum"></div><div id="w_notes"></div></div>
- <div class="card" data-w="6"><details><summary>Advanced: your own instruction lines</summary>
-  <p class="muted" style="margin:6px 0">Any keyword of the FOCEX agent or VASP-Flow (MAGMOM, GGA_U, ENCUT, LASSO_RATIO, ...), one per line.</p>
-  <textarea id="s_extra" rows="4" data-f="extra"></textarea></details></div>
-
- <div class="foot"><span class="info" id="c_run"></span><span class="err" id="c_err"></span>
-  <button class="btn wonly" id="w_back" onclick="wMove(-1)">← Back</button><button class="btn p wonly" id="w_next" onclick="wMove(1)">Next →</button>
-  <button class="btn" onclick="save(false)">Save</button><button class="btn p big" id="b_start" onclick="save(true)">Save and start ▶</button></div>
-</section>
-
-<!-- ───────────────────────── page 3: progress ───────────────────────── -->
-<section class="page" id="p-prog">
- <div id="g_none" class="card muted">No project open: choose one on the Calculation page.</div>
- <div id="g_box" style="display:none">
- <div class="banner" id="g_banner"><h2 id="g_title"></h2><p id="g_text"></p><div id="g_btns" style="margin-top:8px"></div>
-  <div id="g_imp" style="display:none;margin-top:8px"><label>results_*.tar.gz made by ./pack_results.sh on the cluster</label>
-   <div style="display:flex;gap:8px"><input type="file" id="g_file" style="flex:1"><button class="btn p" onclick="imp()">Import results</button></div></div>
-  <div class="muted" id="g_msg" style="margin-top:6px"></div></div>
- <div class="two">
-  <div class="card"><div class="ct">Steps</div><div id="g_steps"></div></div>
-  <div class="card"><div class="tabs"><div class="tab on" id="lt-job" onclick="logTab('job')">Output of the run</div><div class="tab" id="lt-rep" onclick="logTab('rep')">report.log</div><div class="tab" id="lt-ins" onclick="logTab('ins')">Instruction file</div></div>
-   <div class="term" id="g_log">—</div></div>
- </div>
- <div class="card" id="sf_card" style="display:none"><div class="ct">Input files of: <span id="sf_title"></span>
-   <small>these are the files in the run folder; what you save here is run exactly as it is</small></div>
-  <div id="sf_notes"></div><div class="tabs" id="sf_tabs"></div>
-  <textarea id="sf_text" rows="18" spellcheck="false" oninput="sfEdited()"></textarea>
-  <div class="muted" id="sf_src" style="margin:4px 0"></div>
-  <div style="margin-top:6px"><button class="btn" id="sf_save" onclick="sfSave(false)">Save</button>
-   <button class="btn p" id="sf_run" onclick="sfSave(true)">Save and run again from this step ▶</button>
-   <button class="btn" id="sf_reset" onclick="sfReset()">Back to the generated file</button>
-   <button class="btn" onclick="sfClose()">Close</button> <span class="muted" id="sf_msg"></span></div>
-  <p class="muted" id="sf_redo" style="margin-top:6px"></p></div>
- <div class="card" id="ft_card" style="display:none"><div class="ct">Other fits of the same data
-   <small>a new fit gets its own folder 05_focex_NAME with the .params files of an earlier fit, POSCARi and FORCEDISPi; edit the files and run it. Its THERMACOND runs in 07_thermacond_NAME with its own latdyn.params (q mesh, temperatures, job). The fit of the steps above stays as it is.</small></div>
-  <div id="ft_list"></div>
-  <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
-   <div><label>Name of the new fit</label><input id="ft_name" placeholder="e.g. range8" style="width:170px"></div>
-   <div><label>Start from the files of</label><select id="ft_from"></select></div>
-   <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><input type="checkbox" id="ft_tc" style="width:auto"> with THERMACOND</label>
-   <button class="btn p" onclick="fitNew()" style="margin-bottom:4px">New fit</button> <span class="muted" id="ft_msg" style="margin-bottom:8px"></span></div></div>
- <div class="card"><div class="ct">Results</div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none"></iframe><div id="g_hist"></div></div>
- <div class="card">
-  <details><summary>More</summary>
-   <div class="grid" style="margin-top:8px"><div><label>New project from this one (keeps relaxation, SCF, DFPT): name</label><input id="k_name"></div>
-    <div><label>Supercell</label><input id="k_supercell" placeholder="SMALL, LARGE or 9 integers"></div><div><label>Snapshots</label><input id="k_snapshots"></div>
-    <div><label>Temperature (K)</label><input id="k_temperature"></div></div>
-   <button class="btn" onclick="cloneProj()">Create it</button><span class="muted" id="k_msg"></span>
-   <p class="muted" style="margin-top:8px">Explanation of a failure and a fix script: <code id="g_diag"></code></p></details></div>
- </div>
-</section>
-
-<script>
-const $=id=>document.getElementById(id);
-const WORKDIR='__WORKDIR__';let SYS=null,P=null,INFO=null,PAR=null,CUR='structure_params',LOCKS={},PAGE='sys',timer=null,STAT=null,LOGTAB='job',GF=null,GCUR='structure_params',inspT=null;
-async function api(u,o){try{const r=await fetch(u,o);try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}}}catch(e){return {ok:false,error:'no answer from the GUI ('+e+')'}}}
-const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const q=encodeURIComponent;
-function radio(name,v){const e=document.querySelector(`input[name="${name}"][value="${v}"]`);if(e)e.checked=true;}
-function radioVal(name){const e=document.querySelector(`input[name="${name}"]:checked`);return e?e.value:'';}
-
-function go(p){PAGE=p;for(const k of ['sys','calc','prog']){$('p-'+k).classList.toggle('on',k===p);$('n-'+k).classList.toggle('on',k===p);}
- if(p==='prog'){refresh();if(SF)sfOpen(SF.task);} if(p==='calc')runInfo(); window.scrollTo(0,0);}
-
-// ───── page 1
-const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','lobster_exec','python','modules','extra_sbatch'];
-const YF=['vasp_exec','mpi_launch','ranks','tcond_x','lobster_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','submit'];
-function setMode(m){SYS.system.mode=m;$('o-workstation').classList.toggle('on',m==='workstation');$('o-slurm').classList.toggle('on',m==='slurm');
- $('c-ws').style.display=m==='workstation'?'':'none';$('c-slurm').style.display=m==='slurm'?'':'none';}
-function fillSystem(j){SYS=j;const s=j.system;setMode(s.mode);
- for(const k of YF)$('y_'+k).value=s[k]??'';for(const k of HF)$('h_'+k).value=s.slurm[k]??'';
- $('y_vasp_version').value=s.vasp_version||'';$('y_vasp_version2').value=s.vasp_version||'';$('y_cores').textContent=j.cores;
- $('y_sbatch').textContent=j.sbatch?'sbatch is here: this GUI runs on the cluster, so it submits the jobs itself and goes on when they are done.':
-  'No sbatch here: each stage becomes a bundle (.tar.gz) to copy to the cluster, run with ./submit_all.sh, and import back. To have the GUI submit and follow the jobs itself, start it on the cluster (ssh -L 5070:localhost:5070 you@cluster, then aladyn-gui there).';
- $('y_checks').innerHTML=j.checks.map(c=>`<div class="${c.ok===true?'y':c.ok===false?'n':'q'}">${c.ok===true?'✓':c.ok===false?'✗':'·'} <b>${esc(c.name)}</b> — ${esc(c.detail)}</div>`).join('');
- $('y_file').textContent=(j.saved?'saved in ':'not saved yet; will be saved in ')+j.file;
- $('y_info').textContent={here:'Runs on this computer.',submit:'Jobs are submitted from here.',bundle:'Bundles for the cluster.'}[j.run_mode];}
-function sysPayload(){const s={mode:SYS.system.mode,slurm:{}};for(const k of YF)s[k]=$('y_'+k).value;for(const k of HF)s.slurm[k]=$('h_'+k).value;
- s.vasp_version=s.mode==='workstation'?$('y_vasp_version').value:$('y_vasp_version2').value;return s;}
-async function saveSystem(next){$('y_err').textContent='';const j=await post('/api/system',sysPayload());if(!j.ok){$('y_err').textContent=j.error;return;}
- fillSystem(j);if(next)go('calc');}
-
-// ───── page 2
-async function projects(sel){const j=await api('/api/projects');$('plist').innerHTML='<option value="">— a new project —</option>'+
- j.projects.map(p=>`<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');$('plist').value=sel||P||'';}
-let BR={};
-async function browse(path){$('br_box').style.display='';const j=await api('/api/browse'+(path?'?path='+q(path):''));
- if(!j.ok){$('br_msg').textContent=j.error;return;}BR=j;$('br_path').value=j.path;
- $('br_msg').textContent='Projects are marked ▶: click one to open it; click a folder to look inside. You can also type a path.';
- $('br_list').innerHTML=(j.project?'<div><a href="#" onclick="brPick(-1);return false"><b>▶ open this folder (a project)</b></a></div>':'')+
-  (j.dirs.map((d,i)=>`<div><a href="#" onclick="brPick(${i});return false">${d.project?'<b>▶ '+esc(d.name)+'</b> (project)':'📁 '+esc(d.name)}</a></div>`).join('')||'<span class="muted">no sub-folders</span>');}
-async function brPick(i){const d=i<0?{path:BR.path,project:true}:BR.dirs[i];if(!d.project){browse(d.path);return;}
- $('br_box').style.display='none';await openProject(d.path);await projects(P);}
-function newFromThis(){const s=getSettings();const pos=$('s_poscar').value;P=null;PAR=null;LOCKS={};s.name='';
- setSettings(s);$('s_snapshots').value=s.snapshots;$('s_snapshots').dataset.user=1;eqHint();$('s_poscar').value=pos;$('c_notes').innerHTML='<p class="note">A new project with the settings and POSCAR of the one that was open: give it a name (and a folder), change what you need, then Save.</p>';
- showFiles();applyLocks();$('hdrproj').textContent='';$('s_name').disabled=false;$('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();
- $('plist').value='';$('b_newfrom').style.display='none';inspect();}
-function pickProject(){const v=$('plist').value;if(v)openProject(v);else newProject();}
-function newProject(){P=null;PAR=null;INFO=null;LOCKS={};setSettings(SYS.defaults);$('s_poscar').value='';$('s_info').textContent='The structure is read as you paste it.';
- $('c_notes').innerHTML=$('w_notes').innerHTML='';showFiles();applyLocks();scOptions();$('hdrproj').textContent='';$('s_name').disabled=false;
- $('s_folder').disabled=false;delete $('s_folder').dataset.user;folderUi();$('b_newfrom').style.display='none';WSTEP=1;wShow();}
-function folderUi(){if(P||$('s_folder').dataset.user)return;const n=$('s_name').value.trim().replace(/[^A-Za-z0-9_.-]+/g,'_').replace(/^[._]+|[._]+$/g,'');
- $('s_folder').value=n?WORKDIR+'/'+n:'';}
-async function openProject(path){const j=await api('/api/project?project='+q(path));if(!j.ok){$('c_err').textContent=j.error;return;}
- P=j.project;$('hdrproj').textContent='project: '+j.name;$('plist').value=P;INFO=j.info;LOCKS=j.locks;setSettings(j.settings);$('s_poscar').value=j.poscar;
- $('s_snapshots').dataset.user=1;showInfo();scOptions(j.settings.supercell);PAR=j.params;showFiles(j.notes);fillDefaults();
- $('tc_text').value=j.tc?j.tc.text:'';$('tc_src').textContent=j.tc?j.tc.source:'';
- $('s_name').disabled=true;$('s_folder').value=P;$('s_folder').disabled=true;$('b_newfrom').style.display='';applyLocks();eqHint();}
-function setSettings(s){$('s_name').value=s.name||'';$('s_relaxed').checked=!!s.relaxed;$('s_exact_kmesh').checked=s.exact_kmesh!==false;$('s_functional').value=s.functional;$('s_accuracy').value=s.accuracy;
- if(s.kmesh==='coarse'||s.kmesh==='fine'){$('s_kmesh').value=s.kmesh;$('s_kmesh_c').value='';}else{$('s_kmesh').value='custom';$('s_kmesh_c').value=s.kmesh;} kmeshUi();
- for(const x of document.querySelectorAll('input[name=el]'))x.checked=(s.electronic||'').split(' ').includes(x.value);
- radio('born',s.born);for(const k of ['incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','extra'])$('s_'+k).value=s[k]||'';
- if(['incar_all','incar_relax','incar_scf','incar_dfpt'].some(k=>s[k]))$('d_incar').open=true;if(s.incar_snaps||s.kpoints_snaps)$('d_sc').open=true;
- setJob(s.job);$('s_snapshots').value=s.snapshots;delete $('s_snapshots').dataset.user;$('s_ranks').value=s.ranks;$('s_range').value=s.range;$('s_fc2range').value=s.fc2range;
- radio('disp_mode',s.disp_mode);$('s_disp_target').value=s.disp_target;$('s_temperature').value=s.temperature;
- radio('tc_job',String(s.tc_job));$('s_tc_mesh').value=s.tc_mesh||'';$('s_tc_T').value=s.tc_T||'';tcSolverUi(s.tc_solver||'0');
- for(const id of ['s_kpoints_snaps','s_tc_mesh','s_tc_T']){delete $(id).dataset.auto;delete $(id).dataset.send;}
- scOptions(s.supercell);fnote();pvRefresh();}
-function getSettings(){const km=$('s_kmesh').value==='custom'?$('s_kmesh_c').value:$('s_kmesh').value;
- const sc=$('s_supercell').value==='custom'?$('s_supercell_c').value:$('s_supercell').value;
- return {name:$('s_name').value,relaxed:$('s_relaxed').checked,exact_kmesh:$('s_exact_kmesh').checked,functional:$('s_functional').value,accuracy:$('s_accuracy').value,kmesh:km,born:radioVal('born'),
-  incar_all:$('s_incar_all').value,incar_relax:$('s_incar_relax').value,incar_scf:$('s_incar_scf').value,incar_dfpt:$('s_incar_dfpt').value,
-  incar_snaps:$('s_incar_snaps').value,kpoints_snaps:sendVal('s_kpoints_snaps'),job:JOB,supercell:sc,snapshots:$('s_snapshots').value,
-  disp_mode:radioVal('disp_mode'),disp_target:$('s_disp_target').value,temperature:$('s_temperature').value,ranks:$('s_ranks').value,range:$('s_range').value,
-  fc2range:$('s_fc2range').value,tc_job:radioVal('tc_job')||3,tc_mesh:sendVal('s_tc_mesh'),tc_T:sendVal('s_tc_T'),tc_solver:radioVal('tc_job')==='1'||$('s_tc_solver').value==='0'?'':$('s_tc_solver').value,
-  electronic:[...document.querySelectorAll('input[name=el]:checked')].map(x=>x.value).join(' '),extra:$('s_extra').value};}
-function elNote(){const el=[...document.querySelectorAll('input[name=el]:checked')].map(x=>x.value),f=$('s_functional').value;let t='';
- if(f==='HSE06'&&el.some(x=>x!=='elf'))t='HSE06: bands, DOS and LOBSTER are not run (non-self-consistent runs do not work with a hybrid functional); ELF is. ';
- if(JOB==='dft'&&!el.length)t+='DFT only without electronic-structure steps: the run stops after the SCF and DFPT.';
- $('s_elnote').textContent=t;}
-let JOB='focex_tc';
-function setJob(j){JOB=j;for(const k of ['focex','focex_tc','dft'])$('o-'+k).classList.toggle('on',j===k);$('c-tc').style.display=j==='focex_tc'?'':'none';
- $('c-fx').style.display=j==='dft'?'none':'';elNote();
- if(j==='focex_tc'&&$('s_ranks').value==='1 1 0 0 0 0 0 0')$('s_ranks').value='1 1 1 0 0 0 0 0';eqHint();runInfo();wShow();}
-// The two layouts of the Calculation page (the same boxes and the same Save): 'wiz' shows one section at a time
-// (cards with data-w = step), with Back / Next and a review of the settings as the last step; 'all' shows all of it.
-// The choice is kept in the browser (localStorage).
-const WNAMES={1:'Project and structure',2:'VASP',3:'What to compute',4:'FOCEX',5:'THERMACOND',6:'Review and start'};
-let LAYOUT='wiz',WSTEP=1;
-function wSteps(){return [1,2,3].concat(JOB==='dft'?[]:[4],JOB==='focex_tc'?[5]:[],[6]);}
-function setLayout(l){LAYOUT=l==='all'?'all':'wiz';try{localStorage.setItem('aladyn_layout',LAYOUT);}catch(e){}
- $('p-calc').classList.toggle('wiz',LAYOUT==='wiz');$('ly-wiz').classList.toggle('on',LAYOUT==='wiz');$('ly-all').classList.toggle('on',LAYOUT==='all');wShow();}
-function wShow(){const st=wSteps();if(!st.includes(WSTEP))WSTEP=st.filter(x=>x<WSTEP).pop()||1;const k=st.indexOf(WSTEP);
- document.querySelectorAll('#p-calc [data-w]').forEach(e=>e.classList.toggle('won',Number(e.dataset.w)===WSTEP));
- $('w_bar').innerHTML=st.map((n,i)=>`<div class="wstep${n===WSTEP?' on':i<k?' done':''}" onclick="wGo(${n})">${i+1} · ${WNAMES[n]}</div>`).join('');
- const wiz=LAYOUT==='wiz',last=k===st.length-1;$('w_back').disabled=k===0;$('w_next').style.display=wiz&&!last?'':'none';
- $('b_start').style.display=wiz&&!last?'none':'';if(wiz&&WSTEP===6)wSum();}
-// leaving step 1 for a later one needs a name and a POSCAR that could be read (a new project)
-function wCheck(to){if(to>1&&!P){if(!$('s_name').value.trim()||!$('s_poscar').value.trim())return 'Give a name and a POSCAR first.';
-  if(!INFO)return 'The POSCAR could not be read: see the message beside it.';}return '';}
-function wGo(n){const e=wCheck(n);$('c_err').textContent=e;if(e)n=1;WSTEP=n;wShow();window.scrollTo(0,0);}
-function wMove(d){const st=wSteps(),k=st.indexOf(WSTEP)+d;if(k>=0&&k<st.length)wGo(st[k]);}
-function wSum(){const s=getSettings(),a=ADV,i=INFO,x=t=>String(t).replace(/ /g,'x'),
-  row=(k,v,st)=>`<tr><td class="muted" style="white-space:nowrap">${k}</td><td>${v}</td><td><a href="#" onclick="wGo(${st});return false">change</a></td></tr>`;
- let h='<table>';
- h+=row('Project',esc(s.name||'—')+' <span class="muted">in '+esc(P||$('s_folder').value||'—')+'</span>',1);
- h+=row('Structure',i?`${esc(i.formula)}, ${i.natoms} atoms in the primitive cell, space group ${esc(i.sg)}`:'<span class="err">no POSCAR read yet</span>',1);
- h+=row('VASP',`${esc(s.functional)}, ${esc(s.accuracy)}; k-mesh of relaxation and SCF ${a&&a.N?esc(x(a.N)):esc(s.kmesh)}`+(s.relaxed?'; the relaxation is skipped':'')+
-  ([s.incar_all,s.incar_relax,s.incar_scf,s.incar_dfpt].some(t=>t&&t.trim())?'; with your own INCAR tags':''),2);
- h+=row('Born charges',({auto:'from DFPT when the SCF shows a band gap',on:'from DFPT',typed:'typed in dielectric.params',none:'none'})[s.born]||esc(s.born),2);
- if(s.electronic)h+=row('Electronic structure',esc(s.electronic),2);
- h+=row('Compute',({focex:'FOCEX',focex_tc:'FOCEX + THERMACOND',dft:'DFT only (no phonons)'})[s.job],3);
- if(s.job!=='dft'){
-  h+=row('Supercell',a&&a.sc?esc(a.sc).replace(' A ',' Å '):esc(s.supercell),4);
-  h+=row('k-mesh of the supercell runs',a&&a.M?`Γ ${esc(x(a.M))}`+(a.own?' (your KPOINTS)':'')+(a.exact?': exactly the k-points of the primitive mesh':
-   ' <span class="note">not exactly the k-points of the primitive mesh: forces and pressure are not guaranteed to agree with the primitive cell; you are asked to confirm at Save</span>'):'—',4);
-  h+=row('Snapshots',`${esc(s.snapshots)}`+(a&&a.natoms?` × ${a.natoms} atoms`:'')+`; displacements: `+(s.disp_mode==='temperature'?`temperature ${esc(s.temperature)} K`:`rms ${esc(s.disp_target)} Å`),4);
-  h+=row('Force constants',`ranks ${esc(s.ranks)}; shells ${esc(s.range)}`+(Number(s.fc2range)?`; FC2 range ${esc(s.fc2range)}`:''),4);
-  if(PAR){const ed=Object.keys(PAR).filter(k=>(k===CUR?$('f_text').value:PAR[k].edit)!==PAR[k].generated);
-   if(ed.length)h+=row('FOCEX input files','your own: '+esc(ed.map(k=>k.replace('_params','.params')).join(', ')),4);}}
- if(s.job==='focex_tc')h+=row('THERMACOND',({1:'linewidths on the band path',2:'RTA + direct solution',3:'RTA + iterative solution'})[s.tc_job]+
-  `; q mesh ${esc($('s_tc_mesh').value||'that of FOCEX')}; temperatures ${esc($('s_tc_T').value||'50 1000 20')} (Tmin Tmax number)`,5);
- if(s.extra&&s.extra.trim())h+=row('Your instruction lines',esc(s.extra.trim().split(/\n/).length+' line(s)'),6);
- h+=row('Runs',esc($('c_run').textContent),6)+'</table>';
- const lk=Object.keys(LOCKS||{}).length;
- h+=`<p class="muted" style="margin-top:8px">`+(lk?'Steps that are done keep their settings (🔒 on the boxes). ':'')+'<b>Save</b> writes the settings; <b>Save and start ▶</b> also starts the run.</p>';
- $('w_sum').innerHTML=h;}
-function kmeshUi(){$('s_kmesh_c').style.display=$('s_kmesh').value==='custom'?'':'none';khint();}
-function khint(){advise();fillDefaults();}
-// ADV: what the server says the agent will do with the k-mesh and the supercell of the page's settings (/api/kmesh_advice):
-// the mesh of the relaxation and SCF, the SMALL / LARGE cells, the mesh of the supercell runs, and the warning with the
-// recommended strict choice when that mesh has not exactly the k-points of the primitive mesh.
-let ADV=null,ADVT=0,ADVN=0;
-function advise(){clearTimeout(ADVT);ADVT=setTimeout(advNow,250);}
-async function advNow(){const k=++ADVN;if(!P&&!$('s_poscar').value.trim()){ADV=null;$('s_kadv').dataset.err='';advShow();return;}
- const j=await post('/api/kmesh_advice',{project:P,settings:getSettings(),poscar:$('s_poscar').value});if(k!==ADVN)return;
- ADV=j.ok?j.advice:null;$('s_kadv').dataset.err=j.ok?'':(j.error||'');advShow();}
-function advShow(){const a=ADV,sel=$('s_supercell'),x=t=>t.replace(/ /g,'x');
- for(const k of ['SMALL','LARGE']){const o=[...sel.options].find(q=>q.value===k),v=a&&a.options&&a.options[k];
-  if(o)o.textContent=(k==='SMALL'?'small':'large')+(v&&v.text?': '+v.text.replace(' A ',' Å '):(k==='SMALL'?' (faces ≥ 10 Å, ≤ 100 atoms)':' (faces ≥ 14 Å, ≤ 300 atoms)'));}
- let t='';if(a&&a.N)t=a.fixed?`${x(a.N)}, as used by the relaxation (01_relax/KPOINTS)`:
-  a.N0?`${x(a.N0)} for this cell, raised to ${x(a.N)}: the supercell then has a mesh (${x(a.M)}) with exactly the same k-points`:`${x(a.N)} for this cell`;
- $('s_khint').textContent=t;if(a&&a.kpoints)autoFill('s_kpoints_snaps',a.kpoints);
- const w=$('s_kadv');
- if(a&&a.warning)w.innerHTML=`<p class="note" style="color:#b45309;margin:2px 0">${esc(a.warning)}</p>`+
-   (a.locked?'':(a.rec&&a.rec.text?`<button class="btn" type="button" onclick="advUse()">Use the recommended</button> <span class="muted">or keep this choice: you are asked to confirm it when you save</span>`:''));
- else if(a&&a.exact)w.innerHTML=`<span class="muted">supercell runs: Γ mesh ${esc(x(a.M))}, exactly the k-points of the mesh ${esc(x(a.N))} of the primitive cell</span>`;
- else w.innerHTML=`<span class="muted">${esc((a&&a.note)||w.dataset.err||'')}</span>`;
- kpHint();eqHint();if(LAYOUT==='wiz'&&WSTEP===6)wSum();}
-function advUse(){const r=ADV&&ADV.rec;if(!r)return;const e=$('s_kpoints_snaps');if(!e.disabled){e.value='';delete e.dataset.auto;}
- if(r.supercell){$('s_exact_kmesh').checked=true;$('s_supercell').value=r.named||'SMALL';}scUi();}
-// The relaxation, SCF and DFPT inputs, generated by the server from the page's present settings (/api/incar_preview).
-// PV[step]: INCAR (with the step's own lines), base (without them), KPOINTS, source, locked. The INCAR box is
-// editable: the tags that differ from base become the step's own lines (hidden s_incar_<step>, saved as INCAR_<STEP>).
-let PV=null,PVS='relax',pvT=null;
-const PV_TRIG=['s_functional','s_accuracy','s_kmesh','s_kmesh_c','s_supercell','s_supercell_c','s_relaxed','s_ranks'];
-function pvRefresh(){clearTimeout(pvT);pvT=setTimeout(pvLoad,400);}
-async function pvLoad(){const t=$('s_poscar').value.trim();if(!t&&!P){PV=null;$('pv_incar').value='';$('pv_kpoints').value='';$('pv_src').textContent='(appears when the POSCAR is read)';$('pv_mine').textContent='';return;}
- const j=await post('/api/incar_preview',{project:P,settings:getSettings(),poscar:t});
- if(!j.ok){$('pv_src').textContent='(not generated: '+j.error+')';return;}PV=j.steps;pvShow();}
-function pvTags(t){const m={};for(const l of (t||'').split('\n')){const x=l.replace(/[!#].*/,'');const i=x.indexOf('=');if(i<0)continue;
- const k=x.slice(0,i).trim().toUpperCase();if(/^[A-Z][A-Z_0-9]*$/.test(k))m[k]=x.slice(i+1).trim().replace(/\s+/g,' ');}return m;}
-function pvShow(){if(!PV)return;const v=PV[PVS],e=$('pv_incar');if(document.activeElement!==e)e.value=v.INCAR;e.readOnly=!!v.locked;
- $('pv_kpoints').value=v.KPOINTS;$('pv_src').textContent='('+v.source+')';$('pv_lock').textContent=v.locked?'🔒 '+v.locked:'';pvMine([]);
- $('pv_later').textContent={relax:'',scf:'Shown as a fresh start (ISTART 0, ICHARG 2); when the relaxation kept the cell the SCF reads its CHGCAR and WAVECAR (ISTART 1, ICHARG 1).',
-  dfpt:radioVal('born')==='typed'||radioVal('born')==='none'?'Not run with these Born-charge choices (typed or none).':'EFIELD_PEAD is set from the SCF band gap when DFPT starts (half of the Zener limit).'}[PVS];}
-function pvMine(gone){const m=$('s_incar_'+PVS).value.trim();
- $('pv_mine').innerHTML=(m?'your lines (kept when the choices above change): <b>'+esc(m.split('\n').join('; '))+'</b>':'as generated')+
-  (gone.length?'<br><span class="err">removed: '+esc(gone.join(', '))+' — a generated tag cannot be removed; it comes back. Give it another value instead.</span>':'');}
-function pvEdited(){if(!PV||PV[PVS].locked)return;const b=pvTags(PV[PVS].base),e=pvTags($('pv_incar').value),mine=[],gone=[];
- for(const k in e)if(b[k]===undefined||b[k].toUpperCase()!==e[k].toUpperCase())mine.push(`${k} = ${e[k]}`);
- for(const k in b)if(!(k in e))gone.push(k);$('s_incar_'+PVS).value=mine.join('\n');pvMine(gone);}
-function pvPick(st){PVS=st;document.querySelectorAll('#pv_tabs .tab').forEach(x=>x.classList.toggle('on',x.id==='pvt-'+st));$('pv_incar').blur();pvShow();}
-function pvReset(){if(PV&&PV[PVS].locked)return;$('s_incar_'+PVS).value='';$('pv_incar').blur();pvRefresh();}
-document.addEventListener('change',e=>{const x=e.target;if(PV_TRIG.includes(x.id)||x.name==='born')pvRefresh();if(x.id==='s_functional')elNote();});
-// A default shown in a box: put in when the box is empty or still holds the previous default. Unless send is set, an
-// unchanged default is not saved (the agent makes the same value itself).
-function autoFill(id,val,send){const e=$(id);if(e.disabled)return;if(e.value===''||e.value===e.dataset.auto)e.value=val||'';e.dataset.auto=val||'';e.dataset.send=send?1:'';}
-function sendVal(id){const e=$(id);return e.value===e.dataset.auto&&!e.dataset.send?'':e.value;}
-function latdynLine(n){const t=PAR&&PAR.latdyn_params&&(PAR.latdyn_params.edit||PAR.latdyn_params.text);if(!t)return '';
- const l=t.split('\n')[n-1];return l?l.split('#')[0].trim().split(/\s+/).join(' '):'';}
-function fillDefaults(){
- if(P){autoFill('s_tc_mesh',latdynLine(1));autoFill('s_tc_T',latdynLine(6));}
- else{autoFill('s_tc_mesh',INFO&&INFO.tc_mesh||'',true);}
- $('s_tc_meshhint').textContent=P?($('s_tc_mesh').value===$('s_tc_mesh').dataset.auto?'that of FOCEX (latdyn.params line 1)':''):
-  (INFO?'about 1000 k-points per atom; denser meshes cost much more (the three-phonon sums grow as the square)':'');kpHint();}
-function kpHint(){const e=$('s_kpoints_snaps'),a=ADV;let t='';
- if(e.value&&e.value===e.dataset.auto)t=a&&a.has_exact?'the mesh the supercell runs get: exactly the k-points of the relaxation and SCF mesh; edit it to use your own':
-  'the mesh the supercell runs get: the k-spacing of the relaxation and SCF mesh, not the same k-points (see the warning at the supercell); edit it to use your own';
- else if(e.value)t='your own KPOINTS: the whole file'+(a&&a.own&&a.exact===false?'; not the k-points of the primitive mesh: see the warning at the supercell':'');
- $('s_kphint').textContent=t;}
-function tcSolverUi(cur){const j=radioVal('tc_job')||'3',e=$('s_tc_solver');cur=cur===undefined?e.value:String(cur);
- const o=j==='2'?[['0','GMRES on the full collision matrix (default)'],['1','SVD of the full collision matrix (slower; a check)']]:
-  [['0','iteration (default)'],['2','matrix-free GMRES (converges further, to 1e-8)']];
- e.innerHTML=o.map(([k,t])=>`<option value="${k}">${k}: ${t}</option>`).join('');e.value=o.some(x=>x[0]===cur)?cur:'0';
- $('tc_solver_box').style.display=j==='1'?'none':'';}
-function fnote(){const v=SYS&&SYS.vasp_major;$('s_fnote').textContent=$('s_functional').value==='R2SCAN'&&v==='5'?'r2SCAN needs VASP 6 (or 5.4.4 with the r2SCAN patch): VASP 5 runs PBE instead':
- ($('s_functional').value==='R2SCAN'&&!v?'r2SCAN needs VASP 6: give the VASP version on the System page':'');}
-// The file chooser is a button, not the bare <input type=file>: a disabled file input (POSCAR locked once the
-// relaxation is done or running) ignores clicks without a word. Locked: say why and offer a new project.
-function choosePos(){$('s_posnote').innerHTML='';
- if(LOCKS.poscar){$('s_posnote').innerHTML='<p class="note">The POSCAR of this project can no longer change ('+esc(LOCKS.poscar)+
-  '). To start from another POSCAR: <button class="btn" type="button" onclick="newProject();choosePos()">New project</button> '+
-  '<button class="btn" type="button" onclick="newFromThis();choosePos()">New project with these settings</button></p>';return;}
- $('s_file').click();}
-function readPos(){const f=$('s_file').files[0];if(!f)return;$('s_file').value='';f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value){$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');folderUi();}poscarChanged();});}
-function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
-async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
- const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}
- INFO=j.info;showInfo();scOptions($('s_supercell').value);pvRefresh();}
-function showInfo(){if(!INFO){return;}const i=INFO,l=i.latp;
- $('s_info').innerHTML=`<div class="summary"><b>${esc(i.formula)}</b>, space group <b>${esc(i.sg)}</b><br>${i.natoms} atoms in the primitive cell`+
-  (i.natoms!==i.natoms_input?` (your cell: ${i.natoms_input})`:'')+`, ${i.nconv} in the conventional cell<br>a b c = ${l.slice(0,3).join(' ')} Å; ${l.slice(3).join(' ')}°`+
-  (i.metal_guess?'<br><span class="note">all elements metallic: choose the fine k-mesh</span>':'')+`</div>`;}
-function scOptions(cur){const sel=$('s_supercell');
- sel.innerHTML='<option value="SMALL">small (faces ≥ 10 Å, ≤ 100 atoms)</option><option value="LARGE">large (faces ≥ 14 Å, ≤ 300 atoms)</option><option value="custom">my own (9 integers)</option>';
- cur=cur||'SMALL';if(cur==='SMALL'||cur==='LARGE')sel.value=cur;else{sel.value='custom';$('s_supercell_c').value=cur;}scUi();}
-function scUi(){$('s_supercell_c').style.display=$('s_supercell').value==='custom'?'':'none';eqHint();khint();}
-function suggest(n){const r=$('s_ranks').value.split(' ').map(Number);const t=r[3]?30000:r[2]?15000:3000;return Math.max(r[2]?10:5,Math.min(100,Math.ceil(t/(3*n))));}
-function eqHint(){const v=ADV&&ADV.natoms;const n=v,m=parseInt($('s_snapshots').value)||0;
- if(v&&!$('s_snapshots').dataset.user&&!LOCKS.snapshots){$('s_snapshots').value=suggest(n);}
- $('s_snhint').textContent=n?`${parseInt($('s_snapshots').value)||0} × ${n} atoms × 3 = ${(3*n*(parseInt($('s_snapshots').value)||0)).toLocaleString()} force components (suggested: ${suggest(n)})`:'';}
-function applyLocks(){document.querySelectorAll('[data-f]').forEach(e=>{const f=e.dataset.f;e.disabled=!!LOCKS[f];});
- for(const f of ['poscar','functional','born','incar_all','incar_relax','incar_scf','incar_dfpt','incar_snaps','kpoints_snaps','supercell','snapshots','disp_mode']){const e=$('lk_'+f);if(e)e.textContent=LOCKS[f]?'🔒 '+LOCKS[f]:'';}
- const dft=!!LOCKS.functional;for(const id of ['s_accuracy','s_kmesh','s_kmesh_c'])$(id).disabled=dft;}
-function showFiles(notes){if(!PAR){$('f_none').style.display='';$('f_box').style.display='none';return;}$('f_none').style.display='none';$('f_box').style.display='';
- for(const k in PAR)PAR[k].edit=PAR[k].text;$('f_notes').innerHTML=(notes||[]).map(n=>`<p class="note">${esc(n)}</p>`).join('');
- $('f_tabs').innerHTML=Object.keys(PAR).map(k=>`<div class="tab" id="ft-${k}" onclick="pickFile('${k}')">${k.replace('_params','.params')}</div>`).join('');pickFile(CUR,true);}
-function pickFile(k,first){if(PAR&&PAR[CUR]&&!first)PAR[CUR].edit=$('f_text').value;CUR=k;document.querySelectorAll('#f_tabs .tab').forEach(e=>e.classList.remove('on'));
- $('ft-'+k).classList.add('on');$('f_text').value=PAR[k].edit;$('f_src').textContent=PAR[k].source;}
-function resetFile(){$('f_text').value=PAR[CUR].generated;}
-function runInfo(){if(!SYS)return;const s=SYS.system,h=s.slurm;$('c_run').textContent={here:`Runs here: VASP with ${s.ranks} MPI ranks (${s.mpi_launch})${JOB==='dft'?', DFT steps only':', then FOCEX'+(JOB==='focex_tc'?' and THERMACOND':'')}, without stopping.`,
- submit:`Each stage is submitted to SLURM (${h.partition}, ${h.nodes} node × ${h.ntasks_per_node} tasks); the GUI goes on when the jobs are done.`,
- bundle:'Each stage becomes a bundle to run on the cluster and import back.'}[SYS.run_mode]+' (System page)';}
-async function save(start){$('c_err').textContent='';const b={project:P,settings:getSettings(),poscar:$('s_poscar').value,folder:P?'':$('s_folder').value,start:!!start};
- if(PAR){PAR[CUR].edit=$('f_text').value;b.params={};for(const k in PAR)if(PAR[k].edit!==PAR[k].text)b.params[k]=PAR[k].edit;}  // only files edited on this page: one loaded before the relaxation/DFPT must not save their old versions
- if(!P&&(!b.settings.name||!b.poscar.trim())){$('c_err').textContent='Give a name and a POSCAR first.';return;}
- $('c_run').textContent=P?'saving ...':'setting up the project (POTCAR, k-mesh, relaxation inputs) ...';
- let j=await post('/api/save',b);
- if(!j.ok&&j.confirm){   // a supercell mesh that has not exactly the k-points of the primitive mesh: run only when confirmed
-  if(!confirm(j.confirm+'\n\nOK: save and run it with this k-mesh all the same.\nCancel: go back and choose (the button "Use the recommended" is at the supercell).')){
-   $('c_err').textContent='Not saved: choose the recommended supercell and k-mesh, or confirm your own.';$('d_sc').open=true;runInfo();return;}
-  b.confirm_kmesh=true;j=await post('/api/save',b);}
- if(!j.ok){$('c_err').textContent=j.error;runInfo();return;}
- await projects(j.project);await openProject(j.project);$('c_notes').innerHTML=$('w_notes').innerHTML=j.notes.map(n=>`<p class="note">${esc(n)}</p>`).join('');runInfo();wShow();
- if(start)go('prog');}
-
-// ───── page 3
-function logTab(k){LOGTAB=k;for(const t of ['job','rep','ins'])$('lt-'+t).classList.toggle('on',t===k);showLog();}
-function showLog(){if(!STAT)return;const el=$('g_log');const atEnd=el.scrollTop+el.clientHeight>=el.scrollHeight-20;
- el.textContent=LOGTAB==='job'?((STAT.job.lines||[]).join('\n')+(STAT.job.result?'\n=> '+STAT.job.result:'')||'—'):LOGTAB==='rep'?STAT.report.join('\n'):STAT.instr;
- if(atEnd)el.scrollTop=el.scrollHeight;}
-const TITLES={new:'Ready to start',running:'Running',jobs:'Waiting for the cluster jobs',bundle:'Run the bundle on the cluster',waiting:'Inputs ready',failed:'A step failed',stopped:'Stopped',done:'Done'};
-async function refresh(){clearTimeout(timer);if(!P){$('g_none').style.display='';$('g_box').style.display='none';return;}
- const j=await api('/api/status?project='+q(P));if(!j.ok){$('g_msg').textContent=j.error;timer=setTimeout(refresh,15000);return;}
- STAT=j;$('g_none').style.display='none';$('g_box').style.display='';$('g_banner').className='banner '+j.phase;$('g_title').textContent=TITLES[j.phase]+' — '+j.name;$('g_text').textContent=j.text;
- const B=[];const b=(a,t,c)=>B.push(`<button class="btn ${c||''}" onclick="act('${a}')">${t}</button>`);
- if(j.phase==='new')b('start','Start ▶','p big');
- if(['stopped','waiting'].includes(j.phase))b('start','Continue ▶','p big');
- if(j.phase==='failed'){b('retry','Retry ▶','p big');B.push(`<button class="btn" onclick="go('calc')">Change the settings</button>`);}
- if(j.phase==='running')b('stop','Stop','danger');
- if(j.phase==='jobs'){b('check_jobs','Check now');b('stop','Stop following');b('cancel','Cancel the jobs','danger');}
- if(j.phase==='bundle'&&j.bundle){B.push(`<a class="btn p" href="/api/file?download=1&project=${q(P)}&path=${q(j.bundle)}">Download ${esc(j.bundle.split('/').pop())}</a>`);b('stop','Stop (to change the settings)');}
- if(['new','stopped','waiting','done'].includes(j.phase))B.push(`<button class="btn" onclick="go('calc')">Settings</button>`);
- $('g_btns').innerHTML=B.join('');$('g_imp').style.display=j.phase==='bundle'?'':'none';
- $('g_steps').innerHTML=j.steps.map((s,i)=>`<div class="step ${s.status}"><div class="dot">${['done','provided'].includes(s.status)?'✓':s.status==='failed'?'!':s.status==='skipped'?'–':i+1}</div><div><b>${esc(s.title)}</b> <span class="muted">${s.status==='todo'?'':s.status}</span>${s.files?`<a class="sa" onclick="sfOpen('${s.task}')">Files</a>`:''}${s.again&&!j.job.running&&j.phase!=='jobs'?`<a class="sa" onclick="runFrom('${s.task}','${esc(s.title)}')">Run again from here</a>`:''}<small>${esc(s.message||s.what)}</small></div></div>`).join('');
- showLog();$('g_diag').textContent=j.diagnose;fitCard(j);
- const R=[];if(j.sg)R.push(`<tr><td>space group</td><td>${esc(j.sg)}</td></tr>`);if(j.gap!=null)R.push(`<tr><td>band gap (SCF)</td><td>${j.gap.toFixed(3)} eV</td></tr>`);
- R.push(`<tr><td>Born charges</td><td>${j.born?'from DFPT, in dielectric.params':'none'}</td></tr>`);
- if(j.focex){const f=j.focex;R.push(`<tr><td>FOCEX fit error</td><td>${f.err!=null?f.err.toFixed(3)+' %':'—'}</td></tr><tr><td>equations / unknowns</td><td>${f.eq??'—'} / ${f.unk??'—'}</td></tr><tr><td>highest frequency</td><td>${f.wmax!=null?f.wmax.toFixed(1)+' 1/cm':'—'}</td></tr><tr><td>lowest ω²</td><td>${f.w2min!=null?f.w2min.toFixed(1)+' (1/cm)²'+(f.w2min<-10?' — imaginary modes':''):'—'}</td></tr>`);}
- $('g_res').innerHTML=`<table class="k">${R.join('')}</table>`+(j.pdfs.length?'<p style="margin-top:8px">Plots: '+j.pdfs.map(f=>`<a href="#" onclick="pdf('${esc(f)}');return false">${esc(f)}</a>`).join(' · ')+'</p>':'');
- $('g_hist').innerHTML=j.snaps&&!$('g_hist').dataset.done?['disp','comp'].map(k=>`<img style="max-width:48%" src="/api/histogram/${k}?project=${q(P)}">`).join(''):$('g_hist').innerHTML;if(j.snaps)$('g_hist').dataset.done=1;
- timer=setTimeout(refresh,j.job.running?2500:(j.phase==='jobs'?10000:15000));}
-function pdf(f){const v=$('g_pdf');v.style.display='block';v.src='/api/file?project='+q(P)+'&path='+q(f);}
-async function act(a){if(!P)return;if(a==='cancel'&&!confirm('Cancel the submitted SLURM jobs (scancel)?'))return;
- $('g_msg').textContent='...';const j=await post('/api/action',{project:P,action:a});$('g_msg').textContent=j.ok?(j.message||''):j.error;if(PAGE!=='prog')go('prog');else refresh();}
-async function imp(){const f=$('g_file').files[0];if(!f||!P)return;const fd=new FormData();fd.append('project',P);fd.append('file',f);$('g_msg').textContent='importing ...';
- const j=await api('/api/import',{method:'POST',body:fd});$('g_msg').textContent=j.ok?j.message:j.error;refresh();}
-// The input files of one step, as they are in its run folder (/api/stepfiles). SF: {task, files:[{path,label,text,
-// edit,mine,note}], cur}. Save marks an edited file as the user's: the agent then runs it as it is and does not write
-// it again; "Back to the generated file" gives it back to the agent. FOCEX's five files go through the instruction
-// file (the same as on the Calculation page).
-let SF=null;
-// Other fits of the same data (/api/fits, focex-agent newfit / fit): the list, and the form of a new one. The form is
-// not drawn again at every refresh (the name being typed would be lost); the files of a fit are edited in the card of
-// the step files (task fit:NAME).
-function fitCard(j){$('ft_card').style.display=j.can_fit?'':'none';if(!j.can_fit)return;const run=!j.job.running&&j.phase!=='jobs';
- const pl=f=>f.pdfs.length?`<details style="margin-top:2px"><summary class="muted">${f.pdfs.length} plots</summary>${f.pdfs.map(x=>`<a href="#" onclick="pdf('${esc(x)}');return false">${esc(x)}</a>`).join(' · ')}</details>`:'';
- $('ft_list').innerHTML=j.fits.length?'<table class="k"><tr><td><b>fit</b></td><td><b>FOCEX</b></td><td><b>THERMACOND</b></td><td></td></tr>'+j.fits.map(f=>`<tr><td><b>${esc(f.name)}</b><br><span class="muted">${esc(f.dir)}</span></td>
-  <td>${f.focex?(f.focex.ok?`error ${f.focex.err.toFixed(3)} %, ${f.focex.eq} equations / ${f.focex.unk} unknowns, highest ${f.focex.wmax.toFixed(0)} 1/cm, lowest ω² ${f.focex.w2min.toFixed(1)}${f.focex.w2min<-10?' — imaginary modes':''}`:'failed: '+esc(f.focex.why||'')):'not run yet'}${f.when?` <span class="muted">(${esc(f.when)})</span>`:''}${pl(f)}</td>
-  <td>${f.tc_dir?esc(f.tc_dir)+'<br><span class="muted">'+(f.tc?esc((f.tc.ok?'':'failed: ')+f.tc.message):'not run yet')+'</span>':'—'}</td>
-  <td style="white-space:nowrap"><a class="sa" onclick="sfOpen('fit:${esc(f.name)}')">Files</a>${run?`<a class="sa" onclick="fitRun('${esc(f.name)}')">Run ▶</a>`:''}</td></tr>`).join('')+'</table>':'<p class="muted">None yet.</p>';
- const names=['',...j.fits.map(f=>f.name)],sel=$('ft_from');if(sel.dataset.k!==P+'|'+names.join('|')){const v=sel.value;sel.innerHTML=names.map(n=>`<option value="${esc(n)}">${n?'05_focex_'+esc(n):'05_focex (the fit of the steps above)'}</option>`).join('');if(names.includes(v))sel.value=v;sel.dataset.k=P+'|'+names.join('|');}
- if($('ft_tc').dataset.p!==P){$('ft_tc').checked=j.tc_on;$('ft_tc').dataset.p=P;$('ft_msg').textContent='';}}
-async function fitNew(){if(!P)return;const j=await post('/api/fits',{project:P,action:'new',name:$('ft_name').value,source:$('ft_from').value,thermacond:$('ft_tc').checked});
- if(!j.ok){$('ft_msg').textContent=j.error;return;}$('ft_name').value='';$('ft_msg').textContent='created '+j.dir+': edit its files below, then run it';await refresh();sfOpen('fit:'+j.name);}
-async function fitRun(n){if(!P||!confirm('Run the fit '+n+' on the files of 05_focex_'+n+' as they are?'))return;
- const j=await post('/api/fits',{project:P,action:'run',name:n});$('ft_msg').textContent=j.ok?j.message:j.error;refresh();}
-async function sfOpen(task){if(!P)return;const j=await api('/api/stepfiles?project='+q(P)+'&task='+q(task));
- if(!j.ok){$('g_msg').textContent=j.error;return;}sfShow(j,SF&&SF.task===task?SF.cur:0);$('sf_card').scrollIntoView({behavior:'smooth',block:'nearest'});}
-function sfShow(j,cur){SF={task:j.task,files:j.files,cur:Math.min(cur||0,Math.max(0,j.files.length-1)),redo:j.redo,fit:j.fit||''};for(const f of SF.files)f.edit=f.text;
- $('sf_card').style.display='';$('sf_title').textContent=j.title;$('sf_notes').innerHTML=(j.notes||[]).map(n=>`<p class="note">${esc(n)}</p>`).join('');
- $('sf_tabs').innerHTML=SF.files.map((f,i)=>`<div class="tab" id="sft-${i}" onclick="sfPick(${i})">${esc(f.label)}</div>`).join('');
- $('sf_redo').textContent=j.hint||('Running again from this step also runs again: '+j.redo.slice(1).join(', ')+'. Old OUTCARs are kept as OUTCAR.1, ...; nothing is deleted.');$('sf_reset').style.display=j.fit?'none':'';
- const none=!SF.files.length;$('sf_text').style.display=none?'none':'';$('sf_save').disabled=none||j.busy;$('sf_reset').disabled=none||j.busy;$('sf_run').disabled=j.busy;
- $('sf_run').textContent=j.fit?'Save and run this fit ▶':none?'Run again from this step ▶':'Save and run again from this step ▶';
- if(none){$('sf_src').textContent='This step has no input file to edit here.';return;}sfPick(SF.cur,true);}
-function sfPick(i,first){if(!first)SF.files[SF.cur].edit=$('sf_text').value;SF.cur=i;document.querySelectorAll('#sf_tabs .tab').forEach((e,k)=>e.classList.toggle('on',k===i));
- const f=SF.files[i];$('sf_text').value=f.edit;$('sf_src').textContent=f.path.includes('/')?f.path+' — '+f.note:f.note;sfEdited();}
-function sfEdited(){if(!SF||!SF.files.length)return;const f=SF.files[SF.cur];$('sf_msg').textContent=$('sf_text').value!==f.text?'edited, not saved':'';}
-function sfClose(){SF=null;$('sf_card').style.display='none';}
-async function sfSave(run){if(!P||!SF)return;const files={};if(SF.files.length){SF.files[SF.cur].edit=$('sf_text').value;for(const f of SF.files)if(f.edit!==f.text)files[f.path]=f.edit;}
- if(!run&&!Object.keys(files).length){$('sf_msg').textContent='no change';return;}
- if(run&&!confirm(SF.fit?'Run the fit '+SF.fit+'?\n\nThis runs: '+SF.redo.join(', ')+'.':'Run again from "'+$('sf_title').textContent+'"?\n\nThese steps are run again: '+SF.redo.join(', ')+'.'))return;
- $('sf_msg').textContent='saving ...';const b={project:P,task:SF.task,files,run};let j=await post('/api/stepfiles',b);
- if(!j.ok&&j.confirm){if(!confirm(j.confirm+'\n\nOK: save this KPOINTS all the same.\nCancel: go back.')){$('sf_msg').textContent='not saved';return;}
-  b.confirm_kmesh=true;j=await post('/api/stepfiles',b);}
- if(!j.ok){$('sf_msg').textContent=j.error;return;}sfShow(j,SF.cur);$('sf_msg').textContent=run?'started':'saved';refresh();}
-async function sfReset(){if(!P||!SF||!SF.files.length)return;const f=SF.files[SF.cur];
- if(SF.task==='focex'){const j=await api('/api/project?project='+q(P));if(j.ok&&j.params&&j.params[f.path]){$('sf_text').value=j.params[f.path].generated;sfEdited();}return;}
- if(!f.mine){$('sf_msg').textContent='this file is the generated one';return;}
- const j=await post('/api/stepfiles',{project:P,task:SF.task,files:{},reset:[f.path]});if(!j.ok){$('sf_msg').textContent=j.error;return;}
- sfShow(j,SF.cur);$('sf_msg').textContent='the agent writes it again when the step runs';}
-async function runFrom(task,title){if(!P)return;const j=await api('/api/stepfiles?project='+q(P)+'&task='+q(task));if(!j.ok){$('g_msg').textContent=j.error;return;}
- if(!confirm('Run again from "'+title+'"?\n\nThese steps are run again: '+j.redo.join(', ')+'.\nOld OUTCARs are kept as OUTCAR.1, ...'))return;
- $('g_msg').textContent='...';const r=await post('/api/action',{project:P,action:'run_from',task});$('g_msg').textContent=r.ok?(r.message||''):r.error;refresh();}
-async function cloneProj(){const j=await post('/api/clone',{project:P,name:$('k_name').value,supercell:$('k_supercell').value,snapshots:$('k_snapshots').value,temperature:$('k_temperature').value});
- $('k_msg').textContent=j.ok?' created '+j.project:' '+j.error;if(j.ok){await projects(j.project);await openProject(j.project);go('calc');}}
-document.addEventListener('change',e=>{if(e.target.id==='s_functional')fnote();});
-
-(async()=>{const j=await api('/api/system');if(!j.ok){document.body.innerHTML='<p class="err" style="padding:20px">'+esc(j.error)+'</p>';return;}
- fillSystem(j);const pl=await api('/api/projects');await projects(pl.last);if(pl.last)await openProject(pl.last);else newProject();let ly='wiz';try{ly=localStorage.getItem('aladyn_layout')||'wiz';}catch(e){}setLayout(ly);go(j.saved?'calc':'sys');})();
-</script></body></html>
-"""
-
-
+# ── start ─────────────────────────────────────────────────────────────────────
 def main():
     global WORKDIR
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

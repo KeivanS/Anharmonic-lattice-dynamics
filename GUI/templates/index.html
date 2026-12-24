@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ALADYN GUI</title>
+<link rel="stylesheet" href="/static/aladyn-gui.css?v=__STAMP__"></head><body data-workdir="__WORKDIR__">
+<header><h1>ALADYN GUI</h1><span class="v">FOCEX · SC-SNAPS · THERMACOND — v__VERSION__</span>
+<nav><button type="button" id="n-sys" onclick="go('sys')"><b>1</b>System</button><button type="button" id="n-calc" onclick="go('calc')"><b>2</b>Calculation</button><button type="button" id="n-prog" onclick="go('prog')"><b>3</b>Progress and results</button></nav>
+<span id="hdrproj"></span></header>
+
+<!-- ───────────────────────── page 1: system ───────────────────────── -->
+<section class="page" id="p-sys">
+ <div class="card"><div class="ct">Where do the calculations run?</div>
+  <div class="opts">
+   <button type="button" class="opt" id="o-workstation" onclick="setMode('workstation')"><b>This workstation</b>
+    <span class="od">VASP, FOCEX and THERMACOND run on this computer, one step after the other, until the end.</span></button>
+   <button type="button" class="opt" id="o-slurm" onclick="setMode('slurm')"><b>HPC cluster (SLURM)</b>
+    <span class="od">Every DFT stage and THERMACOND run as SLURM jobs. When this GUI runs on the cluster (login node, through an ssh
+    tunnel) it submits them and goes on by itself when they are done; elsewhere it makes bundles to run there.</span></button>
+  </div></div>
+
+ <div class="card" id="c-ws"><div class="ct">This workstation</div>
+  <div class="grid">
+   <div><label for="y_vasp_exec">VASP command (vasp_std) <span class="req" title="required">*</span></label><input id="y_vasp_exec" aria-required="true"></div>
+   <div><label>VASP version</label><select id="y_vasp_version"><option value="">read from the binary</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
+   <div><label>MPI launcher (the rank count follows it)</label><input id="y_mpi_launch"></div>
+   <div><label>MPI ranks (cores: <span id="y_cores"></span>)</label><input id="y_ranks"></div>
+   <div><label>THERMACOND binary</label><input id="y_tcond_x"></div>
+   <div><label>LOBSTER binary <small>(only for the LOBSTER option)</small></label><input id="y_lobster_x" placeholder="e.g. ~/bin/lobster-5.1.1"></div>
+  </div></div>
+
+ <div class="card" id="c-slurm"><div class="ct">The cluster</div>
+  <p class="muted" id="y_sbatch"></p>
+  <div class="grid">
+   <div><label>Account (allocation)</label><input id="h_account"></div>
+   <div><label>Partition</label><input id="h_partition"></div>
+   <div><label>Nodes per VASP job</label><input id="h_nodes"></div>
+   <div><label>Tasks (MPI ranks) per node</label><input id="h_ntasks_per_node"></div>
+   <div><label>Walltime of a VASP job</label><input id="h_time"></div>
+   <div><label>Walltime of THERMACOND</label><input id="h_time_thermacond"></div>
+   <div><label>Memory (optional, e.g. 64G)</label><input id="h_mem"></div>
+   <div><label>MPI launcher (srun or mpirun)</label><input id="h_mpi_cmd"></div>
+   <div><label>VASP command on the cluster</label><input id="h_vasp_exec"></div>
+   <div><label>VASP version on the cluster</label><select id="y_vasp_version2"><option value="">unknown</option><option value="6">6</option><option value="5">5 (no r2SCAN)</option></select></div>
+   <div><label>THERMACOND binary on the cluster</label><input id="h_tcond_exec"></div>
+   <div><label>LOBSTER binary on the cluster <small>(LOBSTER option)</small></label><input id="h_lobster_exec"></div>
+   <div><label>python3 on the cluster</label><input id="h_python"></div>
+   <div><label>Jobs</label><select id="y_submit"><option value="auto">submit from here when sbatch is here, else bundles</option><option value="bundle">always bundles</option></select></div>
+  </div>
+  <div class="grid" style="margin-top:8px;grid-template-columns:1fr 1fr">
+   <div><label>Lines run before VASP / THERMACOND in every job (module load ...)</label><textarea id="h_modules" rows="3"></textarea></div>
+   <div><label>More #SBATCH lines (optional)</label><textarea id="h_extra_sbatch" rows="3"></textarea></div>
+  </div></div>
+
+ <div class="card"><div class="ct">Here (where this GUI runs)</div>
+  <div class="grid">
+   <div><label for="y_potcar_dir">POTCAR library (VASP_POTCAR_DIR) <span class="req" title="required">*</span></label><input id="y_potcar_dir" aria-required="true"></div>
+   <div><label>FOCEX</label><input id="y_focex_x"></div>
+   <div><label>SC-SNAPS</label><input id="y_sc_snaps_x"></div>
+   <div><label>read_outcar</label><input id="y_read_outcar_x"></div>
+  </div>
+  <p class="muted" style="margin-top:6px">The POTCAR is built here and FOCEX runs here (on a cluster: on the login node, 4 threads). <span class="req">*</span> required.</p></div>
+
+ <div class="card"><div class="ct">Check <small id="y_file"></small></div><div class="checks" id="y_checks"></div><div class="err" id="y_err"></div></div>
+ <div class="foot"><span class="info" id="y_info"></span>
+  <button class="btn" onclick="saveSystem(false)">Save</button><button class="btn p big" onclick="saveSystem(true)">Save and go on →</button></div>
+</section>
+
+<!-- ───────────────────────── page 2: calculation ───────────────────────── -->
+<section class="page" id="p-calc">
+ <div style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><span class="muted">Layout of this page:</span>
+  <button type="button" class="tab" id="ly-wiz" onclick="setLayout('wiz')">Step by step (recommended)</button><button type="button" class="tab" id="ly-all" onclick="setLayout('all')">Advanced: show all settings</button></div>
+ <div id="w_bar" class="wonly"></div>
+ <div class="card" data-w="1"><div class="ct">Project</div>
+  <div class="grid">
+   <div><label>Open</label><select id="plist" onchange="pickProject()"></select>
+    <button class="btn" type="button" onclick="browse()">Open a folder…</button><button class="btn" type="button" id="b_newfrom" onclick="newFromThis()" style="display:none">New project with these settings</button></div>
+   <div><label for="s_name">Name of the project <span class="req" title="required">*</span></label><input id="s_name" placeholder="e.g. AlAs" oninput="folderUi()" aria-required="true"></div>
+  </div>
+  <div id="br_box" style="display:none;margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:8px">
+   <div style="display:flex;gap:6px;align-items:center"><button class="btn" type="button" onclick="browse(BR.parent)">↑ up</button>
+    <input id="br_path" style="flex:1" onkeydown="if(event.key==='Enter')browse(this.value)"><button class="btn" type="button" onclick="browse($('br_path').value)">Go</button>
+    <button class="btn" type="button" onclick="$('br_box').style.display='none'">Close</button></div>
+   <div class="muted" id="br_msg" style="margin:4px 0"></div>
+   <div id="br_list" style="max-height:260px;overflow:auto"></div></div>
+  <div style="margin-top:8px"><label>Folder of the calculations (full path; made if it does not exist; an existing folder that holds files is not used)</label>
+   <input id="s_folder" placeholder="__WORKDIR__/<name>" oninput="this.dataset.user=this.value?1:''"></div><div id="c_notes"></div></div>
+
+ <div class="card" data-w="1"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
+  <div class="grid" style="grid-template-columns:2fr 1fr">
+   <div><label for="s_poscar">POSCAR (choose a file or paste) <span class="req" title="required">*</span></label><button class="btn" type="button" onclick="choosePos()">Choose a POSCAR file…</button>
+    <input type="file" id="s_file" onchange="readPos()" style="display:none"><div id="s_posnote"></div>
+    <textarea id="s_poscar" rows="9" placeholder="POSCAR" oninput="poscarChanged()" data-f="poscar" aria-required="true"></textarea>
+    <div class="muted"><span class="req">*</span> required</div></div>
+   <div><div id="s_info" class="muted">The structure is read as you paste it.</div>
+    <label style="margin-top:10px"><input type="checkbox" id="s_relaxed" data-f="relaxed">Already relaxed with these same settings (skip the relaxation)</label></div>
+  </div></div>
+
+ <div class="card" data-w="2"><div class="ct">2 · VASP: relaxation, SCF, DFPT</div>
+  <div class="grid">
+   <div><label>Functional <span class="lock" id="lk_functional"></span></label><select id="s_functional" data-f="functional"><option>R2SCAN</option><option>PBEsol</option><option>PBE</option><option>LDA</option><option>HSE06</option></select><div class="note" id="s_fnote"></div></div>
+   <div><label>Accuracy</label><select id="s_accuracy" data-f="accuracy"><option value="Accurate">Accurate (ENCUT 600 eV, EDIFF 1E-7)</option><option value="Normal">Normal (450 eV, 1E-6)</option></select></div>
+   <div><label>k-mesh of relaxation and SCF</label><select id="s_kmesh" data-f="kmesh" onchange="kmeshUi()"><option value="coarse">coarse (1000 k-points per atom)</option><option value="fine">fine (6000; metals)</option><option value="custom">n1 n2 n3 ...</option></select>
+    <input id="s_kmesh_c" placeholder="8 8 8" style="display:none;margin-top:4px" data-f="kmesh" oninput="advise()"><div class="muted" id="s_khint"></div></div>
+  </div>
+  <div style="margin-top:10px"><label>Born charges and ε∞ (LO-TO splitting of polar crystals) <span class="lock" id="lk_born"></span></label>
+   <div class="radios" id="s_born">
+    <label><input type="radio" name="born" value="auto" data-f="born">from DFPT when the SCF shows a band gap <small>(default)</small></label>
+    <label><input type="radio" name="born" value="on" data-f="born">from DFPT always</label>
+    <label><input type="radio" name="born" value="typed" data-f="born">I give them <small>(type them in dielectric.params below)</small></label>
+    <label><input type="radio" name="born" value="none" data-f="born">none <small>(no DFPT; no LO-TO splitting)</small></label>
+   </div></div>
+  <div style="margin-top:10px"><label>Electronic structure on the SCF of the relaxed cell <small>(optional; VASP-Flow's steps and plots, after the DFPT)</small></label>
+   <div class="radios" id="s_el">
+    <label><input type="checkbox" name="el" value="bands" onchange="elNote()">band structure <small>(non-self-consistent along the high-symmetry path; fat bands) → 08_bands</small></label>
+    <label><input type="checkbox" name="el" value="dos" onchange="elNote()">density of states <small>(2× the SCF k-mesh, tetrahedra; projected on the elements) → 09_dos</small></label>
+    <label><input type="checkbox" name="el" value="elf" onchange="elNote()">electron localization function <small>(ELFCAR; bond profiles and a plane) → 10_elf</small></label>
+    <label><input type="checkbox" name="el" value="lobster" onchange="elNote()">LOBSTER <small>(COHP, COBI, COOP, charge spilling; needs the LOBSTER binary of the System page) → 11_lobster</small></label>
+   </div><div class="note" id="s_elnote"></div></div>
+  <details id="d_incar"><summary>INCAR and KPOINTS of the relaxation, SCF and DFPT (generated from the choices above; the INCARs are editable)</summary>
+   <p class="muted" style="margin:6px 0">Each INCAR follows the functional, accuracy, k-mesh and Born-charge choices as you change them. Edit a step's INCAR directly: the lines you change or add are kept as yours and the rest keeps following the choices above. Tags such as MAGMOM, ISPIN, LDAU* apply to every step, the supercell runs included (those have their own box in section 4).</p>
+   <div class="tabs" id="pv_tabs"><button type="button" class="tab on" id="pvt-relax" onclick="pvPick('relax')">relaxation</button><button type="button" class="tab" id="pvt-scf" onclick="pvPick('scf')">SCF</button><button type="button" class="tab" id="pvt-dfpt" onclick="pvPick('dfpt')">DFPT</button></div>
+   <div class="grid" style="grid-template-columns:3fr 2fr">
+    <div><label>INCAR <span class="lock" id="pv_lock"></span> <span class="muted" id="pv_src"></span></label><textarea id="pv_incar" rows="18" spellcheck="false" oninput="pvEdited()" onchange="pvRefresh()"></textarea>
+     <div class="muted" id="pv_mine"></div><button class="btn" type="button" onclick="pvReset()">Back to generated</button></div>
+    <div><label>KPOINTS <span class="muted">(from the k-mesh box)</span></label><textarea id="pv_kpoints" rows="8" readonly></textarea>
+     <label style="margin-top:8px">INCAR tags for every step, the supercell runs included <span class="lock" id="lk_incar_all"></span></label><textarea id="s_incar_all" rows="4" data-f="incar_all" placeholder="e.g. ISPIN = 2" onchange="pvRefresh()"></textarea></div>
+   </div>
+   <p class="muted" id="pv_later" style="margin:6px 0"></p>
+   <textarea id="s_incar_relax" data-f="incar_relax" hidden></textarea><textarea id="s_incar_scf" data-f="incar_scf" hidden></textarea><textarea id="s_incar_dfpt" data-f="incar_dfpt" hidden></textarea>
+  </details></div>
+
+ <div class="card" data-w="3"><div class="ct">3 · What to compute</div>
+  <div class="opts">
+   <button type="button" class="opt" id="o-focex" onclick="setJob('focex')"><b>Phonons and thermodynamic properties</b><span class="prog">FOCEX</span>
+    <span class="od">Force constants, phonon bands and density of states, Grüneisen parameters, elastic constants, thermodynamics.</span></button>
+   <button type="button" class="opt" id="o-focex_tc" onclick="setJob('focex_tc')"><b>Thermal conductivity <span class="slow">(slower; needs more calculations)</span></b><span class="prog">FOCEX + THERMACOND</span>
+    <span class="od">All of the phonon properties, then the phonon linewidths and the lattice thermal conductivity (needs the cubic force constants).</span></button>
+   <button type="button" class="opt" id="o-dft" onclick="setJob('dft')"><b>Electronic structure only <span class="slow">(no phonons)</span></b><span class="prog">DFT only</span>
+    <span class="od">Relaxation, SCF, DFPT and the electronic-structure steps chosen in section 2 (a VASP-Flow-type run).</span></button>
+  </div></div>
+
+ <div class="card" id="c-fx" data-w="4"><div class="ct">4 · Supercell and snapshots <small>FOCEX: the VASP forces on displaced supercells, then the fit of the force constants</small></div>
+  <div class="grid">
+   <div><label>Supercell <span class="lock" id="lk_supercell"></span></label><select id="s_supercell" data-f="supercell" onchange="scUi()"></select>
+    <input id="s_supercell_c" placeholder="9 integers: rows in primitive units" style="display:none;margin-top:4px" data-f="supercell" oninput="advise()"></div>
+   <div><label>Snapshots <span class="lock" id="lk_snapshots"></span></label><input id="s_snapshots" data-f="snapshots" oninput="this.dataset.user=1;eqHint()"><div class="muted" id="s_snhint"></div></div>
+  </div>
+  <div id="s_kadv" style="margin-top:4px"></div>
+  <div class="summary" id="fx_rec"></div>
+  <details id="d_fxadv"><summary>Advanced settings <small class="muted" style="font-weight:normal">force constants and their range, displacements, KPOINTS and INCAR of the supercell runs, the FOCEX input files</small></summary>
+  <div class="grid" style="margin-top:8px">
+   <div><label>Force constants</label><select id="s_ranks" data-f="ranks" onchange="eqHint()"><option value="1 1 0 0 0 0 0 0">harmonic</option><option value="1 1 1 0 0 0 0 0">harmonic + cubic</option><option value="1 1 1 1 0 0 0 0">harmonic + cubic + quartic</option></select></div>
+   <div><label>Neighbour shells for ranks 2..8</label><input id="s_range" data-f="range"></div>
+   <div><label>FC2 range (0: from the supercell)</label><input id="s_fc2range" data-f="fc2range"></div>
+  </div>
+  <div style="margin-top:6px"><label style="font-weight:normal"><input type="checkbox" id="s_exact_kmesh" data-f="exact_kmesh" checked onchange="advise()">small / large supercell: only those whose k-mesh has exactly the k-points of the primitive cell's mesh (recommended: forces and pressure then agree with the primitive cell's)</label></div>
+  <div style="margin-top:8px"><label>Displacements of the snapshots <span class="lock" id="lk_disp_mode"></span></label>
+   <div class="radios"><label><input type="radio" name="disp_mode" value="target" data-f="disp_mode">rms displacement <input id="s_disp_target" data-f="disp_target" style="width:80px"> Å <small>(the temperature is tuned to it; default 0.02 Å)</small></label>
+   <label><input type="radio" name="disp_mode" value="temperature" data-f="disp_mode">temperature <input id="s_temperature" data-f="temperature" style="width:80px"> K <small>(effective phonons at that temperature)</small></label></div></div>
+  <details id="d_sc"><summary>VASP of the supercell runs: INCAR tags and KPOINTS (optional)</summary>
+   <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:6px">
+    <div><label>INCAR tags of the supercell runs <span class="lock" id="lk_incar_snaps"></span></label><textarea id="s_incar_snaps" rows="5" data-f="incar_snaps" placeholder="none: the generated static INCAR as it is&#10;e.g. NELM = 150"></textarea>
+     <div class="muted">TAG = value lines added to (or replacing) the generated INCAR of the supercell runs.</div></div>
+    <div><label>KPOINTS of the supercell runs <span class="lock" id="lk_kpoints_snaps"></span></label><textarea id="s_kpoints_snaps" rows="5" data-f="kpoints_snaps" placeholder="appears when the POSCAR is read" oninput="kpHint();advise()"></textarea>
+     <div class="muted" id="s_kphint"></div></div>
+   </div></details>
+  <div style="margin-top:10px"><div class="ct" style="margin-bottom:2px">The five FOCEX input files <small>as FOCEX will read them; edit what you need</small></div>
+   <div id="f_none" class="muted">They appear once the project exists: <button class="btn" onclick="save(false)">Create the project and show them</button></div>
+   <div id="f_box" style="display:none"><div id="f_notes"></div><div class="tabs" id="f_tabs"></div>
+    <textarea id="f_text" rows="20" spellcheck="false"></textarea>
+    <div><span class="pill" id="f_src"></span> <button class="btn" onclick="resetFile()">Back to the generated file</button>
+    <span class="muted">structure.params takes the relaxed cell after the relaxation and dielectric.params the DFPT result; your other lines stay.</span></div></div>
+  </div>
+  </details></div>
+
+ <div class="card" id="c-tc" data-w="5"><div class="ct">5 · Thermal conductivity <small>THERMACOND</small></div>
+  <div class="radios"><label><input type="radio" name="tc_job" value="3" onchange="tcSolverUi()">thermal conductivity: RTA and full (iterative) solution <small>(default)</small></label>
+   <label><input type="radio" name="tc_job" value="2" onchange="tcSolverUi()">thermal conductivity: RTA and full (direct) solution</label>
+   <label><input type="radio" name="tc_job" value="1" onchange="tcSolverUi()">phonon linewidths on the band path only</label></div>
+  <div class="grid" style="margin-top:8px">
+   <div><label>q mesh n1 n2 n3</label><input id="s_tc_mesh" placeholder="appears when the POSCAR is read"><div class="muted" id="s_tc_meshhint"></div></div>
+   <div><label>Temperatures: Tmin Tmax number (K)</label><input id="s_tc_T" placeholder="50 1000 20"></div>
+   <div id="tc_solver_box"><label>Solver of the full solution</label><select id="s_tc_solver"></select></div>
+  </div>
+  <details><summary>latdyn.params of the THERMACOND run</summary><textarea id="tc_text" rows="14" readonly></textarea><span class="pill" id="tc_src"></span></details>
+ </div>
+
+ <div class="card wonly" data-w="6"><div class="ct">Review <small>what will be saved and run</small></div><div id="w_plan"></div><div id="w_sum"></div><div id="w_notes"></div></div>
+ <div class="card" data-w="6"><details><summary>Advanced: your own instruction lines</summary>
+  <p class="muted" style="margin:6px 0">Any keyword of the FOCEX agent or VASP-Flow (MAGMOM, GGA_U, ENCUT, LASSO_RATIO, ...), one per line.</p>
+  <textarea id="s_extra" rows="4" data-f="extra"></textarea></details></div>
+
+ <div class="foot"><span class="info" id="c_run"></span><span class="err" id="c_err"></span>
+  <button class="btn wonly" id="w_back" onclick="wMove(-1)">← Back</button><button class="btn p wonly" id="w_next" onclick="wMove(1)">Next →</button>
+  <button class="btn" onclick="save(false)">Save</button><button class="btn p big" id="b_start" onclick="save(true)">Save and start ▶</button></div>
+</section>
+
+<!-- ───────────────────────── page 3: progress ───────────────────────── -->
+<section class="page" id="p-prog">
+ <div id="g_none" class="card muted">No project open: choose one on the Calculation page.</div>
+ <div id="g_box" style="display:none">
+ <div class="banner" id="g_banner"><h2 id="g_title"></h2><p id="g_text"></p><div id="g_btns" style="margin-top:8px"></div>
+  <div id="g_imp" style="display:none;margin-top:8px"><label>results_*.tar.gz made by ./pack_results.sh on the cluster</label>
+   <div style="display:flex;gap:8px"><input type="file" id="g_file" style="flex:1"><button class="btn p" onclick="imp()">Import results</button></div></div>
+  <div id="g_rec" style="display:none"></div>
+  <div class="muted" id="g_msg" style="margin-top:6px" role="status"></div></div>
+ <div class="two">
+  <div class="card"><div class="ct">Steps</div><div id="g_steps"></div></div>
+  <div class="card"><div class="ct">Results</div><div id="g_verdict"></div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none" title="plot"></iframe><div id="g_hist"></div></div>
+ </div>
+ <div class="card" id="sf_card" style="display:none"><div class="ct">Input files of: <span id="sf_title"></span>
+   <small>these are the files in the run folder; what you save here is run exactly as it is</small></div>
+  <div id="sf_notes"></div><div class="tabs" id="sf_tabs"></div>
+  <textarea id="sf_text" rows="18" spellcheck="false" oninput="sfEdited()"></textarea>
+  <div class="muted" id="sf_src" style="margin:4px 0"></div>
+  <div style="margin-top:6px"><button class="btn" id="sf_save" onclick="sfSave(false)">Save</button>
+   <button class="btn p" id="sf_run" onclick="sfSave(true)">Save and run again from this step ▶</button>
+   <button class="btn" id="sf_reset" onclick="sfReset()">Back to the generated file</button>
+   <button class="btn" onclick="sfClose()">Close</button> <span class="muted" id="sf_msg"></span></div>
+  <p class="muted" id="sf_redo" style="margin-top:6px"></p></div>
+ <div class="card" id="ft_card" style="display:none"><div class="ct">Other fits of the same data
+   <small>a new fit gets its own folder 05_focex_NAME with the .params files of an earlier fit, POSCARi and FORCEDISPi; edit the files and run it. Its THERMACOND runs in 07_thermacond_NAME with its own latdyn.params (q mesh, temperatures, job). The fit of the steps above stays as it is.</small></div>
+  <div id="ft_list"></div>
+  <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
+   <div><label>Name of the new fit</label><input id="ft_name" placeholder="e.g. range8" style="width:170px"></div>
+   <div><label>Start from the files of</label><select id="ft_from"></select></div>
+   <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><input type="checkbox" id="ft_tc" style="width:auto"> with THERMACOND</label>
+   <button class="btn p" onclick="fitNew()" style="margin-bottom:4px">New fit</button> <span class="muted" id="ft_msg" style="margin-bottom:8px"></span></div></div>
+ <div class="card"><details id="g_tech"><summary>Technical details <small class="muted" style="font-weight:normal">output of the run, report.log, the instruction file</small></summary>
+   <div class="tabs"><button type="button" class="tab on" id="lt-job" onclick="logTab('job')">Output of the run</button><button type="button" class="tab" id="lt-rep" onclick="logTab('rep')">report.log</button><button type="button" class="tab" id="lt-ins" onclick="logTab('ins')">Instruction file</button></div>
+   <div class="term" id="g_log">—</div></details></div>
+ <div class="card">
+  <details><summary>More</summary>
+   <div class="grid" style="margin-top:8px"><div><label>New project from this one (keeps relaxation, SCF, DFPT): name</label><input id="k_name"></div>
+    <div><label>Supercell</label><input id="k_supercell" placeholder="SMALL, LARGE or 9 integers"></div><div><label>Snapshots</label><input id="k_snapshots"></div>
+    <div><label>Temperature (K)</label><input id="k_temperature"></div></div>
+   <button class="btn" onclick="cloneProj()">Create it</button><span class="muted" id="k_msg"></span>
+   <p class="muted" style="margin-top:8px">Explanation of a failure and a fix script: <code id="g_diag"></code></p></details></div>
+ </div>
+</section>
+
+<script src="/static/aladyn-gui.js?v=__STAMP__"></script></body></html>
