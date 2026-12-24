@@ -114,16 +114,24 @@ def plot_bvel(d, name, fmax):           # bvel.plt
     ax.set_title(f'Phonon dispersion of {name}'); save(fig, d, 'bvel', name)
 
 
+def current(d, f):
+    """True if the Gruneisen file f of folder d exists and is not older than bs_freq.dat (as allplots: a run
+    without FC3 does not write f, so an older f was left by an earlier run)"""
+    p, ref = os.path.join(d, f), os.path.join(d, 'bs_freq.dat')
+    if not os.path.isfile(p): return False
+    return not os.path.isfile(ref) or int(os.path.getmtime(p)) >= int(os.path.getmtime(ref))
+
+
 def plot_all(d, name, fmax):            # all.plt: Gruneisen | DOS (TA1, TA2, LA) | dispersion
     x, w, v = bs(d); lo, hi = ylim(w, fmax)
     fig, (ag, ad, ab) = plt.subplots(1, 3, figsize=(13, 5.4), sharey=True,
                                      gridspec_kw=dict(width_ratios=[1, 0.8, 2.6], wspace=0.06))
     gf = os.path.join(d, 'ibz_grun.dat')
-    if os.path.exists(gf):
+    if current(d, 'ibz_grun.dat'):
         g = np.array(rows(gf)); nb = (g.shape[1] - 5) // 2
         ag.scatter(np.clip(g[:, 5 + nb:5 + 2 * nb], -10, 10).ravel(), g[:, 5:5 + nb].ravel(), s=2, color=COL[0], lw=0)
         ag.set_xlim(-10, 10); ag.axvline(0, color=GRID, lw=0.8)
-    else: ag.text(0.5, 0.5, 'no ibz_grun.dat\n(no FC3)', transform=ag.transAxes, ha='center', color=INK2)
+    else: ag.text(0.5, 0.5, 'no Gruneisen parameters\n(FC3 not fitted)', transform=ag.transAxes, ha='center', color=INK2)
     ag.set_xlabel('Gruneisen'); ag.set_ylabel('Frequency (1/cm)')
     dos = np.array(rows(os.path.join(d, 'fbz_dos.dat')))
     ad.plot(dos[:, 3], dos[:, 0], color=INK, lw=1.4)
@@ -134,7 +142,7 @@ def plot_all(d, name, fmax):            # all.plt: Gruneisen | DOS (TA1, TA2, LA
     ad.legend(handles=[Line2D([], [], color=INK, lw=1.4, label='Total')] + ad.get_legend_handles_labels()[0],
               loc='lower right', fontsize=9, frameon=False)
     bg = os.path.join(d, 'bs_grun.dat')
-    if os.path.exists(bg):
+    if current(d, 'bs_grun.dat'):
         r = np.array(rows(bg)); nb = (r.shape[1] - 5) // 2; norm = plt.Normalize(-10, 10)
         for b in range(nb): lc = colored_lines(ab, r[:, 1], r[:, 5 + b], np.clip(r[:, 5 + nb + b], -10, 10), 'RdBu_r', norm)
         lab = 'Gruneisen parameter'; xmax = r[-1, 1]
@@ -397,6 +405,8 @@ def main():
         if t not in need: print(f'  {t}: unknown plot (--only takes {",".join(need)})'); st = 1; continue
         miss = [f for f in need[t] if not os.path.exists(os.path.join(d, f))]
         if miss: print(f'  {t}: skipped, missing {miss}'); continue
+        if t == 'bandgrun' and not current(d, 'bs_grun.dat'):
+            print(f'  {t}: skipped, bs_grun.dat is older than bs_freq.dat (left by an earlier run)'); continue
         try:                             # one unreadable data file must not stop the other plots
             if t == 'pdos': plot_pdos(d, name, a.fmax, a.mesh, a.sigma)
             else: fn[t](d, name, a.fmax)

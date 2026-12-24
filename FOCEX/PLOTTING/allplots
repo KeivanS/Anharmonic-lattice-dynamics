@@ -7,6 +7,9 @@ THERMACOND folder) for the FOCEX output in DIR (default .), writes the filled co
     freq_bands-NAME.pdf (1/cm); bandgrun.plt, when bs_grun.dat exists (FC3 fitted): the dispersion
     above the Gruneisen parameters along the same path, same colours -> bandgrun-NAME.pdf; in all.plt
     the dispersion is coloured by these Gruneisen parameters (by group velocity without bs_grun.dat);
+  - bs_grun.dat and ibz_grun.dat are used only if they are not older than bs_freq.dat: a run without
+    FC3 does not write them, and files left by an earlier run belong to another fit (2026-12-23, user);
+    all.plt then leaves its Gruneisen panel empty and bandgrun.plt is skipped;
   - the 'set xtics ( ... )' line of the dispersion plots is replaced by KTICS.BS, the k range by its
     last value;
   - bounds from the data, capped: frequency <= 2000 1/cm, group velocity <= 20 km/s, Gruneisen
@@ -24,7 +27,7 @@ FMAX, VMAX, GLIM = 2000.0, 20.0, 10.0
 TEMPLATES = [('bandgen.plt', ['bands.dat', 'KTICS.BS']),     # sorted branches, one colour each (as bandplot)
              ('bandgrun.plt', ['bs_grun.dat', 'KTICS.BS', 'bands.dat']),  # dispersion over Gruneisen, same k axis (FOCEX folder)
              ('bvel.plt', ['bs_freq.dat', 'bands.dat', 'KTICS.BS']),
-             ('all.plt', ['ibz_grun.dat', 'fbz_dos.dat', 'bs_freq.dat', 'KTICS.BS']),
+             ('all.plt', ['fbz_dos.dat', 'bs_freq.dat', 'KTICS.BS']),      # ibz_grun.dat, bs_grun.dat used when current
              ('qha.plt', ['thermo_QHA.dat', 'temp_free.dat']),
              ('thermo.plt', ['thermo_QHA.dat', 'temp_free.dat']),
              ('fcs.plt', ['trace_fc.dat']),
@@ -50,6 +53,15 @@ def material_name(d):
     if '05_focex' in parts[1:]:
         return parts[parts.index('05_focex', 1) - 1]
     return os.path.basename(os.path.dirname(os.path.abspath(d)))
+
+
+def current(d, f):
+    """True if the Gruneisen file f of folder d exists and is not older than bs_freq.dat (written by every run;
+    f only with FC3, so an older f was left by an earlier run). Without bs_freq.dat: True if f exists."""
+    p, ref = os.path.join(d, f), os.path.join(d, 'bs_freq.dat')
+    if not os.path.isfile(p):
+        return False
+    return not os.path.isfile(ref) or int(os.path.getmtime(p)) >= int(os.path.getmtime(ref))
 
 
 def grun_range(path):
@@ -78,7 +90,7 @@ def bounds(d):
         sub['MAX_FREQUENCY_IN_INVERSE_CM'] = str(int(min(FMAX, math.ceil(1.05 * f / 10) * 10)))
         sub['MAX_GROUP_VELOCITY'] = f'{min(VMAX, math.ceil(10 * v) / 10):.1f}'
     for f, key in (('ibz_grun.dat', 'GRUNEISEN'), ('bs_grun.dat', 'BSGRUN')):
-        if os.path.isfile(os.path.join(d, f)):
+        if current(d, f):
             sub[key + '_MIN'], sub[key + '_MAX'] = grun_range(os.path.join(d, f))
         else:                                   # all.plt: used only when the file exists
             sub[key + '_MIN'], sub[key + '_MAX'] = str(-int(GLIM)), str(int(GLIM))
@@ -129,9 +141,15 @@ def main(argv):
             print(f'allplots: {gp} has no pdfcairo terminal: scripts only'); gp = None
     print(f'allplots: {os.path.abspath(d)}  NAME={name}  ' +
           '  '.join(f'{k}={v}' for k, v in sub.items() if k != 'KTICS'))
+    for f in ('bs_grun.dat', 'ibz_grun.dat'):
+        if os.path.isfile(os.path.join(d, f)) and not current(d, f):
+            print(f'  WARNING: {f} is older than bs_freq.dat (left by an earlier run): not used')
     st = 0
     for tpl, need in TEMPLATES:
         miss = [f for f in need if not os.path.isfile(os.path.join(d, f))]
+        old = [f for f in need if f.endswith('_grun.dat') and f not in miss and not current(d, f)]
+        if old:
+            print(f'  {tpl}: skipped ({" ".join(old)} older than bs_freq.dat: left by an earlier run)'); continue
         if miss:
             print(f'  {tpl}: skipped (no {" ".join(miss)})'); continue
         base = tpl[:-4]

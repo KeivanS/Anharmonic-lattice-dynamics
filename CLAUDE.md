@@ -1052,6 +1052,16 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
 - Open (told the user): the bad snapshot is judged by a fit it took part in (masking); leave-one-snapshot-out error
   per snapshot would be the next step. Linking on this Mac needs SDKROOT=$(xcrun --show-sdk-path) (2026-12-23).
 
+## Stale Gruneisen files (after 10.1, not tagged; 2026-12-23, user)
+
+- LaP: a fit with line 4 = 1 1 0 0 wrote no bs_grun.dat/ibz_grun.dat; all.plt drew the dispersion from the
+  bs_grun.dat of an earlier FC3 run (TO at X 111.5 instead of 172.2 1/cm). Now: dynamical.f90 remove_stale_file
+  deletes both when include_fc(3) = 0 (log REMOVE_STALE_FILE); all.plt (shell `test -ot`), allplots and pyplots.py
+  (`current`) use them only if not older than bs_freq.dat; all.plt no longer needs ibz_grun.dat (panel empty),
+  bandgrun is skipped. Tested (scratch): Ge with FC3 = before byte for byte; Ge 1 1 0 with old files: deleted;
+  allplots/pyplots on LaP copies with the stale file, Ge with and without the files, PDFs looked at.
+  Old fcN.dat of unfitted ranks are NOT deleted (may be inputs for include_fc 2): THERMACOND there reads them.
+
 ## Things that bite
 
 - FIXED 2026-12-09 (user's AlAs: chi had off-diagonal elements in a cubic crystal): common/ewald.f90

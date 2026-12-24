@@ -1180,7 +1180,8 @@ Phonons and thermodynamics
 
 ``bs_grun.dat`` / ``ibz_grun.dat``
     Mode Gruneisen parameters along the path and in the irreducible wedge
-    (written only when rank 3 is included). Columns: ``index, path length, k (Cartesian), the frequencies
+    (written only when rank 3 is included; a run without rank 3 deletes the files of these names left
+    in the folder by an earlier run, with a line ``REMOVE_STALE_FILE`` in the log). Columns: ``index, path length, k (Cartesian), the frequencies
     (1/cm), then the Gruneisen parameters``; along the path the bands are in band-connection order, not
     sorted by frequency. At Gamma the three
     acoustic values are the limit along the path (along a fixed direction in ``ibz_grun.dat``), and so are
@@ -1473,7 +1474,8 @@ not set a terminal draw on the screen.
      - ``ibz_grun.dat``, ``fbz_dos.dat``, ``bs_freq.dat``, ``bs_grun.dat``
      - Three panels (``all-NAME.pdf``): frequency versus Gruneisen parameter in the irreducible
        wedge, DOS (total and the three acoustic branches), dispersion coloured by the band
-       Gruneisen parameters (by group velocity without ``bs_grun.dat``).
+       Gruneisen parameters (by group velocity without ``bs_grun.dat``). The two Gruneisen files are used
+       only if they are not older than ``bs_freq.dat``; without ``ibz_grun.dat`` the first panel is empty.
    * - ``qha.plt``
      - ``thermo_QHA.dat``, ``temp_free.dat``
      - ``qha.pdf``: CTE, Gruneisen, :math:`B_T(T)/B_T(0)`; :math:`\Delta V/V` and strain; E, F, :math:`C_V`,
@@ -1658,6 +1660,10 @@ The full supercell file ShengBTE needs is large (Ge with a 7x7x7 supercell: 100 
 
 Version history
 ---------------
+
+After 10.1 (not tagged)
+    A run without rank 3 deletes ``bs_grun.dat`` and ``ibz_grun.dat`` of an earlier run, and the plot
+    scripts use these files only if they are not older than ``bs_freq.dat`` (2026-12-23).
 
 10.1 (2026-12-23)
     New output ``force-error.dat`` (2026-12-23): displacement, DFT force, model force and their

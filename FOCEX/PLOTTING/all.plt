@@ -20,8 +20,16 @@ set xrange [GRUNEISEN_MIN:GRUNEISEN_MAX]
 
 # ibz_grun.dat: 5 columns (index, dk, k), then the nb frequencies, then the nb Gruneisen parameters;
 # nb (= 3 x atoms) is read from the file
-nb = int(system("awk '!/^ *#/ && NF>5 {print (NF-5)/2; exit}' ibz_grun.dat"))
-plot for [b=1:nb] 'ibz_grun.dat' u (column(5+nb+b)):(column(5+b)) w p pt 1 ps 0.2 notitle
+# used only if it is not older than bs_freq.dat (a file left by an earlier run with FC3 is not this fit's)
+igrun = int(system("test -s ibz_grun.dat && ! test ibz_grun.dat -ot bs_freq.dat && echo 1 || echo 0"))
+if (igrun) {
+    nb = int(system("awk '!/^ *#/ && NF>5 {print (NF-5)/2; exit}' ibz_grun.dat"))
+    plot for [b=1:nb] 'ibz_grun.dat' u (column(5+nb+b)):(column(5+b)) w p pt 1 ps 0.2 notitle
+} else {
+    set label 99 "no Gruneisen\nparameters\n(FC3 not fitted)" at graph 0.5,0.5 center
+    plot NaN notitle
+    unset label 99
+}
 
 # fbz_dos is from tetrahedon method  =================================
 # DOES NOT NEED EDITING AND SHOULD WORK BY DEFAULT
@@ -63,9 +71,10 @@ set cbtics
 #set bmargin 5
 set colorbox user origin 0.92,0.05  # Places box at 95% right, 5% up from bottom
 set colorbox size 0.02,0.85     
-# coloured by the band Gruneisen parameters when bs_grun.dat exists (FC3 fitted), else by group velocity
+# coloured by the band Gruneisen parameters when bs_grun.dat exists (FC3 fitted) and is not older than
+# bs_freq.dat (else it is the file of an earlier run), else by group velocity
 # bs_grun.dat: nk, dk (path length), k(1:3), then nb frequencies (1/cm), then nb Gruneisen parameters
-grun = int(system("test -s bs_grun.dat && echo 1 || echo 0"))
+grun = int(system("test -s bs_grun.dat && ! test bs_grun.dat -ot bs_freq.dat && echo 1 || echo 0"))
 if (grun) {
     nbg = int(system("awk '!/^ *#/ && NF>5 {print (NF-5)/2; exit}' bs_grun.dat"))
     set cblabel "Gruneisen parameter"

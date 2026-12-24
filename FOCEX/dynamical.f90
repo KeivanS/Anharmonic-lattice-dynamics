@@ -226,6 +226,8 @@
      open(ugrun,file='bs_grun.dat')
      call gruneisen(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,eigenvec_bs,grun_bs,ugrun,1)
      close(ugrun)
+  else   ! no FC3: a bs_grun.dat left by an earlier run does not belong to these force constants
+     call remove_stale_file('bs_grun.dat',ugrun)
   endif
 
   call deallocate_eig_bs
@@ -259,6 +261,8 @@
      open(ugrun,file='ibz_grun.dat')
      call gruneisen(nibz,kibz,dk_bs,ndyn,eivalibz,eivecibz,grunibz,ugrun,0)
      close(ugrun)
+  else
+     call remove_stale_file('ibz_grun.dat',ugrun)
   endif
 
   allocate(aux(nibz),array(wmesh)); deallocate(dk_bs)
@@ -1547,6 +1551,34 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 
  end subroutine dyn_coulomb_structfactor
 !============================================================
+ subroutine remove_stale_file(fname,unt)
+!! Deletes a file left in the run folder by an earlier run, when this run does not write it (2026-12-23, user:
+!! LaP, a fit of FC1 + FC2 only kept the bs_grun.dat of an earlier fit with FC3 and the plot scripts drew the
+!! dispersion from it). Nothing is done when the file does not exist.
+!! fname (in): name of the file, in the run folder
+!! unt   (in): a free unit number, used to open and delete the file
+!! Side effects: the file is deleted; one line 'REMOVE_STALE_FILE' in the log (ulog) and on the screen.
+ use ios, only : ulog
+ implicit none
+ character(len=*), intent(in) :: fname
+ integer, intent(in) :: unt
+ logical there
+ integer ier
+ character(len=200) msg
+
+ inquire(file=fname,exist=there)
+ if (.not.there) return
+ open(unt,file=fname,status='old',iostat=ier)
+ if (ier.eq.0) close(unt,status='delete',iostat=ier)
+ if (ier.eq.0) then
+    msg=' REMOVE_STALE_FILE: '//trim(fname)//' of an earlier run deleted (FC3 not included: not written by this run)'
+ else
+    msg=' REMOVE_STALE_FILE: WARNING, '//trim(fname)//' of an earlier run could not be deleted; it is not of this run'
+ endif
+ write(ulog,'(a)') trim(msg)
+ write(*,'(a)') trim(msg)
+ end subroutine remove_stale_file
+!===========================================================
  subroutine gruneisen(nkp,kp,dk,ndn,eivl,eivc,grn,ugr2,ipath)
 !! mode Gruneisen parameters at the k-points kp (eivl, eivc from get_frequencies with the same ipath),
 !! computed by the routine shared with THERMACOND (common/gruneisen.f90, module gruneisen_rules):
