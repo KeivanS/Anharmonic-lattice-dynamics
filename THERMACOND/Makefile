@@ -37,14 +37,17 @@ SRC  = $(COMMON) modules.f90 $(COMMON2) umklapp.f90 zhegv.f force_constants.f90 
        tetrahedron.f90 cg.f90 emissivity.f90
 OBJS = $(addsuffix .o,$(basename $(SRC)))
 
+# OMPLIB (make.local, written by configure when needed): -L<folder of the libgomp of the compiler mpif90 calls>,
+# first on the link line, for a computer where mpif90 finds the libgomp of an older GCC first
+# ("Undefined symbols ... GOMP_loop_nonmonotonic_dynamic_next")
 $(EXE): $(addprefix obj_mpi/,$(OBJS) kappa.o)
-	$(MPIFC) $(FLAGS) $^ -o $@
+	$(MPIFC) $(FLAGS) $(OMPLIB) $^ -o $@
 	mkdir -p $(DESTDIR)
 	mv $@ $(DESTDIR)/
 
 serial: $(EXE_SERIAL)
 $(EXE_SERIAL): $(addprefix obj_serial/,mpi_stub.o $(OBJS) kappa.o)
-	$(FC) $(FLAGS) $^ -o $@
+	$(FC) $(FLAGS) $(OMPLIB) $^ -o $@
 	mkdir -p $(DESTDIR)
 	mv $@ $(DESTDIR)/
 

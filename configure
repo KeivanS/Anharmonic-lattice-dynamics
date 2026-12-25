@@ -193,14 +193,54 @@ if [ -n "$FFC" ]; then
     cat > "$T/omp.f90" <<'EOF'
 program t
 !$ use omp_lib
-integer :: n = 1
+integer :: n = 1, i
+real(8) :: s
 !$ n = omp_get_max_threads()
+! a dynamic loop, as in THERMACOND and FOCEX: the compiler calls GOMP_loop_nonmonotonic_dynamic_* of ITS libgomp;
+! linked against the libgomp of an older GCC the link fails with "Undefined symbols ... GOMP_loop_nonmonotonic..."
+s = 0
+!$omp parallel do schedule(dynamic) reduction(+:s)
+do i = 1, 1000
+   s = s + i
+enddo
+!$omp end parallel do
+if (abs(s - 500500d0) > 1d-9) n = -1
 print '(a,i0)', 'threads ', n
 end program t
 EOF
     if (cd "$T" && "$FFC" $OMPFLAG omp.f90 -o omp.x >cc.log 2>&1 && OMP_NUM_THREADS=2 ./omp.x | grep -q 'threads 2'); then
         ok "$(basename "$FFC") $OMPFLAG: compiles and runs on 2 OpenMP threads"
-    else fail "$(basename "$FFC") $OMPFLAG does not work:"; sed 's/^/        /' "$T/cc.log" | head -5; fi
+    else
+        fail "$(basename "$FFC") $OMPFLAG does not work:"; sed 's/^/        /' "$T/cc.log" | head -5
+        grep -q 'GOMP_' "$T/cc.log" && FIXES="$FIXES\n  $FFC links an OpenMP library (libgomp) of another GCC: look for an old libgomp in LIBRARY_PATH or /usr/local/lib (gfortran -print-file-name=libgomp.dylib or .so shows the compiler's own)"
+    fi
+fi
+# the same program through the MPI wrapper, compiled and linked in two steps as THERMACOND's Makefile does. The
+# wrapper adds its own -L folders; if one of them holds the libgomp of an older GCC (e.g. /usr/local/lib of an
+# earlier gfortran) the link fails with undefined GOMP_ symbols. Remedy: the folder of the libgomp of the compiler
+# the wrapper calls, first on the link line (OMPLIB in make.local, used by THERMACOND/Makefile).
+OMPLIB=""
+if [ -n "$MPIFC" ] && [ -f "$T/omp.f90" ]; then
+    omp_mpi() { (cd "$T" && rm -f ompm.o ompm.x && "$MPIFC" $OMPFLAG -c omp.f90 -o ompm.o >mo.log 2>&1 && \
+                 "$MPIFC" $OMPFLAG $1 ompm.o -o ompm.x >>mo.log 2>&1 && OMP_NUM_THREADS=2 ./ompm.x 2>>mo.log | grep -q 'threads 2'); }
+    if omp_mpi ""; then ok "$(basename "$MPIFC") $OMPFLAG: compiles, links and runs on 2 OpenMP threads"
+    else
+        UC=$("$MPIFC" --showme:command 2>/dev/null | head -1); [ -z "$UC" ] && UC=$("$MPIFC" -show 2>/dev/null | awk '{print $1}')
+        GL=""
+        for n in libgomp.dylib libgomp.so; do
+            g=$("${UC:-gfortran}" -print-file-name=$n 2>/dev/null)
+            case "$g" in */*) [ -f "$g" ] && GL=$(cd "$(dirname "$g")" && pwd) && break ;; esac
+        done
+        cp "$T/mo.log" "$T/mo1.log"
+        if grep -q 'GOMP_' "$T/mo1.log" && [ -n "$GL" ] && omp_mpi "-L$GL"; then
+            OMPLIB="-L$GL"
+            warn "$(basename "$MPIFC") $OMPFLAG linked the OpenMP library of another GCC (undefined GOMP_ symbols); with $OMPLIB first it links and runs: written to make.local as OMPLIB" \
+                 "an older libgomp is in a folder $(basename "$MPIFC") links from ($MPIFC --showme:link); OMPLIB in make.local works around it"
+        else
+            fail "$(basename "$MPIFC") $OMPFLAG does not work:"; sed 's/^/        /' "$T/mo1.log" | head -5
+            FIXES="$FIXES\n  THERMACOND needs OpenMP through $MPIFC: the compiler it calls (${UC:-?}) and the libgomp it links must be of the same GCC"
+        fi
+    fi
 fi
 if [ -n "$MPIFC" ]; then
     cat > "$T/mpi.f90" <<'EOF'
@@ -227,6 +267,12 @@ head_ "4. make.local (read at the end of make.inc by every Makefile) -> $MAKEINC
 OLD_DEST=$(sed -n 's/^[[:space:]]*DESTDIR[[:space:]]*=[[:space:]]*\([^#]*\).*/\1/p' "$REPO/make.local" "$REPO/make.inc" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')
 DEST=${PREFIX:-${OLD_DEST:-~/ALADYN/bin}}
 if [ "$FAM" = intel ]; then FLAGS="-O2 -check bounds"; else FLAGS="-O2 -fcheck=all -ffree-line-length-0"; fi
+# the compilers these settings stand for; object files made by other compilers must not be linked with them
+# (undefined GOMP_ symbols, "created by a different version of GNU Fortran"): make only looks at dates
+UCV=""; [ -n "$MPIFC" ] && UCV=$("$MPIFC" --showme:command 2>/dev/null | head -1)
+UCVV=""; [ -n "$UCV" ] && UCVV=$("$UCV" -dumpversion 2>/dev/null)
+COMPSIG="${FFC:-none} ${FVER:-} | ${MPIFC:-none} -> ${UCV:-?} $UCVV"
+OLDSIG=$(sed -n 's/^# compilers: //p' "$MAKEINC" 2>/dev/null | head -1)
 [ -f "$MAKEINC" ] && cp "$MAKEINC" "$MAKEINC.bak" && echo "  (the old file is kept as $MAKEINC.bak)"
 {
     # GNU make keeps the blanks before a '#' in a value: every comment is on its own line
@@ -245,10 +291,21 @@ if [ "$FAM" = intel ]; then FLAGS="-O2 -check bounds"; else FLAGS="-O2 -fcheck=a
     if [ -n "$OMPI_FC_SET" ]; then echo "# Open MPI on macOS: the gfortran its mpi.mod was built with"; echo "OMPI_FC = $OMPI_FC_SET"
     else echo "# OMPI_FC: only for an Open MPI whose mpi.mod comes from another gfortran"; fi
     if [ -n "$SDK" ]; then echo "# macOS: the SDK the linker needs"; echo "SDKROOT = $SDK"; fi
+    if [ -n "$OMPLIB" ]; then echo "# first on THERMACOND's link line: the OpenMP library of the compiler mpif90 calls (an older libgomp was found first)"; echo "OMPLIB = $OMPLIB"; fi
+    echo "# compilers: $COMPSIG"
     if [ -n "$PYOK" ]; then echo "# Python with numpy, spglib, pymatgen: make python-tools writes launchers (focex-agent, ...) that use it"; echo "PYTHON = $PYOK"
     else echo "# PYTHON: not found (a Python with numpy, spglib, pymatgen); focex-agent etc. are then symlinks run by python3"; fi
 } > "$MAKEINC"
 sed 's/^/  | /' "$MAKEINC"
+# object files of an earlier build with other (or unrecorded) compilers: removed, so that make compiles everything
+# with the compilers tested above. Only for the repository's own make.local (not a --makeinc test file).
+if [ "$MAKEINC" = "$REPO/make.local" ] && [ "$COMPSIG" != "$OLDSIG" ]; then
+    NOBJ=$(find "$REPO/FOCEX" "$REPO/THERMACOND" "$REPO/ANFOMOD" -maxdepth 2 \( -name '*.o' -o -name '*.mod' \) 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$NOBJ" -gt 0 ]; then
+        (cd "$REPO" && make -s clean >/dev/null 2>&1)
+        ok "the compilers changed or were not recorded (was: ${OLDSIG:-nothing}): $NOBJ object and module files of the earlier build removed (make clean); make compiles everything again"
+    fi
+fi
 
 # ---------------------------------------------------------------- 5. the FOCEX agent and the GUI
 if [ $AGENT = 1 ]; then

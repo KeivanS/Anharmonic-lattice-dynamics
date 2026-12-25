@@ -513,6 +513,24 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
 - job 1 is slow: function_self_w3 recomputes V3 over the mesh for each (k, mode); use few
   points per segment in kpbs.params.
 
+## configure: GOMP link errors (2026-12-25, user's old Mac Pro)
+
+User's error on an Intel Mac Pro after configure: `Undefined symbols for architecture x86_64:
+_GOMP_loop_nonmonotonic_dynamic_next, referenced from _calculate_fgr_mpi2_._omp_fn.0 in sub.o`. The symbol is in the
+libgomp of this Mac's GCC 12.2 and 16.2 (nm); the link there used a libgomp without it. Which of the two causes it was
+on that machine is NOT established (no access). configure now handles both:
+- stale objects: make.local ends with `# compilers: <FF> <version> | <MPIFC> -> <compiler it calls> <version>`; if it
+  differs from the previous make.local (or none recorded) and object/module files exist in FOCEX, THERMACOND, ANFOMOD,
+  configure runs `make clean` (only for the repository's own make.local, not a --makeinc test file).
+- foreign libgomp on the wrapper's link line: the OpenMP test program has a `schedule(dynamic)` loop and is compiled
+  and linked in two steps through MPIFC; on failure with GOMP_ symbols it retries with -L<folder of
+  `<compiler> -print-file-name=libgomp.dylib|.so`> first and writes `OMPLIB = -L...` to make.local; the top-level
+  Makefile passes OMPLIB to THERMACOND/Makefile (both link lines). Else FAIL with the log.
+Tested in scratch: wrapper script adding a folder with an empty libgomp.dylib: plain THERMACOND link fails with
+undefined _GOMP_ symbols, with OMPLIB links (tcond-2.3.x made); configure warns and writes OMPLIB; normal compilers:
+both tests ok, no OMPLIB; copy of the tree with 51 objects and no record: removed; second configure: nothing removed.
+Not tested: on the Mac Pro itself, Linux (.so), MPICH wrappers. FOCEX's link has no OMPLIB (FF's own test FAILs with a hint).
+
 ## THERMACOND normal / umklapp split (THERMACOND/umklapp.f90, 2026-12-11, user)
 
 tau_N, tau_U of tau_RTA.dat (and tau_RTAandeff*.dat) were split by "q1 +- q2 inside the mesh parallelepiped"

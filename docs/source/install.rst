@@ -62,14 +62,16 @@ On a cluster, load a compiler, its MPI and its Python first, in that terminal on
 
 It looks at the computer (operating system, cores, memory, SLURM, environment modules), finds the
 Fortran compiler (``gfortran``, else ``ifx`` or ``ifort``) and the MPI wrapper (``mpif90``, and the
-compiler it calls), compiles and runs a small OpenMP program on two threads and an MPI program on two
+compiler it calls), compiles and runs a small OpenMP program on two threads, with the compiler and through the
+MPI wrapper, and an MPI program on two
 ranks (on a cluster login node it only compiles), and checks the FOCEX agent's needs (Python, VASP-Flow,
 POTCARs, VASP, gnuplot; ``--no-agent`` skips them). It writes (the previous version of each is kept as
 ``.bak``):
 
 * ``make.local``: ``DESTDIR``, the Fortran compiler ``FF`` (FOCEX, FOCEX/utility, ANFOMOD, SC-SNAPS), the
   MPI wrapper ``MPIFC`` (THERMACOND), ``FLAGS``, ``PYTHON`` (the Python with numpy, spglib, pymatgen),
-  and on macOS with Homebrew's Open MPI ``OMPI_FC`` and ``SDKROOT``. ``make.inc`` (in git: the defaults)
+  on macOS with Homebrew's Open MPI ``OMPI_FC`` and ``SDKROOT``, ``OMPLIB`` when the MPI wrapper finds the
+  OpenMP library of another GCC first (see below), and a comment line naming the compilers. ``make.inc`` (in git: the defaults)
   reads it at its end, so its values win; it is not in git, so ``git pull`` never conflicts with it. The
   top-level ``make`` passes these to every part.
 * ``~/.aladyn.env``: on a cluster the ``module load`` line (the modules loaded when ``configure`` ran,
@@ -133,6 +135,19 @@ FOCEX and THERMACOND set their own compiler options in their Makefiles. Then
 On macOS with Homebrew's Open MPI, ``configure`` puts ``OMPI_FC`` and ``SDKROOT`` into ``make.local``
 (without it: ``export OMPI_FC=/opt/homebrew/bin/gfortran`` and ``export SDKROOT=$(xcrun --show-sdk-path)``
 before ``make``; see :doc:`runthermacond`).
+
+``configure`` also guards against the two ways a link ends with ``Undefined symbols ...
+GOMP_loop_nonmonotonic_dynamic_next`` (an OpenMP routine that the compiler's own ``libgomp`` has and that of an
+older GCC lacks):
+
+* object files left by an earlier build with another compiler: ``make.local`` records the compilers, and when
+  they differ from those of the previous ``configure`` (or none were recorded) the old object and module files
+  are removed (``make clean``), so that ``make`` compiles everything with the compilers just tested;
+* an older ``libgomp`` in a folder the MPI wrapper links from: ``configure`` links its OpenMP test through the
+  wrapper; if that fails with ``GOMP_`` symbols and works with the folder of the ``libgomp`` of the compiler the
+  wrapper calls put first, it writes that folder as ``OMPLIB`` into ``make.local`` and THERMACOND is linked
+  with it.
+
 The sections below describe each part and how to build it on its own.
 
 ``./configure --install`` puts the installation directory into ``PATH`` (through ``~/.aladyn.env``).
