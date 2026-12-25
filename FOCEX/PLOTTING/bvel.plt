@@ -24,7 +24,7 @@ set cblabel "Group velocity (km/s)"
 set cbtics
 set cbrange [0:MAX_GROUP_VELOCITY] # same range as palette definition
 
-plot 'bs_freq.dat' u 3:7:11 w p pt 7 ps 0.3 lc palette z notitle 
+plot 'bs_freq.dat' u 3:7:11 w p pt 7 ps 0.2 lc palette z notitle 
 pause -1
 
 set term pdfcairo font "Arial,16"

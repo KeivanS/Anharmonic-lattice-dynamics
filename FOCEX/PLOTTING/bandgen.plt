@@ -18,14 +18,14 @@ set ylabel "Eigenvalues"
 
 # --- styles (ADD THIS BLOCK) ---
 set style data lines
-set style line 1 lc rgb "#E41A1C" lt 1 lw 3     # red
-set style line 2 lc rgb "#377EB8" lt 1 lw 3     # blue
-set style line 3 lc rgb "#4DAF4A" lt 1 lw 3     # green
-set style line 4 lc rgb "#984EA3" lt 1 lw 3     # purple
-set style line 5 lc rgb "#FF7F00" lt 1 lw 3     # orange
-set style line 6 lc rgb "#999999" lt 1 lw 3     # gray
-set style line 7 lc rgb "#F781BF" lt 1 lw 3     # pink
-set style line 8 lc rgb "#A65628" lt 1 lw 3     # brown
+set style line 1 lc rgb "#E41A1C" lt 1 lw 2     # red
+set style line 2 lc rgb "#377EB8" lt 1 lw 2     # blue
+set style line 3 lc rgb "#4DAF4A" lt 1 lw 2     # green
+set style line 4 lc rgb "#984EA3" lt 1 lw 2     # purple
+set style line 5 lc rgb "#FF7F00" lt 1 lw 2     # orange
+set style line 6 lc rgb "#999999" lt 1 lw 2     # gray
+set style line 7 lc rgb "#F781BF" lt 1 lw 2     # pink
+set style line 8 lc rgb "#A65628" lt 1 lw 2     # brown
 # -------------------------------
 
 ### Build the plot command
