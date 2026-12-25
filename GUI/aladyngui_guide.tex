@@ -402,8 +402,8 @@ Then the space group, band gap and Born charges; the numbers of the fit (error, 
 frequency, lowest $\omega^2$) under \emph{Technical details of the fit}; the PDF plots of FOCEX and THERMACOND;
 the SC-SNAPS displacement histograms. Below them, once the snapshots exist, the displaced supercells can be
 looked at: choose one (\cmd{poscar_000} is the undistorted supercell) and \btn{View in the structure viewer}, or
-\btn{View all (snapshots.xyz)}, which Jmol plays as a movie. Jmol and VESTA are given the POSCAR itself, so they
-show the cell; any other viewer gets the \cmd{.xyz} file made by \cmd{poscar2xyz.x}. The output of the running job, \cmd{report.log} and the instruction file
+\btn{View all (snapshots.xyz)}, which Jmol plays as a movie. A POSCAR is first converted to \cmd{.xyz} by \cmd{poscar2xyz.x} (both files are kept in
+\cmd{~/.aladyn/view}) and the viewer opens the \cmd{.xyz} file. The output of the running job, \cmd{report.log} and the instruction file
 are under \emph{Technical details}, closed at first. Under \emph{More}: a new project from this one, and the
 \cmd{diagnose.py} command of the agent.
 

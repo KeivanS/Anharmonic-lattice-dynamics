@@ -330,7 +330,9 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   and VESTA (VESTA_X, PATH, VESTA.app in /Applications or ~/Applications, ~/VESTA*/VESTA), writes JMOL_X / VESTA_X to
   ~/.focex-agent.env (CONFIG_KEYS); neither: WARN with the two web sites. GUI: system `viewer_x` (default JMOL_X, VESTA_X,
   jmol, VESTA), /api/view {poscar,name} or {project,file = poscar_NNN | snapshots.xyz of 03_snaps}; files go to
-  view/ beside gui-system.json; Jmol/VESTA (by name) get NAME.vasp, any other viewer the xyz of poscar2xyz.x
+  view/ beside gui-system.json; the POSCAR is copied there as NAME.vasp, converted to NAME.xyz by poscar2xyz.x and the
+  viewer opens the xyz (user 2026-12-25: "convert poscar to .xyz and then copy it there"; the first version handed
+  Jmol the .vasp, which the user's Jmol did not recognise; the xyz has no cell for Jmol; needs the new poscar2xyz.x)
   (to_xyz, in aladyn_bin()); launch_viewer: .app -> open -a, .jar -> java -jar, a jmol script gets JMOL_HOME = its folder
   (it looks for Jmol.jar only in cwd and JMOL_HOME and exits 0 with 'Jmol.jar not found'), 2 s wait for an early end.
   status() `snap_files`; page: "View structure" on step 1, list + buttons under the histograms (g_view).

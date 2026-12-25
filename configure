@@ -543,4 +543,8 @@ else
     printf '\033[31m%d problem(s)\033[0m, %d warning(s). To fix:\n' "$NFAIL" "$NWARN"; printf '%b\n' "$FIXES" | awk 'NF && !seen[$0]++'
     echo "Then run configure again."
 fi
+# no Jmol and no VESTA (focex-configure.sh wrote "NOT FOUND: structure viewer" into the agent's file): say it last
+if [ $AGENT = 1 ] && grep -q 'NOT FOUND: structure viewer' "$AGENTENV" 2>/dev/null; then
+    printf '\033[33m%s\033[0m\n' "REMINDER: no structure viewer (Jmol or VESTA) was found. To look at structures from aladyn-gui, install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then RUN ./configure AGAIN."
+fi
 [ $NFAIL = 0 ]

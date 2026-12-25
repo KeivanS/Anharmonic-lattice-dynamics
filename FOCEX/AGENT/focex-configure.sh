@@ -226,9 +226,16 @@ if [ -n "$JMOL" ]; then
 fi
 [ -n "$VESTA" ] && ok "VESTA: $VESTA"
 if [ -z "$JMOL" ] && [ -z "$VESTA" ]; then
-    warn "no structure viewer (Jmol or VESTA): aladyn-gui cannot show the POSCAR and the displaced supercells; poscar2xyz.x still writes the .xyz files" \
-         "to see structures (the .xyz files of poscar2xyz.x, the POSCARs): install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then run configure again or give its path on the System page of aladyn-gui"
+    warn "no structure viewer (Jmol or VESTA): aladyn-gui cannot show the POSCAR and the displaced supercells (poscar2xyz.x still writes the .xyz files). Install one of the two, then RUN configure AGAIN" \
+         "to see structures (the .xyz files of poscar2xyz.x, the POSCARs): install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then RUN configure AGAIN (or give its path on the System page of aladyn-gui)"
 fi
+# the reminder printed at the very end (hints of warnings are listed only when something failed); under ./configure
+# that script prints it, at its own end
+viewer_reminder() {
+    [ -z "$JMOL" ] && [ -z "$VESTA" ] && [ -z "${ALADYN_CONFIGURE:-}" ] && \
+        printf '\033[33m%s\033[0m\n' "REMINDER: no structure viewer (Jmol or VESTA) was found. To look at structures from aladyn-gui, install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then RUN ./configure AGAIN."
+    return 0
+}
 
 # ---------------------------------------------------------------- write the settings
 head_ "8. Settings written to $ENVFILE"
@@ -319,4 +326,5 @@ else
     printf '\033[31m%d problem(s)\033[0m, %d warning(s). To fix:\n' "$NFAIL" "$NWARN"; printf '%b\n' "$FIXES" | awk 'NF && !seen[$0]++'
     echo "Then run this script again."
 fi
+viewer_reminder
 [ $NFAIL = 0 ]

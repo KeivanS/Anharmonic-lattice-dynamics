@@ -120,8 +120,8 @@ what the fit means, one line each: *No imaginary modes detected* (lowest omega^2
 may be needed*; *Review: highest frequency* above 2500 1/cm. Then the space group, band gap and Born charges,
 the numbers of the fit under *Technical details of the fit*, the PDF plots and the snapshot histograms. Below
 them, once the snapshots exist: a list of the displaced supercells (``poscar_000`` is the undistorted one) with
-*View in the structure viewer*, and *View all (snapshots.xyz)*, which Jmol plays as a movie. Jmol and VESTA are
-given the POSCAR itself (they show the cell); any other viewer the ``.xyz`` file made by ``poscar2xyz.x``. The
+*View in the structure viewer*, and *View all (snapshots.xyz)*, which Jmol plays as a movie. A POSCAR is first converted
+to ``.xyz`` by ``poscar2xyz.x`` (both files are kept in ``~/.aladyn/view``) and the viewer opens the ``.xyz`` file. The
 output of the run, ``report.log`` and the instruction file are under *Technical details*, closed at first.
 
 When a step failed the banner shows *What failed* (the step and its message) and the *Likely next step*, with

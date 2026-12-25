@@ -2421,14 +2421,6 @@ def view_dir():
     return d
 
 
-def viewer_reads_poscar(viewer):
-    """True for Jmol and VESTA, which read a VASP POSCAR themselves (and so show the cell): judged by the name of
-    the program or of a folder of its path (jmol, Jmol.jar, jmol-16.2/jmol, VESTA, VESTA.app). Any other viewer is
-    given the xyz file made by poscar2xyz.x."""
-    v = viewer.lower()
-    return 'jmol' in v or 'vesta' in v
-
-
 def to_xyz(poscar_file):
     """poscar2xyz.x (FOCEX/utility, in the folder of the ALADYN programs) on poscar_file -> the path of the xyz file
     written beside it; raises ValueError with the program's message."""
@@ -2438,7 +2430,9 @@ def to_xyz(poscar_file):
     out = os.path.splitext(poscar_file)[0] + '.xyz'
     r = subprocess.run([x, poscar_file, out], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     if r.returncode != 0 or not os.path.isfile(out):
-        raise ValueError('poscar2xyz.x: ' + (r.stdout.strip().split('\n')[-1] if r.stdout.strip() else 'failed'))
+        raise ValueError('poscar2xyz.x could not convert the POSCAR (' +
+                         (r.stdout.strip().split('\n')[-1].strip() if r.stdout.strip() else 'no message') +
+                         f'). If {x} was built before 2026-12-25, rebuild it: make focex')
     return out
 
 
@@ -2478,14 +2472,15 @@ def api_view():
     """Open a structure in the viewer of the System page (on the computer where this GUI runs).
     {poscar: text, name}: the POSCAR of the Calculation page; {project, file}: a file of the project's 03_snaps,
     poscar_NNN (a displaced supercell; 000 = undistorted) or snapshots.xyz (all of them, a movie in Jmol).
-    Jmol and VESTA get the POSCAR itself, as NAME.vasp, so that the cell is shown; another viewer the xyz file
-    of poscar2xyz.x."""
+    The POSCAR is copied to the view folder as NAME.vasp, converted there to NAME.xyz by poscar2xyz.x, and the
+    viewer is started on the xyz file (user, 2026-12-25; a Jmol said "unrecognized file format" for NAME.vasp)."""
     d = request.json or {}
     try:
         viewer = (load_system().get('viewer_x') or '').strip()
         if not viewer:
-            raise ValueError('no structure viewer is set: give the path of Jmol or VESTA on the System page '
-                             '(https://jmol.sourceforge.net, https://jp-minerals.org/vesta/en/)')
+            raise ValueError('no structure viewer is set. Install Jmol (https://jmol.sourceforge.net, needs Java) or '
+                             'VESTA (https://jp-minerals.org/vesta/en/), then run ./configure again and restart '
+                             'this GUI, or give its path on the System page')
         vd = view_dir()
         if d.get('project'):
             proj = proj_path(d['project'])
@@ -2508,8 +2503,7 @@ def api_view():
             f = os.path.join(vd, name + '.vasp')
             with open(f, 'w') as fh:
                 fh.write(text if text.endswith('\n') else text + '\n')
-        if not viewer_reads_poscar(viewer):
-            f = to_xyz(f)
+        f = to_xyz(f)                       # NAME.xyz beside the POSCAR copy NAME.vasp, both kept in view/
         launch_viewer(viewer, f)
         return ok(opened=f)
     except Exception as e:
