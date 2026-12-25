@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.18 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.19 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -346,7 +346,7 @@ VASP-Flow, the POTCAR library (\cmd{VASP_POTCAR_DIR}, else folders named \cmd{po
 \item \cmd{~/.aladyn.env}: the \cmd{module load} line (cluster), \cmd{~/ALADYN/bin} in \cmd{PATH},
   \cmd{ALADYN_BIN} (the folder of the programs), \cmd{FOCEX_PROFILE} (cluster), and it reads \cmd{~/.focex-agent.env};
 \item \cmd{~/.focex-agent.env}: \cmd{VASP_POTCAR_DIR}, \cmd{VASP_STD} (workstation), \cmd{MPI_LAUNCH},
-  \cmd{VASP_FLOW_DIR}, \cmd{ALADYN_BIN}, \cmd{LOBSTER_X} (if LOBSTER is found), and \cmd{~/myenv/bin} at the
+  \cmd{VASP_FLOW_DIR}, \cmd{ALADYN_BIN}, \cmd{LOBSTER_X} (if LOBSTER is found), \cmd{JMOL_X} / \cmd{VESTA_X} (if a structure viewer is found), and \cmd{~/myenv/bin} at the
   front of \cmd{PATH}. The agent and aladyn-gui read these two files themselves, so the settings hold also in a
   shell that never read them (a variable set in the environment wins); they take the newest \cmd{focex-*.x} and
   \cmd{tcond-*.x} of \cmd{ALADYN_BIN}; a line \cmd{export FOCEX_X=...} (\cmd{THERMACOND_X}, \cmd{SC_SNAPS_X},
@@ -405,7 +405,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.18
+focex-agent --version                 # prints: focex-agent 1.19
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -1325,6 +1325,8 @@ the Progress page (``Other fits of the same data'').
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.19] 2026-12-25: \cmd{configure} looks for a structure viewer (Jmol, VESTA) for aladyn-gui and writes
+  \cmd{JMOL_X} / \cmd{VESTA_X}; without one it says where to get them.
 \item[1.18] 2026-12-24: \cmd{configure} writes the folder of the programs (\cmd{ALADYN_BIN}; \cmd{LOBSTER_X}
   when LOBSTER is found) next to the POTCAR library and VASP in \cmd{~/.focex-agent.env} and
   \cmd{~/.aladyn.env}; the agent and aladyn-gui read these files themselves and look for FOCEX, THERMACOND,

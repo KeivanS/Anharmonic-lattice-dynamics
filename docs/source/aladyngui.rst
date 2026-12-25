@@ -3,7 +3,7 @@
 ALADYN GUI: the whole calculation in a browser
 ==============================================
 
-``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.6, 2026-12-23) sets up and runs a calculation from a
+``aladyn-gui`` (``GUI/aladyn-gui.py``, version 0.7, 2026-12-25) sets up and runs a calculation from a
 POSCAR to phonons and the thermal conductivity: VASP relaxation, SCF and Born charges, SC-SNAPS snapshots,
 the supercell VASP runs, FOCEX and THERMACOND. Underneath it is the FOCEX agent (:doc:`runfocexagent`):
 each project is an agent project folder, and the GUI writes its instruction file and runs its tasks.
@@ -46,7 +46,8 @@ the ALADYN programs), read from ``~/.aladyn.env`` and ``~/.focex-agent.env`` wha
   the THERMACOND binary, the LOBSTER binary (only for the LOBSTER option).
 * *HPC cluster (SLURM)*: account, partition, nodes and tasks per node, walltimes, memory, the MPI launcher,
   the VASP, THERMACOND and LOBSTER commands on the cluster, ``module load`` lines and more ``#SBATCH`` lines.
-* For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs.
+* For both: the POTCAR library and the FOCEX, SC-SNAPS and read_outcar binaries where the GUI runs, and
+  optionally a structure viewer, Jmol or VESTA (default: the one ``configure`` found).
 
 The page checks each item (found / not found) before you go on.
 
@@ -69,7 +70,8 @@ The sections:
 0. *Project*: open one, or give a name and the folder of the calculations (full path; default the work folder
    / name). The folder is made if it does not exist; a folder that already holds files is not used.
 1. *Structure*: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
-   cell at once. Tick "already relaxed" only if it was relaxed with the same settings. Once the relaxation of
+   cell at once. *View structure* opens the POSCAR in the structure viewer of the System page (Jmol or VESTA;
+   the viewer starts on the computer where the GUI runs). Tick "already relaxed" only if it was relaxed with the same settings. Once the relaxation of
    the open project is done or running its POSCAR is fixed: *Choose a POSCAR file* then offers a new project
    (default settings, or those of the open one) and opens the file chooser for it.
 2. *VASP*: functional, accuracy, k-mesh of the relaxation and SCF (coarse, fine or n1 n2 n3), and where the
@@ -116,7 +118,10 @@ what the fit means, one line each: *No imaginary modes detected* (lowest omega^2
 (1/cm)^2) or *Review: imaginary mode found*; *The model reproduces the VASP forces* (fit error up to 5 %) or
 *Review: fit error*; *Enough data for the fit* (at least 3.3 force equations per unknown) or *More snapshots
 may be needed*; *Review: highest frequency* above 2500 1/cm. Then the space group, band gap and Born charges,
-the numbers of the fit under *Technical details of the fit*, the PDF plots and the snapshot histograms. The
+the numbers of the fit under *Technical details of the fit*, the PDF plots and the snapshot histograms. Below
+them, once the snapshots exist: a list of the displaced supercells (``poscar_000`` is the undistorted one) with
+*View in the structure viewer*, and *View all (snapshots.xyz)*, which Jmol plays as a movie. Jmol and VESTA are
+given the POSCAR itself (they show the cell); any other viewer the ``.xyz`` file made by ``poscar2xyz.x``. The
 output of the run, ``report.log`` and the instruction file are under *Technical details*, closed at first.
 
 When a step failed the banner shows *What failed* (the step and its message) and the *Likely next step*, with

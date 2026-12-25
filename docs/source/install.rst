@@ -217,7 +217,11 @@ This produces four executables and moves them to ``DESTDIR``:
      - The same for a Quantum Espresso (PWSCF) output file, whose name is read
        from standard input: ``echo pw.out | read_qe.x``.
    * - ``poscar2xyz.x``
-     - Converts a POSCAR to ``.xyz`` for visualisation.
+     - ``poscar2xyz.x POSCAR [out.xyz]`` (without arguments it asks for the file name; default output
+       ``pos.xyz``): a POSCAR or CONTCAR, VASP 5 or VASP 4 layout, Direct or Cartesian, with or without
+       *Selective dynamics*, to an ``.xyz`` file in Angstrom for a viewer such as Jmol. The element names are
+       those of the POSCAR (VASP 4: of its title line if it names every type, else ``X``); the comment line
+       holds the cell as ``Lattice="..."`` (extended xyz).
    * - ``poscar2focex.x``
      - POSCAR to ``structure.params``, ``POSCAR_focex`` and ``kpbs.params`` (below).
 
@@ -319,9 +323,12 @@ script's findings need); on its own:
 It looks at, in this order: the computer (operating system, processor, cores, Slurm), the compilers
 (``gfortran``, ``mpif90``; needed only to build FOCEX and SC-SNAPS), the FOCEX, SC-SNAPS and
 ``read_outcar.x`` binaries, Python with numpy, spglib and pymatgen, VASP-Flow, the POTCAR library,
-``vasp_std`` (one whose libraries are missing, ``ldd ... not found``, is rejected), MPI and ``gnuplot``.
+``vasp_std`` (one whose libraries are missing, ``ldd ... not found``, is rejected), MPI, ``gnuplot`` and a
+structure viewer for aladyn-gui (Jmol, which needs Java, or VESTA; optional: without one it says so and where to
+get them, https://jmol.sourceforge.net and https://jp-minerals.org/vesta/en/).
 It then writes the settings to ``~/.focex-agent.env`` (``VASP_POTCAR_DIR``, ``VASP_STD``, ``MPI_LAUNCH``,
 ``VASP_FLOW_DIR``, ``ALADYN_BIN`` = the folder of the programs, ``LOBSTER_X`` if ``lobster`` is found,
+``JMOL_X`` / ``VESTA_X`` if a structure viewer is found,
 ``~/ALADYN/bin`` and the Python environment's ``bin`` at the front of ``PATH``; the agent and aladyn-gui read
 the ``export`` lines of this file and of ``~/.aladyn.env`` themselves, so their defaults are right in any shell) and checks
 them by building a POTCAR with VASP-Flow's own functions and by starting ``focex-agent.py

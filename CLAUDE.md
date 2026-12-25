@@ -325,6 +325,22 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
     aladyngui_manual.tex) and GUI/aladyngui_quickstart.tex (short, from the user's aladyngui_manual_simple.tex);
     aladyngui_manual.* and aladyngui_manual_simple.* stay as they were at 0.5. With docs/source/aladyngui.rst:
     change all three.
+- aladyn-gui 0.7 / focex-agent 1.19 (2026-12-25, user): structure viewer. focex-configure.sh section 7b finds Jmol
+  (JMOL_X, PATH, ~/bin, newest jmol-*/jmol in ~, ~/Applications, /Applications, ~/Downloads, /opt, Jmol.app; needs java)
+  and VESTA (VESTA_X, PATH, VESTA.app in /Applications or ~/Applications, ~/VESTA*/VESTA), writes JMOL_X / VESTA_X to
+  ~/.focex-agent.env (CONFIG_KEYS); neither: WARN with the two web sites. GUI: system `viewer_x` (default JMOL_X, VESTA_X,
+  jmol, VESTA), /api/view {poscar,name} or {project,file = poscar_NNN | snapshots.xyz of 03_snaps}; files go to
+  view/ beside gui-system.json; Jmol/VESTA (by name) get NAME.vasp, any other viewer the xyz of poscar2xyz.x
+  (to_xyz, in aladyn_bin()); launch_viewer: .app -> open -a, .jar -> java -jar, a jmol script gets JMOL_HOME = its folder
+  (it looks for Jmol.jar only in cwd and JMOL_HOME and exits 0 with 'Jmol.jar not found'), 2 s wait for an early end.
+  status() `snap_files`; page: "View structure" on step 1, list + buttons under the histograms (g_view).
+  FOCEX/utility/poscar2xyz.f90 rewritten: `poscar2xyz.x [POSCAR [out.xyz]]` (stdin form kept), VASP 5/4, names from the
+  POSCAR, any number of types, selective dynamics, Direct/Cartesian, scale < 0, 3 scale factors, double precision,
+  Lattice="..." comment. The old one gave 0 atoms on a VASP-5 POSCAR and named the types Si, O, Ge, ...
+  Tested: 8 generated POSCARs vs the generating data (1e-9) and pymatgen where it reads them; /api/view with fake
+  viewers (jmol, VESTA, other -> xyz, missing, ending at once), one real Jmol 14.31.52 start (window, then killed);
+  jsdom page run; Jmol headless reads the .vasp (8 atoms, Y/Bi) and snapshots.xyz (10 frames). VESTA itself NOT tested
+  (not installed here).
 - focex-agent 1.18 (2026-12-24, user: configure should write the paths of the executables and POTCARs where the
   agent and the GUI read them): focex-configure.sh writes `export ALADYN_BIN` (= DESTDIR of make.local, the folder of
   the programs; the programs found are listed as comments) and `export LOBSTER_X` (if lobster is found) into

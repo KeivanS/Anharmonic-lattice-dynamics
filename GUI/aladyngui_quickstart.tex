@@ -48,7 +48,7 @@
   \normalsize From a POSCAR to force constants, phonons, and thermal conductivity\\[6pt]%
   {\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v0.6 \(\cdot\) December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+\date{v0.7 \(\cdot\) December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
 
 \begin{document}
 \maketitle
@@ -155,7 +155,7 @@ safest way to make a first project because every choice is reviewed before a run
 
 \subsection{1. Project and structure}
 Give the project a clear name and choose or paste a \cmd{POSCAR}. The GUI shows the formula, space group,
-and cell information. The project folder must be empty; the GUI does not overwrite an existing calculation.
+and cell information. \emph{View structure} opens it in Jmol or VESTA, if one is set on the System page. The project folder must be empty; the GUI does not overwrite an existing calculation.
 
 Tick \emph{Already relaxed} only if this exact structure was relaxed with the same VASP settings you will
 use here. Otherwise let the GUI relax it. Force constants describe small vibrations around this equilibrium
@@ -269,7 +269,7 @@ unstable structure, inadequate relaxation, insufficient sampling, or an unsuitab
 supercells, or more snapshots until the result is stable for your purpose.
 \end{enumerate}
 
-The page also keeps PDF plots and displacement histograms. They are useful records when you compare calculations.
+The page also keeps PDF plots and displacement histograms, and lets you open the displaced supercells in the structure viewer. They are useful records when you compare calculations.
 
 % ============================================================
 \section{Where calculations run}

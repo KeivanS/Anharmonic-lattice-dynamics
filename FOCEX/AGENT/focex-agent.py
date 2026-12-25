@@ -70,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.18'
+__version__ = '1.19'
 
 
 def gnuplot_pdf():
@@ -89,7 +89,8 @@ HERE = os.path.dirname(AGENT)                                # the FOCEX folder:
 
 # what ./configure and focex-configure.sh found on this computer; a variable set in the environment wins
 CONFIG_KEYS = ('VASP_POTCAR_DIR', 'VASP_POTCAR_DIR_LDA', 'VASP_STD', 'VASP_VERSION', 'MPI_LAUNCH', 'VASP_FLOW_DIR',
-               'FOCEX_PROFILE', 'ALADYN_BIN', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X', 'LOBSTER_X')
+               'FOCEX_PROFILE', 'ALADYN_BIN', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X', 'LOBSTER_X',
+               'JMOL_X', 'VESTA_X')
 
 
 def configured_env():

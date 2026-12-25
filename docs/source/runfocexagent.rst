@@ -143,7 +143,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.18
+   focex-agent --version                # focex-agent 1.19
 
 The agent finds the programs in the folder ``configure`` installed them in: ``ALADYN_BIN``, which
 ``configure`` writes into ``~/.aladyn.env`` and ``~/.focex-agent.env``. The agent and aladyn-gui read these two
@@ -1119,6 +1119,9 @@ Progress page ("Other fits of the same data").
 Version history
 ---------------
 
+1.19
+   2026-12-25: ``configure`` looks for a structure viewer (Jmol, VESTA) for aladyn-gui and writes ``JMOL_X`` /
+   ``VESTA_X``; without one it says where to get them.
 1.18
    2026-12-24: ``configure`` writes the folder of the programs (``ALADYN_BIN``; ``LOBSTER_X`` when LOBSTER is
    found) next to the POTCAR library and VASP in ``~/.focex-agent.env`` and ``~/.aladyn.env``; the agent and

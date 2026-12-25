@@ -56,6 +56,7 @@
    <div><label>FOCEX</label><input id="y_focex_x"></div>
    <div><label>SC-SNAPS</label><input id="y_sc_snaps_x"></div>
    <div><label>read_outcar</label><input id="y_read_outcar_x"></div>
+   <div><label>Structure viewer <small>(optional: Jmol or VESTA, to look at the POSCAR and the displaced supercells)</small></label><input id="y_viewer_x" placeholder="e.g. ~/jmol-16.2.1/jmol or /Applications/VESTA.app"></div>
   </div>
   <p class="muted" style="margin-top:6px">The POTCAR is built here and FOCEX runs here (on a cluster: on the login node, 4 threads). <span class="req">*</span> required.</p></div>
 
@@ -87,6 +88,7 @@
  <div class="card" data-w="1"><div class="ct">1 · Structure <span class="lock" id="lk_poscar"></span></div>
   <div class="grid" style="grid-template-columns:2fr 1fr">
    <div><label for="s_poscar">POSCAR (choose a file or paste) <span class="req" title="required">*</span></label><button class="btn" type="button" onclick="choosePos()">Choose a POSCAR file…</button>
+    <button class="btn" type="button" onclick="viewPos()" title="opens the POSCAR below in the structure viewer of the System page (Jmol or VESTA)">View structure</button> <span id="s_viewnote" class="muted"></span>
     <input type="file" id="s_file" onchange="readPos()" style="display:none"><div id="s_posnote"></div>
     <textarea id="s_poscar" rows="9" placeholder="POSCAR" oninput="poscarChanged()" data-f="poscar" aria-required="true"></textarea>
     <div class="muted"><span class="req">*</span> required</div></div>
@@ -205,7 +207,7 @@
   <div class="muted" id="g_msg" style="margin-top:6px" role="status"></div></div>
  <div class="two">
   <div class="card"><div class="ct">Steps</div><div id="g_steps"></div></div>
-  <div class="card"><div class="ct">Results</div><div id="g_verdict"></div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none" title="plot"></iframe><div id="g_hist"></div></div>
+  <div class="card"><div class="ct">Results</div><div id="g_verdict"></div><div id="g_res" class="muted">None yet.</div><iframe id="g_pdf" style="display:none" title="plot"></iframe><div id="g_hist"></div><div id="g_view"></div></div>
  </div>
  <div class="card" id="sf_card" style="display:none"><div class="ct">Input files of: <span id="sf_title"></span>
    <small>these are the files in the run folder; what you save here is run exactly as it is</small></div>

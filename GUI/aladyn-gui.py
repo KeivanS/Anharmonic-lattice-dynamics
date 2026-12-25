@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """aladyn-gui -- browser interface for the ALADYN suite: from a POSCAR to force constants (FOCEX), phonons
-and the thermal conductivity (THERMACOND). Version 0.6, 2026-12-23.
+and the thermal conductivity (THERMACOND). Version 0.7, 2026-12-25.
 
     aladyngui (= aladyn-gui) [--workdir DIR] [--port 5070] [--host 127.0.0.1] [--no-browser]
     opens http://localhost:5070 in the browser (only that when the GUI is running already); the projects go in
@@ -48,7 +48,7 @@ sys.dont_write_bytecode = True
 GUI_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(GUI_DIR)
 AGENT_PY = os.path.join(REPO, 'FOCEX', 'AGENT', 'focex-agent.py')
-VERSION = '0.6'
+VERSION = '0.7'
 
 
 def _load(path, name):
@@ -179,6 +179,8 @@ def system_defaults():
         'read_outcar_x': fa.default_read_outcar(),
         'tcond_x': env('THERMACOND_X') or fa.newest_tcond(),
         'lobster_x': env('LOBSTER_X') or shutil.which('lobster') or '',
+        # structure viewer (optional): Jmol first (it also plays snapshots.xyz as a movie), else VESTA
+        'viewer_x': env('JMOL_X') or env('VESTA_X') or shutil.which('jmol') or shutil.which('VESTA') or '',
         'submit': 'auto',                       # auto: sbatch here when it exists, else bundles; bundle: always
         'slurm': h,
     }
@@ -206,7 +208,7 @@ def clean_system(d):
     """The system settings sent by the page, checked; raises ValueError."""
     s = load_system()
     for k in ('potcar_dir', 'vasp_exec', 'vasp_version', 'mpi_launch', 'focex_x', 'sc_snaps_x', 'read_outcar_x',
-              'tcond_x', 'lobster_x', 'submit', 'mode'):
+              'tcond_x', 'lobster_x', 'viewer_x', 'submit', 'mode'):
         if k in d:
             s[k] = str(d[k]).strip()
     if s['mode'] not in ('workstation', 'slurm'):
@@ -1756,6 +1758,7 @@ def status(proj):
             'fits': fits_info(proj, st), 'can_fit': bool(main_fit), 'tc_on': tc_job != 0,
             'sg': st.get('sg'), 'gap': st.get('gap'), 'born': bool(st.get('Z')),
             'snaps': os.path.isfile(os.path.join(proj, '03_snaps', 'snapshots.xyz')),
+            'snap_files': sorted(os.path.basename(f) for f in glob.glob(os.path.join(proj, '03_snaps', 'poscar_[0-9]*'))),
             'potcar': os.path.exists(os.path.join(proj, 'POTCAR')), 'instr': read_instr(proj),
             'diagnose': f'{sys.executable} {os.path.join(REPO, "FOCEX", "AGENT", "diagnose.py")} {proj}'}
 
@@ -2406,6 +2409,109 @@ def api_file():
         if not p.startswith(proj + os.sep) or not os.path.isfile(p):
             return err('no such file in the project', 404)
         return send_file(p, as_attachment=request.args.get('download') == '1')
+    except Exception as e:
+        return err(e)
+
+
+# ── structure viewer (Jmol, VESTA) ───────────────────────────────────────────
+def view_dir():
+    """Folder of the files handed to the viewer (copies and conversions): view/ beside the system file."""
+    d = os.path.join(os.path.dirname(system_file()), 'view')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def viewer_reads_poscar(viewer):
+    """True for Jmol and VESTA, which read a VASP POSCAR themselves (and so show the cell): judged by the name of
+    the program or of a folder of its path (jmol, Jmol.jar, jmol-16.2/jmol, VESTA, VESTA.app). Any other viewer is
+    given the xyz file made by poscar2xyz.x."""
+    v = viewer.lower()
+    return 'jmol' in v or 'vesta' in v
+
+
+def to_xyz(poscar_file):
+    """poscar2xyz.x (FOCEX/utility, in the folder of the ALADYN programs) on poscar_file -> the path of the xyz file
+    written beside it; raises ValueError with the program's message."""
+    x = os.path.join(fa.aladyn_bin(), 'poscar2xyz.x')
+    if not os.path.isfile(x):
+        raise ValueError(f'{x} not found (make focex builds it)')
+    out = os.path.splitext(poscar_file)[0] + '.xyz'
+    r = subprocess.run([x, poscar_file, out], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    if r.returncode != 0 or not os.path.isfile(out):
+        raise ValueError('poscar2xyz.x: ' + (r.stdout.strip().split('\n')[-1] if r.stdout.strip() else 'failed'))
+    return out
+
+
+def launch_viewer(viewer, path):
+    """Starts the viewer on path, detached from the GUI. An .app bundle is started with macOS's open -a; Jmol.jar
+    with java -jar; a Jmol start script gets JMOL_HOME = its own folder when Jmol.jar is there (the script looks for
+    the jar only in the current folder and in JMOL_HOME). Waits 2 s: a viewer that ended by then with an error or
+    with output and no window (the Jmol script prints 'Jmol.jar not found' and exits 0) raises ValueError with what
+    it printed."""
+    v = os.path.expanduser(viewer)
+    env = dict(os.environ)
+    if v.endswith('.app'):
+        cmd = ['open', '-a', v, path]
+    elif v.lower().endswith('.jar'):
+        cmd = ['java', '-jar', v, path]
+    else:
+        v = shutil.which(v) or v
+        if not os.path.isfile(v):
+            raise ValueError(f'the structure viewer {viewer} was not found (System page)')
+        home = os.path.dirname(os.path.realpath(v))
+        if os.path.isfile(os.path.join(home, 'Jmol.jar')):
+            env['JMOL_HOME'] = home
+        cmd = [v, path]
+    log = os.path.join(view_dir(), 'viewer.log')
+    with open(log, 'w') as fh:
+        p = subprocess.Popen(cmd, cwd=os.path.dirname(path), env=env, stdout=fh, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    time.sleep(2)
+    if p.poll() is not None and not v.endswith('.app'):
+        out = open(log, errors='replace').read().strip()
+        if p.returncode != 0 or out:
+            raise ValueError(f'the viewer ended at once (exit {p.returncode}): ' + (out[-300:] or 'no message'))
+
+
+@app.route('/api/view', methods=['POST'])
+def api_view():
+    """Open a structure in the viewer of the System page (on the computer where this GUI runs).
+    {poscar: text, name}: the POSCAR of the Calculation page; {project, file}: a file of the project's 03_snaps,
+    poscar_NNN (a displaced supercell; 000 = undistorted) or snapshots.xyz (all of them, a movie in Jmol).
+    Jmol and VESTA get the POSCAR itself, as NAME.vasp, so that the cell is shown; another viewer the xyz file
+    of poscar2xyz.x."""
+    d = request.json or {}
+    try:
+        viewer = (load_system().get('viewer_x') or '').strip()
+        if not viewer:
+            raise ValueError('no structure viewer is set: give the path of Jmol or VESTA on the System page '
+                             '(https://jmol.sourceforge.net, https://jp-minerals.org/vesta/en/)')
+        vd = view_dir()
+        if d.get('project'):
+            proj = proj_path(d['project'])
+            name = os.path.basename(d.get('file') or '')
+            if not (re.fullmatch(r'poscar_\d+', name) or name == 'snapshots.xyz'):
+                raise ValueError('file: poscar_NNN or snapshots.xyz')
+            src = os.path.join(proj, '03_snaps', name)
+            if not os.path.isfile(src):
+                raise ValueError(f'{src} does not exist (the snapshots are not made yet)')
+            if name == 'snapshots.xyz':
+                launch_viewer(viewer, src)
+                return ok(opened=src)
+            f = os.path.join(vd, f'{os.path.basename(proj)}_{name}.vasp')
+            shutil.copyfile(src, f)
+        else:
+            text = d.get('poscar') or ''
+            if not text.strip():
+                raise ValueError('no POSCAR to show')
+            name = re.sub(r'[^A-Za-z0-9_.-]', '_', (d.get('name') or '').strip()) or 'structure'
+            f = os.path.join(vd, name + '.vasp')
+            with open(f, 'w') as fh:
+                fh.write(text if text.endswith('\n') else text + '\n')
+        if not viewer_reads_poscar(viewer):
+            f = to_xyz(f)
+        launch_viewer(viewer, f)
+        return ok(opened=f)
     except Exception as e:
         return err(e)
 

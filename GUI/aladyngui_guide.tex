@@ -70,7 +70,7 @@
   \normalsize From a POSCAR to phonons and the thermal conductivity, in a browser:
   VASP $\cdot$ SC-SNAPS $\cdot$ FOCEX $\cdot$ THERMACOND\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v0.6 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
+\date{v0.7 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{GUI})}
 
 \begin{document}
 \maketitle
@@ -242,8 +242,8 @@ Submit & automatically when \cmd{sbatch} is found, or always make bundles \\
 \bottomrule
 \end{tabularx}
 
-\paragraph{For both.} The POTCAR library (\cmd{VASP_POTCAR_DIR}), and the FOCEX, SC-SNAPS and
-\cmd{read_outcar.x} binaries where the GUI runs. The defaults of this page are what \cmd{configure} wrote into \cmd{~/.aladyn.env} and \cmd{~/.focex-agent.env} (POTCAR library, VASP, MPI launcher, and \cmd{ALADYN_BIN}, the folder of the programs, where the newest \cmd{focex-*.x} is taken); the GUI reads these files itself, whatever shell started it. Once the page is saved, its own file is used.
+\paragraph{For both.} The POTCAR library (\cmd{VASP_POTCAR_DIR}), the FOCEX, SC-SNAPS and
+\cmd{read_outcar.x} binaries where the GUI runs, and optionally a \emph{structure viewer}: the path of Jmol (its start script \cmd{jmol}, \cmd{Jmol.jar} or \cmd{Jmol.app}; needs Java) or of VESTA (default: the one \cmd{configure} found, \cmd{JMOL_X} or \cmd{VESTA_X}). The defaults of this page are what \cmd{configure} wrote into \cmd{~/.aladyn.env} and \cmd{~/.focex-agent.env} (POTCAR library, VASP, MPI launcher, and \cmd{ALADYN_BIN}, the folder of the programs, where the newest \cmd{focex-*.x} is taken); the GUI reads these files itself, whatever shell started it. Once the page is saved, its own file is used.
 
 % ============================================================
 \section{Page 2: Calculation}\label{sec:calc}
@@ -280,7 +280,8 @@ followed by the name. The folder is made if it does not exist; a folder that alr
 (nothing is overwritten). A project outside the working folder stays in the project list.
 
 \paragraph{1. Structure.} The POSCAR (choose the file or paste it). The GUI shows at once
-the formula, space group, primitive and conventional cell. Tick \emph{already relaxed} only if it was
+the formula, space group, primitive and conventional cell. \btn{View structure} opens the POSCAR in the
+structure viewer of the System page; the viewer starts on the computer where the GUI runs. Tick \emph{already relaxed} only if it was
 relaxed with these same VASP settings: the supercell runs must use the settings of the relaxation.
 Once the relaxation of the open project is done or running its POSCAR is fixed: \emph{Choose a POSCAR file}
 then offers a new project (default settings, or those of the open one) and opens the file chooser for it.
@@ -399,7 +400,10 @@ Review: highest frequency & above 2500 1/cm \\
 \medskip
 Then the space group, band gap and Born charges; the numbers of the fit (error, equations and unknowns, highest
 frequency, lowest $\omega^2$) under \emph{Technical details of the fit}; the PDF plots of FOCEX and THERMACOND;
-the SC-SNAPS displacement histograms. The output of the running job, \cmd{report.log} and the instruction file
+the SC-SNAPS displacement histograms. Below them, once the snapshots exist, the displaced supercells can be
+looked at: choose one (\cmd{poscar_000} is the undistorted supercell) and \btn{View in the structure viewer}, or
+\btn{View all (snapshots.xyz)}, which Jmol plays as a movie. Jmol and VESTA are given the POSCAR itself, so they
+show the cell; any other viewer gets the \cmd{.xyz} file made by \cmd{poscar2xyz.x}. The output of the running job, \cmd{report.log} and the instruction file
 are under \emph{Technical details}, closed at first. Under \emph{More}: a new project from this one, and the
 \cmd{diagnose.py} command of the agent.
 
@@ -599,6 +603,10 @@ Only VASP is supported for now; the code-specific parts (job lines, result files
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[0.7] 2026-12-25: structure viewer (Jmol or VESTA) on the System page, found by \cmd{configure};
+  \btn{View structure} for the POSCAR of the Calculation page; the displaced supercells of the snapshots, one by
+  one or all, from the Progress page. \cmd{poscar2xyz.x} rewritten (VASP~5 POSCARs, element names, any number of
+  types, double precision).
 \item[0.6] 2026-12-23: the page for a first-time user. Goal cards named by what is computed (the programs in
   small print); section 4 shows the supercell, the snapshots and a recommendation, the rest under
   \emph{Advanced settings}; the review says what will run and where; the results say what the fit means; a

@@ -20,7 +20,7 @@ function go(p){PAGE=p;for(const k of ['sys','calc','prog']){$('p-'+k).classList.
 
 // ───── page 1
 const HF=['account','partition','nodes','ntasks_per_node','time','time_thermacond','mem','mpi_cmd','vasp_exec','tcond_exec','lobster_exec','python','modules','extra_sbatch'];
-const YF=['vasp_exec','mpi_launch','ranks','tcond_x','lobster_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','submit'];
+const YF=['vasp_exec','mpi_launch','ranks','tcond_x','lobster_x','potcar_dir','focex_x','sc_snaps_x','read_outcar_x','viewer_x','submit'];
 function setMode(m){SYS.system.mode=m;$('o-workstation').classList.toggle('on',m==='workstation');$('o-slurm').classList.toggle('on',m==='slurm');
  $('c-ws').style.display=m==='workstation'?'':'none';$('c-slurm').style.display=m==='slurm'?'':'none';}
 function fillSystem(j){SYS=j;const s=j.system;setMode(s.mode);
@@ -232,6 +232,13 @@ function choosePos(){$('s_posnote').innerHTML='';
  $('s_file').click();}
 function readPos(){const f=$('s_file').files[0];if(!f)return;$('s_file').value='';f.text().then(t=>{$('s_poscar').value=t;if(!$('s_name').value){$('s_name').value=f.name.replace(/\.(vasp|poscar)$/i,'').replace(/^POSCAR[._-]?/i,'');folderUi();}poscarChanged();});}
 function poscarChanged(){clearTimeout(inspT);inspT=setTimeout(inspect,500);}
+// Structure viewer (Jmol or VESTA of the System page; it opens on the computer where the GUI runs).
+// viewPos: the POSCAR of the Calculation page; viewSnap: a displaced supercell of 03_snaps, or all of them.
+async function viewDo(body,note){note.className='muted';note.textContent='opening the viewer…';const j=await post('/api/view',body);
+ if(j.ok){note.textContent='opened in the viewer: '+j.opened;}else{note.className='err';note.textContent=j.error;}}
+function viewPos(){const t=$('s_poscar').value;if(!t.trim()){$('s_viewnote').className='err';$('s_viewnote').textContent='No POSCAR yet.';return;}
+ viewDo({poscar:t,name:$('s_name').value},$('s_viewnote'));}
+function viewSnap(all){viewDo({project:P,file:all?'snapshots.xyz':$('g_viewsel').value},$('g_viewnote'));}
 async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;showInfo();return;}
  const j=await post('/api/inspect',{poscar:t,ranks:$('s_ranks').value});if(!j.ok){$('s_info').innerHTML='<span class="err">'+esc(j.error)+'</span>';INFO=null;scOptions();return;}
  INFO=j.info;showInfo();scOptions($('s_supercell').value);pvRefresh();}
@@ -310,6 +317,12 @@ async function refresh(){clearTimeout(timer);if(!P){$('g_none').style.display=''
  const tOpen=$('g_resd')&&$('g_resd').open;
  $('g_res').innerHTML=`<table class="k">${R.join('')}</table>`+(T.length?`<details id="g_resd"${tOpen?' open':''}><summary>Technical details of the fit</summary><table class="k">${T.join('')}</table></details>`:'')+(j.pdfs.length?'<p style="margin-top:8px">Plots: '+j.pdfs.map(f=>`<a href="#" onclick="pdf('${esc(f)}');return false">${esc(f)}</a>`).join(' · ')+'</p>':'');
  $('g_hist').innerHTML=j.snaps&&!$('g_hist').dataset.done?['disp','comp'].map(k=>`<img style="max-width:48%" alt="histogram of the snapshot displacements" src="/api/histogram/${k}?project=${q(P)}">`).join(''):$('g_hist').innerHTML;if(j.snaps)$('g_hist').dataset.done=1;
+ const sf=j.snap_files||[];if(sf.length&&$('g_view').dataset.n!=String(sf.length)){$('g_view').dataset.n=sf.length;
+  $('g_view').innerHTML='<label for="g_viewsel">Displaced supercells (snapshots)</label><select id="g_viewsel" style="width:auto">'+
+   sf.map(f=>`<option value="${esc(f)}">${esc(f)}${f==='poscar_000'?' (undistorted)':''}</option>`).join('')+'</select> '+
+   '<button class="btn" type="button" onclick="viewSnap(0)">View in the structure viewer</button> '+
+   (j.snaps?'<button class="btn" type="button" onclick="viewSnap(1)" title="snapshots.xyz: every snapshot, a movie in Jmol">View all (snapshots.xyz)</button> ':'')+
+   '<span id="g_viewnote" class="muted"></span>';}
  timer=setTimeout(refresh,j.job.running?2500:(j.phase==='jobs'?10000:15000));}
 // A failed step: what failed, the likely next step, and the buttons to do it (status().recovery). The panel is
 // drawn again only when the failure changes, so that an opened diagnosis stays on the page.

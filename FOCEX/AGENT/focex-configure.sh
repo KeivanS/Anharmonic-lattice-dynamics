@@ -204,6 +204,32 @@ if command -v gnuplot >/dev/null 2>&1 && gnuplot -e 'set terminal pdfcairo' 2>&1
 elif command -v gnuplot >/dev/null 2>&1; then ok "gnuplot: $(command -v gnuplot) (the PDF plots, pdfcairo)"
 else warn "no gnuplot: the agent writes the plot scripts, run makeplots.sh later" "macOS 'brew install gnuplot'; Linux 'sudo apt install gnuplot'"; fi
 
+# ---------------------------------------------------------------- structure viewer (optional)
+head_ "7b. Structure viewer for aladyn-gui (optional): Jmol or VESTA"
+first_exec() {   # the first argument that is an executable file, or an .app bundle
+    for f in "$@"; do
+        case "$f" in *.app) [ -d "$f" ] && { echo "$f"; return; } ;; esac
+        [ -f "$f" ] && [ -x "$f" ] && { echo "$f"; return; }
+    done
+}
+JMOL=${JMOL_X:-$(command -v jmol 2>/dev/null)}
+# a downloaded Jmol is a folder jmol-<version> holding the start script jmol and Jmol.jar: the newest one found
+[ -z "$JMOL" ] && JMOL=$(first_exec "$HOME/bin/jmol" "$HOME/BIN/jmol" \
+    $(ls -dt "$HOME"/jmol-*/jmol "$HOME"/Applications/jmol-*/jmol /Applications/jmol-*/jmol "$HOME"/Downloads/jmol-*/jmol /opt/jmol*/jmol 2>/dev/null) \
+    /Applications/Jmol.app "$HOME/Applications/Jmol.app")
+VESTA=${VESTA_X:-$(command -v VESTA 2>/dev/null)}
+[ -z "$VESTA" ] && VESTA=$(first_exec /Applications/VESTA.app /Applications/VESTA/VESTA.app "$HOME/Applications/VESTA.app" \
+    "$HOME/Applications/VESTA/VESTA.app" $(ls -dt "$HOME"/VESTA*/VESTA /opt/VESTA*/VESTA 2>/dev/null))
+if [ -n "$JMOL" ]; then
+    if command -v java >/dev/null 2>&1; then ok "Jmol: $JMOL (java: $(command -v java))"
+    else warn "Jmol: $JMOL, but no java to run it" "install Java (a JRE) for Jmol"; fi
+fi
+[ -n "$VESTA" ] && ok "VESTA: $VESTA"
+if [ -z "$JMOL" ] && [ -z "$VESTA" ]; then
+    warn "no structure viewer (Jmol or VESTA): aladyn-gui cannot show the POSCAR and the displaced supercells; poscar2xyz.x still writes the .xyz files" \
+         "to see structures (the .xyz files of poscar2xyz.x, the POSCARs): install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then run configure again or give its path on the System page of aladyn-gui"
+fi
+
 # ---------------------------------------------------------------- write the settings
 head_ "8. Settings written to $ENVFILE"
 [ -f "$ENVFILE" ] && cp "$ENVFILE" "$ENVFILE.bak" && echo "  (the old file is kept as $ENVFILE.bak)"
@@ -224,6 +250,9 @@ head_ "8. Settings written to $ENVFILE"
     done
     echo "# to use one particular build: export FOCEX_X=..., THERMACOND_X=..., SC_SNAPS_X=..., READ_OUTCAR_X=... (lines added here are read)"
     [ -n "$LOBSTER" ] && echo "export LOBSTER_X=\"$LOBSTER\"   # LOBSTER (ELECTRONIC: lobster)"
+    [ -n "$JMOL" ] && echo "export JMOL_X=\"$JMOL\"   # structure viewer of aladyn-gui (Jmol)"
+    [ -n "$VESTA" ] && echo "export VESTA_X=\"$VESTA\"   # structure viewer of aladyn-gui (VESTA)"
+    [ -z "$JMOL$VESTA" ] && echo "# export JMOL_X=/path/to/jmol   or   export VESTA_X=/path/to/VESTA   # NOT FOUND: structure viewer of aladyn-gui (optional)"
     echo "case \":\$PATH:\" in *\":$BIN:\"*) ;; *) export PATH=\"$BIN:\$PATH\" ;; esac   # focex-agent, focex-diagnose"
     if [ -n "$PY" ]; then
         echo "# Python for the agent: $PY"
