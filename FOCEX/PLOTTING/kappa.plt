@@ -1,5 +1,7 @@
 # kappa.plt -- THERMACOND plots (2026-11-09), filled and run by allplots in a THERMACOND folder (NAME = material):
 #   kappa_T-NAME.pdf               the thermal conductivity versus T: RTA, full solution, Wigner (P + C)
+#   kappa_T_isotopes-NAME.pdf      Wigner (RTA + C) and Wigner full (full + C) versus T, without and with isotope
+#                                  scattering (THERMACOND 2.4: second solution in isotopes/ or isotopes_defects/)
 #   kappa_wigner_modes-NAME.pdf    Wigner kappa from the lowest bands, stacked: TA1, TA1+TA2, TA1+TA2+LA, all
 #   kappa_cumul_mfp_T<T>-NAME.pdf  cumulative kappa versus mean free path, one file per temperature
 #   kappa_cumul_freq_T<T>-NAME.pdf cumulative kappa versus frequency, one file per temperature
@@ -26,6 +28,26 @@ plot 'kappa_summary.dat' u 1:2 w lp pt 7 ps 0.6 lw 2 t 'RTA', \
      ''                  u 1:6 w lp pt 5 ps 0.6 lw 2 t 'full solution', \
      ''                  u 1:10 w lp pt 9 ps 0.6 lw 2 t 'Wigner (P + C)', \
      ''                  u 1:(wf ? $14 : 1/0) w lp pt 11 ps 0.6 lw 2 dt 2 t (wf ? 'Wigner full (full + C)' : '')
+
+# without / with isotope scattering (user, 2026-12-26): THERMACOND 2.4 writes the three-phonon solution here and the
+# one with isotopes (+ the defects of latdyn.params line 11) under the same names in isotopes/ or isotopes_defects/.
+# Drawn in the run folder when such a kappa_summary.dat is there and not older than this folder's (else it is left
+# from an earlier run): Wigner = RTA + kappa_C (col 10) and Wigner full = full solution + kappa_C (col 14); solid =
+# three-phonon only, dashed = with the elastic scattering; logarithmic kappa axis.
+sub = system("f=$(ls -t isotopes*/kappa_summary.dat 2>/dev/null | head -1); [ -n \"$f\" ] && [ ! \"$f\" -ot kappa_summary.dat ] && dirname \"$f\"")
+if (strlen(sub) > 0) {
+   fs = sub.'/kappa_summary.dat'
+   wi = (sub eq 'isotopes') ? 'with isotopes' : 'with isotopes + defects'
+   wf2 = wf && (ncol(fs) >= 17)
+   set output 'kappa_T_isotopes-NAME.pdf'
+   set title 'NAME: kappa without and with isotope scattering'
+   set logscale y
+   plot 'kappa_summary.dat' u 1:10 w lp pt 7 ps 0.6 lw 2 lc rgb '#2171b5' t 'RTA + Wigner, no isotopes', \
+        fs                  u 1:10 w lp pt 6 ps 0.6 lw 2 dt 2 lc rgb '#2171b5' t 'RTA + Wigner, '.wi, \
+        'kappa_summary.dat' u 1:(wf2 ? $14 : 1/0) w lp pt 5 ps 0.6 lw 2 lc rgb '#e6550d' t (wf2 ? 'full + Wigner, no isotopes' : ''), \
+        fs                  u 1:(wf2 ? $14 : 1/0) w lp pt 4 ps 0.6 lw 2 dt 2 lc rgb '#e6550d' t (wf2 ? 'full + Wigner, '.wi : '')
+   unset logscale y
+}
 
 set output 'kappa_wigner_modes-NAME.pdf'
 set title 'NAME: Wigner kappa summed over the lowest bands'

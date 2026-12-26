@@ -158,6 +158,9 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 (xx+yy+zz)/3:
 
 * ``kappa_T-NAME.pdf``: RTA, full solution, Wigner and Wigner full versus temperature;
+* ``kappa_T_isotopes-NAME.pdf`` (in the run folder, when the second solution is in ``isotopes/`` or
+  ``isotopes_defects/``): Wigner (RTA + kappa_C) and Wigner full (full solution + kappa_C) versus
+  temperature, without (solid) and with (dashed) isotope scattering, logarithmic kappa axis;
 * ``kappa_wigner_modes-NAME.pdf``: Wigner kappa from TA1, TA1+TA2, TA1+TA2+LA and all bands, stacked;
 * ``kappa_cumul_mfp_T<T>-NAME.pdf``: cumulative kappa versus mean free path (nm, logarithmic, from
   0.1 nm: a mean free path below an interatomic distance is meaningless; the curves start at the kappa of

@@ -3,6 +3,8 @@
 (gnuplot, run by allplots), written as *_mpl-NAME.pdf in DIR (default .):
 
   kappa_T_mpl-NAME.pdf               thermal conductivity versus T: RTA, full solution, Wigner (P + C)
+  kappa_T_isotopes_mpl-NAME.pdf      Wigner (RTA + C) and Wigner full (full + C) versus T, without and with isotope
+                                     scattering (THERMACOND 2.4: second solution in DIR/isotopes or isotopes_defects)
   kappa_wigner_modes_mpl-NAME.pdf    Wigner kappa from the lowest bands, stacked: TA1, TA1+TA2, TA1+TA2+LA, all
   kappa_cumul_mfp_T<T>_mpl-NAME.pdf  cumulative kappa versus mean free path, one file per temperature
   kappa_cumul_freq_T<T>_mpl-NAME.pdf cumulative kappa versus frequency, one file per temperature
@@ -74,6 +76,29 @@ def main(argv):
         ax.grid(alpha=.3)
         ax.legend()
         save(fig, 'kappa_T')
+        # without / with isotope scattering (user, 2026-12-26): THERMACOND 2.4 writes the three-phonon solution in the
+        # run folder and the one with isotopes (+ the defects of latdyn.params line 11) under the same names in
+        # isotopes/ or isotopes_defects/. Drawn when such a kappa_summary.dat is there and not older than this
+        # folder's (else it is left from an earlier run): Wigner = RTA + kappa_C and Wigner full = full solution +
+        # kappa_C; solid = three-phonon only, dashed = with the elastic scattering; logarithmic kappa axis.
+        subs = sorted(glob.glob(os.path.join(d, 'isotopes*', 'kappa_summary.dat')), key=os.path.getmtime)
+        if subs and os.path.getmtime(subs[-1]) >= os.path.getmtime(f):
+            S2 = rows(subs[-1])
+            sub = os.path.basename(os.path.dirname(subs[-1]))
+            wi = 'with isotopes' if sub == 'isotopes' else 'with isotopes + defects'
+            fig, ax = plt.subplots(figsize=(5.5, 4))
+            kinds = [(9, 'RTA + Wigner', '#2171b5', 'o')]
+            if S.shape[1] >= 17 and S2.shape[1] >= 17:
+                kinds.append((13, 'full + Wigner', '#e6550d', 's'))
+            for col, lab, c, m in kinds:
+                ax.plot(S[:, 0], S[:, col], marker=m, ms=3, lw=2, color=c, label=f'{lab}, no isotopes')
+                ax.plot(S2[:, 0], S2[:, col], marker=m, ms=3, mfc='none', lw=2, ls='--', color=c, label=f'{lab}, {wi}')
+            ax.set_yscale('log')
+            ax.set(xlabel='T (K)', ylabel=r'$\kappa$ (W/mK)',
+                   title=f'{name}: $\\kappa$ without and with isotope scattering')
+            ax.grid(alpha=.3, which='both')
+            ax.legend()
+            save(fig, 'kappa_T_isotopes')
     f = os.path.join(d, 'kappa_wigner_modes.dat')
     if os.path.isfile(f):
         M = rows(f)

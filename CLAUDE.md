@@ -573,6 +573,10 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   fc-temp-all.dat of the SVD, overwritten by solution 2); isotopes/ byte-identical to 2.3 with line 11 = 1 (except
   the new first line of kappa_summary.dat); mpirun -np 3 = serial byte for byte, both folders. BAs 12^3: no NaN,
   warning printed, numbers = the patched runs of the same day.
+- Plot kappa_T_isotopes-NAME.pdf (2026-12-26, user): kappa.plt and kappaplots, in the run folder when isotopes*/
+  kappa_summary.dat is there and not older than the run folder's: Wigner (RTA + C, col 10) and Wigner full (full + C,
+  col 14) versus T, solid = three-phonon only, dashed = second solution; log kappa axis. Checked on the BAs 2.4 files
+  (scratch): both PDFs looked at, values at 50/300/1000 K = the files; older subfolder or none: plot not made.
 - Agent 1.20: report has both tables (kappa_table, tc_scattering), plots in both folders (PDF names NAME and
   NAME_isotopes), fc2_disorder.dat copied to the THERMACOND folder; init with PROJECT_DIR: . no longer fails on
   copying the instruction file onto itself.
