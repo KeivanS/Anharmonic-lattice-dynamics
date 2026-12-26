@@ -3070,10 +3070,20 @@ class Agent:
     # ---- driver --------------------------------------------------------------
     def output_gone(self, t):
         """Why the output of a task marked done is no longer there or out of date ('' if it is fine).
-        Checked for the supercell tasks, whose folders users remove or set aside, and for thermacond,
-        whose settings users change; tasks provided by DATA are not checked."""
+        Checked for the DFT tasks and the snapshots (a step folder removed by the user: 2026-12-25, a project whose
+        folders were all deleted went on from state.json and crashed on 02_scf/KPOINTS), for the supercell tasks, whose
+        folders users remove or set aside, and for thermacond, whose settings users change; tasks provided by DATA
+        are not checked. The DFPT folder is not needed once done: its epsilon and Born charges are in state.json."""
         if str(self.state.get('done', {}).get(t, '')).startswith('provided'):
             return ''
+        if t == 'relax' and not os.path.isfile(self.d('01_relax', 'CONTCAR')):
+            return 'the relaxation (01_relax/CONTCAR) is no longer there'
+        if t == 'poscar0' and not os.path.isfile(self.d('POSCAR0')):
+            return 'POSCAR0 is no longer there'
+        if t == 'scf' and not outcar_status(self.d('02_scf'), 'static')[0]:
+            return 'the SCF (a converged 02_scf/OUTCAR) is no longer there'
+        if t == 'snaps' and not os.path.isfile(self.d('03_snaps', 'poscar_000')):
+            return 'the snapshots (03_snaps/poscar_000) are no longer there'
         if t in ('supercells', 'vasp_snaps', 'collect'):
             dirs, why = self.snap_dirs()
             if dirs is None:
@@ -3104,6 +3114,25 @@ class Agent:
                 return 'the THERMACOND settings (THERMACOND_JOB, _MESH, _T, _SOLVER) changed'
         return ''
 
+    def set_aside_supercells(self):
+        """The snapshots are about to be made again (new random displacements, perhaps another cell): the supercell
+        runs of the earlier snapshots, 04_supercells/snap_NNN and sym_000, are moved to 04_supercells/previous_<k>/
+        (k = 1, 2, ...), so that their OUTCARs are not taken for runs of the new snapshots. Nothing is deleted."""
+        top = self.d('04_supercells')
+        old = sorted(d for d in glob.glob(os.path.join(top, 'snap_*')) + glob.glob(os.path.join(top, 'sym_000'))
+                     if os.path.isdir(d))
+        if not old:
+            return
+        k = 1
+        while os.path.exists(os.path.join(top, f'previous_{k}')):
+            k += 1
+        dst = os.path.join(top, f'previous_{k}')
+        os.makedirs(dst)
+        for d in old:
+            shutil.move(d, dst)
+        self.rep(f'  the {len(old)} supercell folder(s) of the earlier snapshots were moved to 04_supercells/previous_{k}/ '
+                 '(they do not belong to the new snapshots)')
+
     def run(self, only=None, retry=False):
         todo = [only] if only else TASKS
         for t in todo:
@@ -3114,14 +3143,6 @@ class Agent:
                              f'{os.path.join(self.proj, INSTR)} and submit run_workflow.sh again')
                     return True
                 continue                    # an option: without ELECTRONIC the task does not exist
-            if t == 'snaps' and t in done and not only and not str(done[t]).startswith('provided'):
-                ok, msg = self.add_snapshots()
-                if msg:
-                    self.rep(f'=== snaps -- {msg}')
-                if not ok:
-                    self.state['failed'] = t
-                    self.save()
-                    return False
             if t in done and not only:
                 why = self.output_gone(t)
                 if why:
@@ -3131,8 +3152,22 @@ class Agent:
                     self.rep(f'=== {t} -- marked done, but {why}: redoing {", ".join(x for x in redo if x in done)}')
                     for x in redo:
                         done.pop(x, None)
+                    if 'snaps' in redo:
+                        self.set_aside_supercells()
                     self.save()
+            if t == 'snaps' and t in done and not only and not str(done[t]).startswith('provided'):
+                ok, msg = self.add_snapshots()
+                if msg:
+                    self.rep(f'=== snaps -- {msg}')
+                if not ok:
+                    self.state['failed'] = t
+                    self.save()
+                    return False
             if t in done and not only and not (retry and t in ('vasp_snaps',)):
+                if t == self.fx.get('stop_after'):      # STOP_AFTER holds also when its task is done already
+                    self.rep(f'=== stopped after {t} (STOP_AFTER: {t}; done before); to go on, delete that line in '
+                             f'{os.path.join(self.proj, INSTR)} and submit run_workflow.sh again')
+                    return True
                 continue
             self.rep(f'=== {t} -- started')
             t0 = time.time()

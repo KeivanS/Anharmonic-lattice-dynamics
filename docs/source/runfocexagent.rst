@@ -326,8 +326,14 @@ order. Each finished task is recorded in ``state.json`` and in ``report.log``, w
 checked; a task that fails stops the workflow, and starting ``run_workflow.sh`` again continues
 from that task. A job that hits its time limit is simply submitted again.
 
-The supercell tasks are checked again before they are skipped:
+The tasks marked done are checked again before they are skipped:
 
+- **A step folder that was removed** (``01_relax`` or its CONTCAR, ``POSCAR0``, a converged
+  ``02_scf/OUTCAR``, ``03_snaps/poscar_000``): that task and every task after it are done again,
+  so a project whose step folders were all deleted starts again from the relaxation. The DFPT
+  folder is not needed once done (its results are kept in ``state.json``). When the snapshots are
+  made again, the supercell folders of the earlier snapshots are moved to
+  ``04_supercells/previous_1/`` (``_2``, ...): they are not deleted and not used.
 - **A removed or incomplete ``04_supercells/snap_NNN`` folder** is written again, and the
   ``supercells`` task and every task after it are redone. Only the folders without a converged
   OUTCAR run VASP.
@@ -652,7 +658,8 @@ VASP-Flow (its manual lists all of them); the common ones are below.
    * - ``STOP_AFTER``
      - --
      - a task name (e.g. ``relax``): the run stops after that task; delete the line and submit
-       ``run_workflow.sh`` again to go on. ``STOP_AFTER: electronic``: DFT only (relaxation, SCF, DFPT,
+       ``run_workflow.sh`` again to go on (the stop also holds when that task is done already).
+       ``STOP_AFTER: electronic``: DFT only (relaxation, SCF, DFPT,
        the ``ELECTRONIC`` steps)
    * - ``ELECTRONIC``
      - none

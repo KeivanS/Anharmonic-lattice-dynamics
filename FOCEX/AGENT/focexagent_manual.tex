@@ -561,8 +561,14 @@ in order. Each finished task is recorded in \cmd{state.json} and in \cmd{report.
 checked; a task that fails stops the workflow, and starting \cmd{run_workflow.sh} again continues
 from that task. A job that hits its time limit is simply submitted again.
 
-The supercell tasks are checked again before they are skipped:
+The tasks marked done are checked again before they are skipped:
 \begin{itemize}
+\item \textbf{A step folder that was removed} (\cmd{01_relax} or its CONTCAR, \cmd{POSCAR0}, a converged
+  \cmd{02_scf/OUTCAR}, \cmd{03_snaps/poscar_000}): that task and every task after it are done again, so a
+  project whose step folders were all deleted starts again from the relaxation. The DFPT folder is not needed
+  once done (its results are kept in \cmd{state.json}). When the snapshots are made again, the supercell
+  folders of the earlier snapshots are moved to \cmd{04_supercells/previous_1/} (\cmd{_2}, \ldots): they
+  are not deleted and not used.
 \item \textbf{A removed or incomplete \cmd{04_supercells/snap_NNN} folder} is written again, and the
   \cmd{supercells} task and every task after it are redone. Only the folders without a converged
   OUTCAR run VASP.
@@ -878,7 +884,7 @@ SPECIES & element names from the POSCARs (extract\_only) & SPECIES: Mg O \\
 PROFILE & none: a workstation, \cmd{bash run_workflow.sh} & PROFILE: mycluster \\
 ACCOUNT & the account of the profile (SLURM) & ACCOUNT: my\_allocation \\
 STOP\_AFTER & all tasks run & STOP\_AFTER: relax \quad (stops after that task; delete the line and submit
-  \cmd{run_workflow.sh} again to go on); STOP\_AFTER: electronic = DFT only \\
+  \cmd{run_workflow.sh} again to go on; the stop also holds when that task is done already); STOP\_AFTER: electronic = DFT only \\
 ELECTRONIC & none & ELECTRONIC: bands dos elf lobster \quad (or all; VASP-Flow's electronic-structure steps
   on the SCF, task \cmd{electronic}) \\
 LOBSTER\_X & \cmd{\$LOBSTER_X}, else VASP-Flow's & LOBSTER\_X: \textasciitilde/bin/lobster-5.1.1 \\

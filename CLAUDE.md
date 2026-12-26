@@ -343,6 +343,15 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   viewers (jmol, VESTA, other -> xyz, missing, ending at once), one real Jmol 14.31.52 start (window, then killed);
   jsdom page run; Jmol headless reads the .vasp (8 atoms, Y/Bi) and snapshots.xyz (10 frames). VESTA itself NOT tested
   (not installed here).
+- Removed step folders (2026-12-25, user's BAs: all step folders deleted, state.json kept -> traceback in t_electronic
+  on 02_scf/KPOINTS): output_gone now also says relax (no 01_relax/CONTCAR), poscar0 (no POSCAR0), scf (no converged
+  02_scf/OUTCAR), snaps (no 03_snaps/poscar_000) are gone -> that task and all later ones redone; checked before
+  add_snapshots. When snaps is redone, set_aside_supercells moves 04_supercells/snap_*, sym_000 to
+  04_supercells/previous_<k>/ (else the old converged OUTCARs were taken for the new snapshots: seen in the test,
+  |r_OUTCAR - r_POSCAR| 0.11 A). STOP_AFTER now also stops when its task is done already (run() skipped the stop for a
+  done task and went on to snaps). Tests (copies of the argon run, fake VASP): untouched -> nothing redone; all folders
+  deleted -> full rerun, 0.200 1/cm; 03_snaps or 01_relax deleted -> redo + previous_1 (52 folders), 51 run again;
+  STOP_AFTER: scf on a finished project -> stops. guitest workstation, fail_then_fix pass.
 - Non-primitive POSCAR (2026-12-25, user's decision: "I do not want to implement a non-primitive calculation, even at
   the vasp level"): the agent always reduces the cell given to its primitive cell for every step (only per-atom MAGMOM
   keeps a cell). A KEEP_CELL option (DFT in the cell given, FOCEX in the primitive cell) was written, tested with fake
