@@ -162,9 +162,14 @@
   write(ulog,8)'Poisson ratio from -S12/S11 for single crystals   =',poisson
   if(.not.zon) write(uio,8)'Poisson ratio from -S12/S11 for single crystals   =',poisson
 
-  anisotropy_ratio=2*elasticc(4,4)/(elasticc(1,1)-elasticc(1,2))   ! crystal frame
-  write(ulog,8)'Anisotropy ratio from 2C44/(C11-C12)              =',anisotropy_ratio
-  if(.not.zon) write(uio,8)'Anisotropy ratio from 2C44/(C11-C12)              =',anisotropy_ratio
+! Zener ratio: defined for a cubic crystal in its cubic axes only (2026-12-25, user); in another crystal system the
+! number depends on the axes. The universal anisotropy of the ELASTIC_MODULI table is the measure for all systems.
+  anisotropy_ratio=0
+  if (trim(csys).eq.'cubic') then
+     anisotropy_ratio=2*elasticc(4,4)/(elasticc(1,1)-elasticc(1,2))   ! crystal frame
+     write(ulog,8)'Zener anisotropy ratio 2C44/(C11-C12) (cubic)     =',anisotropy_ratio
+     if(.not.zon) write(uio,8)'Zener anisotropy ratio 2C44/(C11-C12) (cubic)     =',anisotropy_ratio
+  endif
 
   vl_iso=sqrt((hbulkmod+4/3d0*hshearmod)*1d9/rho_si) / 1000d0
   if (hshearmod.gt.0) then
@@ -181,7 +186,7 @@
   if(.not.zon) write(uio,8)' xagne, T_D(K) =',xagne,t_debye
 
 
-  call elastic_longwave(uio,rotc,elasticc,.not.zon,c_lw)   ! C_ij from the sound speeds, E = 0 and with the NA term; moduli table
+  call elastic_longwave(uio,rotc,elasticc,.not.zon,c_lw,trim(csys).eq.'cubic')   ! C_ij from the sound speeds, E = 0 and with the NA term; moduli table
 ! Born charges on: the moduli used later (QHA: B0 Reuss, B_T start, Leont'ev gamma from v_t/v_l) are taken
 ! from the long-wave elastic tensor (E = 0 when available), which includes the Coulomb part, instead of the
 ! one from the short-range FC2 sums (user, 2026-11-04)
@@ -226,6 +231,8 @@
      open(ugrun,file='bs_grun.dat')
      call gruneisen(nkp_bs,kp_bs,dk_bs,ndyn,eigenval_bs,eigenvec_bs,grun_bs,ugrun,1)
      close(ugrun)
+  else   ! no FC3: a bs_grun.dat left by an earlier run does not belong to these force constants
+     call remove_stale_file('bs_grun.dat',ugrun)
   endif
 
   call deallocate_eig_bs
@@ -259,6 +266,8 @@
      open(ugrun,file='ibz_grun.dat')
      call gruneisen(nibz,kibz,dk_bs,ndyn,eivalibz,eivecibz,grunibz,ugrun,0)
      close(ugrun)
+  else
+     call remove_stale_file('ibz_grun.dat',ugrun)
   endif
 
   allocate(aux(nibz),array(wmesh)); deallocate(dk_bs)
@@ -412,7 +421,7 @@
  use lattice, only : volume_g0
  use atoms_force_constants, only : natom_prim_cell, atom0
  use ios, only : ulog
- use phonon_rules, only : gamma_limit, freq_vel, freq_routine
+ use phonon_rules, only : gamma_limit, fd_direction, freq_vel, freq_routine
  implicit none
  integer, intent(in) :: nkp,ndn,nv,ipath ! no of wanted eivecs
  real(r15), intent(in) :: kp(3,nkp),dk(nkp)
@@ -420,7 +429,7 @@
  complex(r15), intent(out) :: eivec(ndn,ndn,nkp)
  procedure(freq_routine) :: get_freq
  integer i
- real(r15) eivl(ndn),vel(3,ndn),q(3),dir(3),gsize,mass(natom_prim_cell)
+ real(r15) eivl(ndn),vel(3,ndn),q(3),dir(3),fdir(3),gsize,mass(natom_prim_cell)
  complex(r15) eivc(ndn,ndn)
  character(len=8) veltest
 
@@ -430,7 +439,9 @@
 
  kloop: do i=1,nkp
     call gamma_limit(i,nkp,kp,ipath,q,dir)
-    call freq_vel(get_freq,q,dir,gsize,natom_prim_cell,mass,ndn, &
+    call fd_direction(i,nkp,kp,ipath,fdir)
+    call freq_vel(get_freq,q,dir,fdir,gsize,natom_prim_cell,mass,ndn, &
+ &                cnst*1d-10*100*2*pi*c_light, &     ! the velocity factor of get_freq (m/s)
  &                vg(:,:,i),eival(:,i),eivec(:,1:nv,i),ulog)
     if (veltest(1:1).eq.'1') call finitedif_vel(kp(:,i),ndn,vel,eivl,eivc)
  enddo kloop
@@ -1545,6 +1556,34 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 
  end subroutine dyn_coulomb_structfactor
 !============================================================
+ subroutine remove_stale_file(fname,unt)
+!! Deletes a file left in the run folder by an earlier run, when this run does not write it (2026-12-23, user:
+!! LaP, a fit of FC1 + FC2 only kept the bs_grun.dat of an earlier fit with FC3 and the plot scripts drew the
+!! dispersion from it). Nothing is done when the file does not exist.
+!! fname (in): name of the file, in the run folder
+!! unt   (in): a free unit number, used to open and delete the file
+!! Side effects: the file is deleted; one line 'REMOVE_STALE_FILE' in the log (ulog) and on the screen.
+ use ios, only : ulog
+ implicit none
+ character(len=*), intent(in) :: fname
+ integer, intent(in) :: unt
+ logical there
+ integer ier
+ character(len=200) msg
+
+ inquire(file=fname,exist=there)
+ if (.not.there) return
+ open(unt,file=fname,status='old',iostat=ier)
+ if (ier.eq.0) close(unt,status='delete',iostat=ier)
+ if (ier.eq.0) then
+    msg=' REMOVE_STALE_FILE: '//trim(fname)//' of an earlier run deleted (FC3 not included: not written by this run)'
+ else
+    msg=' REMOVE_STALE_FILE: WARNING, '//trim(fname)//' of an earlier run could not be deleted; it is not of this run'
+ endif
+ write(ulog,'(a)') trim(msg)
+ write(*,'(a)') trim(msg)
+ end subroutine remove_stale_file
+!===========================================================
  subroutine gruneisen(nkp,kp,dk,ndn,eivl,eivc,grn,ugr2,ipath)
 !! mode Gruneisen parameters at the k-points kp (eivl, eivc from get_frequencies with the same ipath),
 !! computed by the routine shared with THERMACOND (common/gruneisen.f90, module gruneisen_rules):
@@ -2368,7 +2407,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 
  end subroutine sound_speeds
 !============================================================
- subroutine elastic_longwave(uio,rotc,cbr,withbr,c_lw)
+ subroutine elastic_longwave(uio,rotc,cbr,withbr,c_lw,cubic)
 !! elastic constants and the deviatoric stress from the long-wave limit of the code's own dynamical matrix
 !! (the one of the band structure: fitted FC2 + Ewald/NA term), 2026-11-02 (user's request).
 !! Along 13 directions qh (axes, face and body diagonals) the acoustic matrix A(qh) (omega^2 = q^2 eig A,
@@ -2398,6 +2437,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  integer, intent(in) :: uio
  real(r15), intent(in) :: rotc(3,3),cbr(6,6)   ! cbr: the bracket-route C (crystal frame) printed above, for the table
  logical, intent(in) :: withbr   ! .false. (Born charges on): the bracket column is left out of the table
+ logical, intent(in) :: cubic    ! cubic crystal: the Zener ratio 2C44/(C11-C12) is in the table (not defined otherwise)
  real(r15), intent(out) :: c_lw(6,6)   ! the first long-wave C (E = 0 when available), crystal frame
  procedure(dynmat_routine) :: get_dynmat
  integer, parameter :: nd=13
@@ -2580,7 +2620,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  write(uio,'(a,3(1x,f14.4))')' Hill  Young modulus 9BG/(3B+G)         ',(tab(7,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Hill  Poisson ratio (1.5B-G)/(3B+G)    ',(tab(8,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Poisson ratio -S12/S11                 ',(tab(9,mode),mode=m0,nmode+1)
- write(uio,'(a,3(1x,f14.4))')' Anisotropy ratio 2C44/(C11-C12)        ',(tab(10,mode),mode=m0,nmode+1)
+ if (cubic) write(uio,'(a,3(1x,f14.4))')' Zener ratio 2C44/(C11-C12) (cubic)     ',(tab(10,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Universal anisotropy 5GV/GR+BV/BR-6    ',(tab(11,mode),mode=m0,nmode+1)
 
  contains

@@ -62,19 +62,21 @@ On a cluster, load a compiler, its MPI and its Python first, in that terminal on
 
 It looks at the computer (operating system, cores, memory, SLURM, environment modules), finds the
 Fortran compiler (``gfortran``, else ``ifx`` or ``ifort``) and the MPI wrapper (``mpif90``, and the
-compiler it calls), compiles and runs a small OpenMP program on two threads and an MPI program on two
+compiler it calls), compiles and runs a small OpenMP program on two threads, with the compiler and through the
+MPI wrapper, and an MPI program on two
 ranks (on a cluster login node it only compiles), and checks the FOCEX agent's needs (Python, VASP-Flow,
 POTCARs, VASP, gnuplot; ``--no-agent`` skips them). It writes (the previous version of each is kept as
 ``.bak``):
 
 * ``make.local``: ``DESTDIR``, the Fortran compiler ``FF`` (FOCEX, FOCEX/utility, ANFOMOD, SC-SNAPS), the
   MPI wrapper ``MPIFC`` (THERMACOND), ``FLAGS``, ``PYTHON`` (the Python with numpy, spglib, pymatgen),
-  and on macOS with Homebrew's Open MPI ``OMPI_FC`` and ``SDKROOT``. ``make.inc`` (in git: the defaults)
+  on macOS with Homebrew's Open MPI ``OMPI_FC`` and ``SDKROOT``, ``OMPLIB`` when the MPI wrapper finds the
+  OpenMP library of another GCC first (see below), and a comment line naming the compilers. ``make.inc`` (in git: the defaults)
   reads it at its end, so its values win; it is not in git, so ``git pull`` never conflicts with it. The
   top-level ``make`` passes these to every part.
 * ``~/.aladyn.env``: on a cluster the ``module load`` line (the modules loaded when ``configure`` ran,
   and those it loaded itself: the module of ``~/myenv``'s Python, found from ``~/myenv/pyvenv.cfg``,
-  and gnuplot if its module has the ``pdfcairo`` terminal the plots use), ``PATH`` with ``DESTDIR``, ``OMPI_FC`` and ``SDKROOT`` (macOS), ``FOCEX_PROFILE``
+  and gnuplot if its module has the ``pdfcairo`` terminal the plots use), ``PATH`` with ``DESTDIR``, ``ALADYN_BIN`` (= ``DESTDIR``: where the agent and aladyn-gui look for the programs), ``OMPI_FC`` and ``SDKROOT`` (macOS), ``FOCEX_PROFILE``
   (cluster), and it reads ``~/.focex-agent.env`` (:ref:`focex-configure`).
 * with ``--install``: one line at the end of ``~/.bashrc`` (Linux), ``~/.bash_profile`` (macOS with bash)
   or ``~/.zshrc`` that reads ``~/.aladyn.env``, never twice (a separate older line for
@@ -133,6 +135,19 @@ FOCEX and THERMACOND set their own compiler options in their Makefiles. Then
 On macOS with Homebrew's Open MPI, ``configure`` puts ``OMPI_FC`` and ``SDKROOT`` into ``make.local``
 (without it: ``export OMPI_FC=/opt/homebrew/bin/gfortran`` and ``export SDKROOT=$(xcrun --show-sdk-path)``
 before ``make``; see :doc:`runthermacond`).
+
+``configure`` also guards against the two ways a link ends with ``Undefined symbols ...
+GOMP_loop_nonmonotonic_dynamic_next`` (an OpenMP routine that the compiler's own ``libgomp`` has and that of an
+older GCC lacks):
+
+* object files left by an earlier build with another compiler: ``make.local`` records the compilers, and when
+  they differ from those of the previous ``configure`` (or none were recorded) the old object and module files
+  are removed (``make clean``), so that ``make`` compiles everything with the compilers just tested;
+* an older ``libgomp`` in a folder the MPI wrapper links from: ``configure`` links its OpenMP test through the
+  wrapper; if that fails with ``GOMP_`` symbols and works with the folder of the ``libgomp`` of the compiler the
+  wrapper calls put first, it writes that folder as ``OMPLIB`` into ``make.local`` and THERMACOND is linked
+  with it.
+
 The sections below describe each part and how to build it on its own.
 
 ``./configure --install`` puts the installation directory into ``PATH`` (through ``~/.aladyn.env``).
@@ -202,7 +217,11 @@ This produces four executables and moves them to ``DESTDIR``:
      - The same for a Quantum Espresso (PWSCF) output file, whose name is read
        from standard input: ``echo pw.out | read_qe.x``.
    * - ``poscar2xyz.x``
-     - Converts a POSCAR to ``.xyz`` for visualisation.
+     - ``poscar2xyz.x POSCAR [out.xyz]`` (without arguments it asks for the file name; default output
+       ``pos.xyz``): a POSCAR or CONTCAR, VASP 5 or VASP 4 layout, Direct or Cartesian, with or without
+       *Selective dynamics*, to an ``.xyz`` file in Angstrom for a viewer such as Jmol. The element names are
+       those of the POSCAR (VASP 4: of its title line if it names every type, else ``X``); the comment line
+       holds the cell as ``Lattice="..."`` (extended xyz).
    * - ``poscar2focex.x``
      - POSCAR to ``structure.params``, ``POSCAR_focex`` and ``kpbs.params`` (below).
 
@@ -304,9 +323,14 @@ script's findings need); on its own:
 It looks at, in this order: the computer (operating system, processor, cores, Slurm), the compilers
 (``gfortran``, ``mpif90``; needed only to build FOCEX and SC-SNAPS), the FOCEX, SC-SNAPS and
 ``read_outcar.x`` binaries, Python with numpy, spglib and pymatgen, VASP-Flow, the POTCAR library,
-``vasp_std`` (one whose libraries are missing, ``ldd ... not found``, is rejected), MPI and ``gnuplot``.
+``vasp_std`` (one whose libraries are missing, ``ldd ... not found``, is rejected), MPI, ``gnuplot`` and a
+structure viewer for aladyn-gui (Jmol, which needs Java, or VESTA; optional: without one it says so and where to
+get them, https://jmol.sourceforge.net and https://jp-minerals.org/vesta/en/).
 It then writes the settings to ``~/.focex-agent.env`` (``VASP_POTCAR_DIR``, ``VASP_STD``, ``MPI_LAUNCH``,
-``VASP_FLOW_DIR``, ``~/ALADYN/bin`` and the Python environment's ``bin`` at the front of ``PATH``) and checks
+``VASP_FLOW_DIR``, ``ALADYN_BIN`` = the folder of the programs, ``LOBSTER_X`` if ``lobster`` is found,
+``JMOL_X`` / ``VESTA_X`` if a structure viewer is found,
+``~/ALADYN/bin`` and the Python environment's ``bin`` at the front of ``PATH``; the agent and aladyn-gui read
+the ``export`` lines of this file and of ``~/.aladyn.env`` themselves, so their defaults are right in any shell) and checks
 them by building a POTCAR with VASP-Flow's own functions and by starting ``focex-agent.py
 --version``. It ends with ``Ready`` and the number of warnings. When the search finds the wrong
 program or nothing, tell it where to look:

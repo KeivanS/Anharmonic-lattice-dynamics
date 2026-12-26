@@ -88,9 +88,9 @@ Input files
        2             # 8  job (below)
        0             # 9  solver: job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 matrix-free GMRES
        0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory
-       0 0 0         # 11 elastic scattering: isotopes (natural abundances), FC2 disorder, point defects (0/1 each)
+       0 0           # 11 second solution (isotopes always in): FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
-       100000        # 13 sample length (microns)
+       100000        # 13 sample length L (microns) for boundary scattering, rate |v|/L; 0: none
 
     Each line is checked: a missing line or value stops the program with the line
     number and what was expected.
@@ -158,6 +158,9 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 (xx+yy+zz)/3:
 
 * ``kappa_T-NAME.pdf``: RTA, full solution, Wigner and Wigner full versus temperature;
+* ``kappa_T_isotopes-NAME.pdf`` (in the run folder, when the second solution is in ``isotopes/`` or
+  ``isotopes_defects/``): Wigner (RTA + kappa_C) and Wigner full (full solution + kappa_C) versus
+  temperature, without (solid) and with (dashed) isotope scattering, logarithmic kappa axis;
 * ``kappa_wigner_modes-NAME.pdf``: Wigner kappa from TA1, TA1+TA2, TA1+TA2+LA and all bands, stacked;
 * ``kappa_cumul_mfp_T<T>-NAME.pdf``: cumulative kappa versus mean free path (nm, logarithmic, from
   0.1 nm: a mean free path below an interatomic distance is meaningless; the curves start at the kappa of
@@ -165,7 +168,7 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 * ``kappa_cumul_freq_T<T>-NAME.pdf``: cumulative kappa versus frequency, one file per temperature;
 * ``scattering_rates_T<T>-NAME.pdf``: scattering rates 1/tau (1/ps, logarithmic) of every irreducible point
   and mode versus frequency, from ``tau_RTA.dat``: total, normal, Umklapp, and the elastic part (isotopes,
-  point defects, FC2 disorder: total minus normal minus Umklapp) when it is above 0.2 % of the total
+  point defects, FC2 disorder, boundary: total minus normal minus Umklapp) when it is above 0.2 % of the total
   (``tau_RTA.dat`` has 5 figures). Modes below 1 1/cm (the acoustic modes at Gamma) and zero rates are
   left out.
 
@@ -178,24 +181,48 @@ The Wigner full curves (dashed) are drawn when the files have their columns (ver
 
 The FOCEX agent makes them after its THERMACOND task (gnuplot when installed, otherwise matplotlib).
 
-    Line 11: isotope scattering uses the natural isotopic abundances of the elements named in
-    ``structure.params`` (built-in table); FC2 disorder reads ``fc2_disorder.dat`` (FOCEX), point defects
-    ``point_defects.dat``. Values 2 and 3 may be omitted. See :ref:`tc-disorder`.
+    **Two solutions.** Jobs 2 and 3 solve the BTE twice at every temperature, from the same V3*delta:
+
+    1. with three-phonon scattering (and boundary scattering, below); its files are in the run folder;
+    2. with isotope scattering added (natural isotopic abundances of the elements named in
+       ``structure.params``, built-in table); the same file names in the folder ``isotopes/``.
+
+    **Boundary scattering.** When the sample length L of line 13 is positive, the rate \|v\|/L (group
+    velocity over L; one rate for a set of degenerate modes, from the root mean square of their \|v\|) is
+    added to the total scattering rate of every mode in both solutions. It is a relaxation towards
+    equilibrium, with no scattering-in term. A mode with zero velocity gets none. L = 0 switches it off; the
+    first solution is then three-phonon scattering only. The first line of each ``kappa_summary.dat`` names
+    the scattering included.
+
+    Line 11 adds other elastic scattering to the second solution: FC2 disorder (value 1, reads
+    ``fc2_disorder.dat`` of FOCEX) and point defects (value 2, reads ``point_defects.dat``); its folder is then
+    ``isotopes_defects/``. The second value may be omitted. See :ref:`tc-disorder`.
+
+    **Modes without scattering.** A mode that no process can scatter (rate 0) has an infinite lifetime.
+    This happens with three-phonon scattering alone when energy conservation forbids every process, for
+    example for optical modes above twice the highest acoustic frequency (a large acoustic-optical gap; BAs:
+    the optical modes at Gamma). Such a mode is left out of the conductivity (F = 0, lifetime written as
+    1e30 s) and a ``WARNING`` gives their number and their largest group velocity. With zero velocity (Gamma)
+    nothing is lost. With a finite velocity the conductivity of that solution would diverge, which is an
+    artefact of the missing scattering: such modes are limited by four-phonon scattering (not included in
+    THERMACOND) or by isotope and defect scattering (the second solution).
 
 .. _tc-disorder:
 
 Isotope, point-defect or force-constant disorder
 ------------------------------------------------
 
-Static disorder scatters phonons elastically. THERMACOND treats three kinds, each switched on by one value of
-``latdyn.params`` line 11 and each with its own scattering rate, all from the same first-order (Born,
-Fermi-golden-rule) formula:
+Static disorder scatters phonons elastically. THERMACOND treats three kinds, each with its own scattering
+rate, all from the same first-order (Born, Fermi-golden-rule) formula. They enter the second solution of jobs
+2 and 3 (folder ``isotopes/`` or ``isotopes_defects/``): isotopes always, the other two when ``latdyn.params``
+line 11 switches them on:
 
 .. code-block:: text
 
-   1 1 0        # 11 isotopes (natural abundances), FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
+   1 0          # 11 FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
 
-Values 2 and 3 may be omitted (a one-value line 11, as before, means isotopes only). They are used by jobs 2 and 3.
+The second value may be omitted. A line with three values is the form of version 2.3 (isotopes, FC2
+disorder, point defects): its first value is no longer used.
 
 The perturbation is written as a set of independent **disorder patterns**. Pattern p changes the force
 constants and/or the masses of a group of atoms by xi_p V_p, where xi_p is a random number with zero mean and
@@ -214,12 +241,12 @@ rates.
 
 The three sources:
 
-* **isotopes** (value 1): one pattern per atom, a mass change with dm/m = 1 and weight
+* **isotopes** (always, second solution): one pattern per atom, a mass change with dm/m = 1 and weight
   g = sum_i f_i (1 - m_i/m)^2 over the natural isotopic abundances of the element (built-in table). This is
   Tamura's formula; rates in ``iso_rates.dat``.
-* **FC2 disorder** (value 2): ``fc2_disorder.dat``, written by FOCEX at every fit of FC2 (see
+* **FC2 disorder** (line 11, value 1): ``fc2_disorder.dat``, written by FOCEX at every fit of FC2 (see
   :ref:`focex-fc2-disorder`). Rates in ``fcd_rates.dat``.
-* **point defects** (value 3): ``point_defects.dat``, written by the user. Rates in ``pdef_rates.dat``.
+* **point defects** (line 11, value 2): ``point_defects.dat``, written by the user. Rates in ``pdef_rates.dat``.
 
 Beyond the RTA the elastic terms enter the collision matrix fully: the rate on the diagonal (Q) and the
 scattering into the other modes, sum_{q',l'} W(ql -> q'l') F(q'l'), off the diagonal, in the iteration
@@ -272,7 +299,7 @@ Example: a substitutional defect on atom 1 of a two-atom cell, concentration c =
 (softening by k = 1.5 eV/A^2 of the spring k n n^T changes the off-diagonal force constant by +k n_a n_b =
 +0.5). A real defect softens all its bonds: list each of them in the same pattern (they change together), and
 give one pattern per symmetry-equivalent defect site. Natural isotopes written this way (one pattern per atom,
-``M tau 1.0`` with weight g) give the same rates as line 11 value 1.
+``M tau 1.0`` with weight g) give the same rates as the built-in isotope scattering.
 
 FC2 disorder from FOCEX
 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -290,6 +317,9 @@ How it is computed
 * Group velocities: Hellmann-Feynman, v = <e|dD/dq|e>/2omega, including the derivative of the
   non-analytic (Born charge) term. The finite-difference velocities are written next to them in
   ``veltest.dat`` as a check; they agree to about 1e-4 except at band crossings.
+  On the band path, at :math:`\Gamma` and within 3 % of the reciprocal-cell size of it, the
+  velocities are instead the finite difference of the frequency along the line through
+  :math:`\Gamma` (the same routine as FOCEX; see ``bs_freq.dat`` in the FOCEX manual).
 * ``structure.params`` is optional: without it the cell, species, masses and positions are
   taken from ``lat_fc.dat`` (written by FOCEX since 23 October 2026, with the conventional
   cell). Results are identical either way (Ge 4x4x4 job 3).
@@ -359,7 +389,12 @@ file                           contents
 ``kappa_direct.dat``           job 2: conductivity per band from the direct solution
 ``tau_RTAandeff.dat``          job 2: RTA and effective lifetimes
 ``kappa_iter.dat``             job 3: conductivity per band at each iteration (or GMRES product)
-``iso_rates.dat``              jobs 2, 3 with isotopes: IBZ point, mode, frequency, 1/tau_iso (1/s)
+``isotopes/``                  jobs 2, 3: the second solution (with isotope scattering): the ``kappa_*``,
+                               ``tau_*`` and ``distribution_F.dat`` files of the run folder, same names
+                               and columns (``isotopes_defects/`` when line 11 adds FC2 disorder or
+                               point defects); the first line of its ``kappa_summary.dat`` names the
+                               scattering included
+``iso_rates.dat``              jobs 2, 3: IBZ point, mode, frequency, 1/tau_iso (1/s)
 ``fcd_rates.dat``              jobs 2, 3 with FC2 disorder: the same for ``fc2_disorder.dat``
 ``pdef_rates.dat``             jobs 2, 3 with point defects: the same for ``point_defects.dat``
 ``lw-selfenergy.dat``          job 1: linewidths along the path, one line per mode and k
@@ -514,6 +549,16 @@ As of November 2026:
 
 Version history
 ---------------
+
+2.4
+   2026-12-25: jobs 2 and 3 give two solutions, without and with isotope scattering (folder ``isotopes/``);
+   ``latdyn.params`` line 11 now switches on FC2 disorder and point defects in the second one (it was:
+   isotopes, FC2 disorder, point defects). A mode without any scattering is left out with a ``WARNING``; before,
+   it made the direct solution NaN at every temperature (BAs). The message "the value of maxatoms needs to be
+   larger" is gone: the program sizes that list itself, as it did.
+   2026-12-26: boundary scattering \|v\|/L with the sample length L of ``latdyn.params`` line 13, in the
+   total rate of both solutions (L = 0: none; the length was read but not used before). The velocity columns
+   of ``tau_RTA.dat`` are in m/s (they were in units of c).
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it

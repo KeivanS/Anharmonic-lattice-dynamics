@@ -89,7 +89,7 @@
   \normalsize Force constants and phonons from a crystal structure: VASP $\cdot$ SC-SNAPS $\cdot$
   FOCEX $\cdot$ Diagnosis \& repair\\[6pt]{\color{mainblue}\rule{\linewidth}{0.5pt}}}
 \author{Keivan Esfarjani}
-\date{v1.17 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
+\date{v1.20 $\cdot$ December 2026\\[2pt]\small\url{https://github.com/KeivanS/Anharmonic-lattice-dynamics} (\texttt{FOCEX/AGENT})}
 
 \begin{document}
 \maketitle
@@ -344,9 +344,13 @@ VASP-Flow, the POTCAR library (\cmd{VASP_POTCAR_DIR}, else folders named \cmd{po
 \begin{itemize}\itemsep0pt
 \item \cmd{make.local}: compilers, \cmd{DESTDIR} (\cmd{~/ALADYN/bin}) and \cmd{PYTHON} for the Makefiles;
 \item \cmd{~/.aladyn.env}: the \cmd{module load} line (cluster), \cmd{~/ALADYN/bin} in \cmd{PATH},
-  \cmd{FOCEX_PROFILE} (cluster), and it reads \cmd{~/.focex-agent.env};
+  \cmd{ALADYN_BIN} (the folder of the programs), \cmd{FOCEX_PROFILE} (cluster), and it reads \cmd{~/.focex-agent.env};
 \item \cmd{~/.focex-agent.env}: \cmd{VASP_POTCAR_DIR}, \cmd{VASP_STD} (workstation), \cmd{MPI_LAUNCH},
-  \cmd{VASP_FLOW_DIR}, and \cmd{~/myenv/bin} at the front of \cmd{PATH};
+  \cmd{VASP_FLOW_DIR}, \cmd{ALADYN_BIN}, \cmd{LOBSTER_X} (if LOBSTER is found), \cmd{JMOL_X} / \cmd{VESTA_X} (if a structure viewer is found), and \cmd{~/myenv/bin} at the
+  front of \cmd{PATH}. The agent and aladyn-gui read these two files themselves, so the settings hold also in a
+  shell that never read them (a variable set in the environment wins); they take the newest \cmd{focex-*.x} and
+  \cmd{tcond-*.x} of \cmd{ALADYN_BIN}; a line \cmd{export FOCEX_X=...} (\cmd{THERMACOND_X}, \cmd{SC_SNAPS_X},
+  \cmd{READ_OUTCAR_X}) added there names one particular program;
 \item one line at the end of \cmd{~/.bashrc} (Linux), \cmd{~/.bash_profile} (Mac with bash) or
   \cmd{~/.zshrc} (zsh) that reads \cmd{~/.aladyn.env}; never twice;
 \item the launchers \cmd{focex-agent}, \cmd{focex-diagnose}, \cmd{aladyn-gui}, \cmd{allplots},
@@ -401,7 +405,7 @@ ANFOMOD with the compilers of \cmd{make.local}, into \cmd{~/ALADYN/bin}. (\cmd{.
 
 \subsection*{Step 6. Check, in a new terminal}
 \begin{doit}
-focex-agent --version                 # prints: focex-agent 1.17
+focex-agent --version                 # prints: focex-agent 1.20
 echo $VASP_POTCAR_DIR $FOCEX_PROFILE  # the POTCAR library; on a cluster, the profile's name
 \end{doit}
 \begin{explain}
@@ -557,8 +561,14 @@ in order. Each finished task is recorded in \cmd{state.json} and in \cmd{report.
 checked; a task that fails stops the workflow, and starting \cmd{run_workflow.sh} again continues
 from that task. A job that hits its time limit is simply submitted again.
 
-The supercell tasks are checked again before they are skipped:
+The tasks marked done are checked again before they are skipped:
 \begin{itemize}
+\item \textbf{A step folder that was removed} (\cmd{01_relax} or its CONTCAR, \cmd{POSCAR0}, a converged
+  \cmd{02_scf/OUTCAR}, \cmd{03_snaps/poscar_000}): that task and every task after it are done again, so a
+  project whose step folders were all deleted starts again from the relaxation. The DFPT folder is not needed
+  once done (its results are kept in \cmd{state.json}). When the snapshots are made again, the supercell
+  folders of the earlier snapshots are moved to \cmd{04_supercells/previous_1/} (\cmd{_2}, \ldots): they
+  are not deleted and not used.
 \item \textbf{A removed or incomplete \cmd{04_supercells/snap_NNN} folder} is written again, and the
   \cmd{supercells} task and every task after it are redone. Only the folders without a converged
   OUTCAR run VASP.
@@ -574,7 +584,10 @@ The supercell tasks are checked again before they are skipped:
 \begin{description}
 \item[relax] The structure you gave is reduced to its primitive cell (Niggli reduction) and rotated
   into the orientation FOCEX and SC-SNAPS use (Section~\ref{sec:frame}); the result is
-  \cmd{POSCAR.init}. Initial moments given atom by atom (a \cmd{MAGMOM:} list or \cmd{MAGMOM =} in an
+  \cmd{POSCAR.init}. A cell that is not primitive is never run as given: the set-up prints a
+  \cmd{WARNING} with the primitive cell it will use (\cmd{POSCAR.init}) on the screen and in
+  \cmd{report.log}; every step, VASP included, uses that cell, and \cmd{KMESH} and a \cmd{SUPERCELL}
+  matrix are in its units. Initial moments given atom by atom (a \cmd{MAGMOM:} list or \cmd{MAGMOM =} in an
   INCAR block, one value per atom, or three for non-collinear moments) keep the cell you gave: atoms with
   different moments count as different, so an antiferromagnet keeps its magnetic cell, and the report says
   when that order would also fit a smaller cell. One value per element (\cmd{MAGMOM: Fe=4}) does not stop
@@ -871,7 +884,7 @@ SPECIES & element names from the POSCARs (extract\_only) & SPECIES: Mg O \\
 PROFILE & none: a workstation, \cmd{bash run_workflow.sh} & PROFILE: mycluster \\
 ACCOUNT & the account of the profile (SLURM) & ACCOUNT: my\_allocation \\
 STOP\_AFTER & all tasks run & STOP\_AFTER: relax \quad (stops after that task; delete the line and submit
-  \cmd{run_workflow.sh} again to go on); STOP\_AFTER: electronic = DFT only \\
+  \cmd{run_workflow.sh} again to go on; the stop also holds when that task is done already); STOP\_AFTER: electronic = DFT only \\
 ELECTRONIC & none & ELECTRONIC: bands dos elf lobster \quad (or all; VASP-Flow's electronic-structure steps
   on the SCF, task \cmd{electronic}) \\
 LOBSTER\_X & \cmd{\$LOBSTER_X}, else VASP-Flow's & LOBSTER\_X: \textasciitilde/bin/lobster-5.1.1 \\
@@ -1273,10 +1286,14 @@ THERMACOND, and its line 8 is the job unless \cmd{THERMACOND_JOB} is given. The 
 expensive choice: the FOCEX default (\cmd{fine}) is usually far too dense, so set
 \cmd{THERMACOND_MESH} and converge \cmd{kappa} with it.
 
-The report gives, at up to seven of the temperatures, $\kappa_{RTA}$, the full (direct or iterative)
-solution and the coherences term $\kappa_C$ of the Wigner formulation (W/mK, average of the
-diagonal), and a warning if the full solution falls below the RTA, which it should not do. The
-complete results are in
+THERMACOND solves twice: with three-phonon scattering only, and with isotope scattering (natural
+abundances) added; both include boundary scattering for the sample length on line 13 of
+THERMACOND's \texttt{latdyn.params} (0: none). The report gives both, each at up to seven of the temperatures: $\kappa_{RTA}$, the
+full (direct or iterative) solution and the coherences term $\kappa_C$ of the Wigner formulation (W/mK,
+average of the diagonal), and a warning if the full solution falls below the RTA, which it should not do.
+The complete results of the first are in \cmd{07_thermacond}, those of the second, with the same file
+names, in \cmd{07_thermacond/isotopes}; both folders get the plots (PDF names end in the project name,
+and in \cmd{_isotopes} for the second).
 \cmd{07_thermacond}: \cmd{kappa_vs_T.dat}, \cmd{kappa_wigner.dat}, \cmd{Qvalue.dat} (scattering
 rates) and the other files described in the THERMACOND manual. An existing project gets the task
 by adding \cmd{THERMACOND_JOB} to its \cmd{focex-agent-instructions.txt} and submitting
@@ -1321,6 +1338,16 @@ the Progress page (``Other fits of the same data'').
 \section{Version history}
 % ============================================================
 \begin{description}
+\item[1.20] 2026-12-25: THERMACOND 2.4 gives the conductivity without and with isotope scattering: the report
+  and the plots cover both (\cmd{07_thermacond} and \cmd{07_thermacond/isotopes}). \cmd{PROJECT_DIR: .} with
+  the instruction file already in that folder works.
+\item[1.19] 2026-12-25: \cmd{configure} looks for a structure viewer (Jmol, VESTA) for aladyn-gui and writes
+  \cmd{JMOL_X} / \cmd{VESTA_X}; without one it says where to get them.
+\item[1.18] 2026-12-24: \cmd{configure} writes the folder of the programs (\cmd{ALADYN_BIN}; \cmd{LOBSTER_X}
+  when LOBSTER is found) next to the POTCAR library and VASP in \cmd{~/.focex-agent.env} and
+  \cmd{~/.aladyn.env}; the agent and aladyn-gui read these files themselves and look for FOCEX, THERMACOND,
+  SC-SNAPS and \cmd{read_outcar.x} in that folder (it was always \cmd{~/ALADYN/bin}); \cmd{FOCEX_X},
+  \cmd{SC_SNAPS_X}, \cmd{READ_OUTCAR_X}, \cmd{THERMACOND_X} are also taken from the environment.
 \item[1.17] 2026-12-17: THERMACOND runs at 50 to 1000\,K in steps of 50\,K unless \cmd{THERMACOND_T}
   is given (it took the temperature line of FOCEX, which starts at 0\,K, where THERMACOND stops).
 \item[1.16] 2026-12-16: the exact k-mesh rule of 1.14 is the recommendation and the default, no

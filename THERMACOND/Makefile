@@ -1,6 +1,6 @@
 # THERMACOND
 #   make            parallel build with mpif90 -> $(DESTDIR)/tcond-$(ver).x
-#                   (run: tcond-2.3.x, or mpirun -np N tcond-2.3.x)
+#                   (run: tcond-2.4.x, or mpirun -np N tcond-2.4.x)
 #   make serial     serial build, no MPI library, same compiler as mpif90 -> $(DESTDIR)/tcond-$(ver)-serial.x
 #   make DEBUG=1    either of the above with -g -fbounds-check -fbacktrace instead of -O2
 #   make clean
@@ -9,7 +9,7 @@
 # built with ("created by a different version of GNU Fortran"), set
 #   export OMPI_FC=/opt/homebrew/bin/gfortran   and   export SDKROOT=$(xcrun --show-sdk-path)
 
-ver = 2.3
+ver = 2.4
 DESTDIR ?= ~/ALADYN/bin
 EXE = tcond-$(ver).x
 EXE_SERIAL = tcond-$(ver)-serial.x
@@ -37,14 +37,17 @@ SRC  = $(COMMON) modules.f90 $(COMMON2) umklapp.f90 zhegv.f force_constants.f90 
        tetrahedron.f90 cg.f90 emissivity.f90
 OBJS = $(addsuffix .o,$(basename $(SRC)))
 
+# OMPLIB (make.local, written by configure when needed): -L<folder of the libgomp of the compiler mpif90 calls>,
+# first on the link line, for a computer where mpif90 finds the libgomp of an older GCC first
+# ("Undefined symbols ... GOMP_loop_nonmonotonic_dynamic_next")
 $(EXE): $(addprefix obj_mpi/,$(OBJS) kappa.o)
-	$(MPIFC) $(FLAGS) $^ -o $@
+	$(MPIFC) $(FLAGS) $(OMPLIB) $^ -o $@
 	mkdir -p $(DESTDIR)
 	mv $@ $(DESTDIR)/
 
 serial: $(EXE_SERIAL)
 $(EXE_SERIAL): $(addprefix obj_serial/,mpi_stub.o $(OBJS) kappa.o)
-	$(FC) $(FLAGS) $^ -o $@
+	$(FC) $(FLAGS) $(OMPLIB) $^ -o $@
 	mkdir -p $(DESTDIR)
 	mv $@ $(DESTDIR)/
 

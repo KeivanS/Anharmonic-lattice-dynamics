@@ -1144,7 +1144,17 @@ Phonons and thermodynamics
     small fixed step away (3e-4 of the reciprocal-cell size), which separates degenerate
     bands. :math:`\Gamma` is the limit along the path segment it belongs to, so at
     :math:`\Gamma` of a polar crystal the LO branches jump, as they should; the three
-    rigid translations there are exactly 0. ``FOCEX_VELTEST=1`` also writes
+    rigid translations there are exactly 0. The velocities are Hellmann-Feynman,
+    :math:`\langle e|\partial D/\partial {\bf k}|e\rangle/2\omega`, except within 3 % of the
+    reciprocal-cell size of :math:`\Gamma`, where they are the finite difference of the
+    frequency along the line through :math:`\Gamma`, times the unit vector of that line: at
+    :math:`\Gamma` (and at a path point closer to it than the step above, such as a
+    ``kpbs.params`` entry ``0 0 0.0001``) along the path segment, which gives the sound
+    velocities of that direction for the acoustic branches; next to :math:`\Gamma` along
+    :math:`{\bf k}` itself. The reason is the non-analytic term of a polar crystal: the
+    frequency of an infrared-active mode at :math:`\Gamma` depends on the direction of
+    :math:`{\bf k}`, so its gradient across :math:`{\bf k}` grows like :math:`1/k`, and only the
+    derivative along a line through :math:`\Gamma` has a limit. ``FOCEX_VELTEST=1`` also writes
     ``veltest.dat``, the finite-difference check of the velocities.
 
 ``bands.dat``
@@ -1170,7 +1180,8 @@ Phonons and thermodynamics
 
 ``bs_grun.dat`` / ``ibz_grun.dat``
     Mode Gruneisen parameters along the path and in the irreducible wedge
-    (written only when rank 3 is included). Columns: ``index, path length, k (Cartesian), the frequencies
+    (written only when rank 3 is included; a run without rank 3 deletes the files of these names left
+    in the folder by an earlier run, with a line ``REMOVE_STALE_FILE`` in the log). Columns: ``index, path length, k (Cartesian), the frequencies
     (1/cm), then the Gruneisen parameters``; along the path the bands are in band-connection order, not
     sorted by frequency. At Gamma the three
     acoustic values are the limit along the path (along a fixed direction in ``ibz_grun.dat``), and so are
@@ -1180,12 +1191,12 @@ Phonons and thermodynamics
     Mechanical properties: the :math:`\Phi`, :math:`\zeta`, :math:`\Xi` tensors,
     the elastic tensor (GPa, Voigt 6×6), the compliance tensor, the residual
     strain and internal displacements, then the Voigt/Reuss/Hill bulk and shear
-    moduli, Young modulus, Poisson ratio, anisotropy ratio, sound velocities and
+    moduli, Young modulus, Poisson ratio, Zener anisotropy ratio (cubic crystals only), sound velocities and
     Debye temperature. ``CRYSTAL FRAME`` lines (since 23 October 2026): the crystal system
     from FOCEX's symmetry operations, the rotation that puts its symmetry axes along x, y, z
     (the setting with the fewest elastic constants), the cell in that frame (reduced
     coordinates unchanged), and the elastic tensor there, averaged over the point group (the
-    symmetry-forbidden part removed is printed). The anisotropy ratio and the sound speeds
+    symmetry-forbidden part removed is printed). The Zener ratio and the sound speeds
     along 100, 110, 111 are evaluated in this frame; before, they used the axes of
     ``structure.params``, so a cell in another orientation mislabelled the directions.
     ``ELASTIC_LONGWAVE`` lines (since 2 November 2026): the same constants from the sound speeds,
@@ -1197,8 +1208,10 @@ Phonons and thermodynamics
     piezoelectric stiffening of the ionic charges only; for reference). The pressure cannot be
     seen in sound speeds and is taken from the residual stress. A negative :math:`\rho v^2` is
     reported as a warning (unstable long waves). ``ELASTIC_MODULI`` (last): the Voigt/Reuss/Hill
-    bulk and shear moduli, Young modulus, Poisson ratios, :math:`2C_{44}/(C_{11}-C_{12})` and the
-    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` of each of these C side by side (``FC2 sums``:
+    bulk and shear moduli, Young modulus, Poisson ratios, the Zener ratio :math:`2C_{44}/(C_{11}-C_{12})`
+    (for a cubic crystal only: in any other crystal system that number depends on the choice of axes) and the
+    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` (0 for an isotropic solid, independent of the axes, for
+    every crystal system) of each of these C side by side (``FC2 sums``:
     the elastic tensor above, from lattice sums of the fitted FC2; long-wave; with Born charges
     long-wave E = 0 and with the NA term), all in the crystal frame. They are averages of a stable
     crystal: meaningless if C is not positive definite.
@@ -1469,7 +1482,8 @@ not set a terminal draw on the screen.
      - ``ibz_grun.dat``, ``fbz_dos.dat``, ``bs_freq.dat``, ``bs_grun.dat``
      - Three panels (``all-NAME.pdf``): frequency versus Gruneisen parameter in the irreducible
        wedge, DOS (total and the three acoustic branches), dispersion coloured by the band
-       Gruneisen parameters (by group velocity without ``bs_grun.dat``).
+       Gruneisen parameters (by group velocity without ``bs_grun.dat``). The two Gruneisen files are used
+       only if they are not older than ``bs_freq.dat``; without ``ibz_grun.dat`` the first panel is empty.
    * - ``qha.plt``
      - ``thermo_QHA.dat``, ``temp_free.dat``
      - ``qha.pdf``: CTE, Gruneisen, :math:`B_T(T)/B_T(0)`; :math:`\Delta V/V` and strain; E, F, :math:`C_V`,
@@ -1654,6 +1668,14 @@ The full supercell file ShengBTE needs is large (Ge with a 7x7x7 supercell: 100 
 
 Version history
 ---------------
+
+After 10.1 (not tagged)
+    A run without rank 3 deletes ``bs_grun.dat`` and ``ibz_grun.dat`` of an earlier run, and the plot
+    scripts use these files only if they are not older than ``bs_freq.dat`` (2026-12-23).
+
+    The Zener ratio :math:`2C_{44}/(C_{11}-C_{12})` is written to ``mech.dat`` and the log for cubic crystals
+    only; the universal anisotropy of the ``ELASTIC_MODULI`` table is the measure for every crystal system
+    (2026-12-25).
 
 10.1 (2026-12-23)
     New output ``force-error.dat`` (2026-12-23): displacement, DFT force, model force and their

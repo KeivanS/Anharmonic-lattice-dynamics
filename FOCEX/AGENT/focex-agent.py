@@ -70,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.17'
+__version__ = '1.20'
 
 
 def gnuplot_pdf():
@@ -86,6 +86,50 @@ def gnuplot_pdf():
     return None if (r.returncode != 0 or 'unknown' in (r.stdout + r.stderr)) else gp
 AGENT = os.path.dirname(os.path.realpath(__file__))          # FOCEX/AGENT (realpath: works through a symlink)
 HERE = os.path.dirname(AGENT)                                # the FOCEX folder: templates, utility/
+
+# what ./configure and focex-configure.sh found on this computer; a variable set in the environment wins
+CONFIG_KEYS = ('VASP_POTCAR_DIR', 'VASP_POTCAR_DIR_LDA', 'VASP_STD', 'VASP_VERSION', 'MPI_LAUNCH', 'VASP_FLOW_DIR',
+               'FOCEX_PROFILE', 'ALADYN_BIN', 'FOCEX_X', 'SC_SNAPS_X', 'READ_OUTCAR_X', 'THERMACOND_X', 'LOBSTER_X',
+               'JMOL_X', 'VESTA_X')
+
+
+def configured_env():
+    """The settings written by ./configure (~/.aladyn.env; ALADYN_ENV names another file) and focex-configure.sh
+    (~/.focex-agent.env; FOCEX_AGENT_ENV), read from the files themselves, so that they hold also when the shell
+    that started the agent or aladyn-gui never read them (a desktop launcher, cron, a batch job without the login
+    files). Only lines `export KEY="value"` or `export KEY=value` with KEY in CONFIG_KEYS and a literal value (no $);
+    the agent's file is read last and wins. ALADYN_BIN, where make installs the programs: from those files, else
+    DESTDIR of make.local of this repository. Returns {KEY: value}."""
+    out = {}
+    for var, default in (('ALADYN_ENV', '~/.aladyn.env'), ('FOCEX_AGENT_ENV', '~/.focex-agent.env')):
+        f = os.path.expanduser(os.environ.get(var) or default)
+        if not os.path.isfile(f):
+            continue
+        for line in open(f, errors='replace'):
+            m = re.match(r'\s*export\s+([A-Z_0-9]+)=("([^"]*)"|\'([^\']*)\'|(\S*))', line)
+            if not m or m.group(1) not in CONFIG_KEYS:
+                continue
+            v = next(g for g in m.groups()[2:] if g is not None)
+            if v and '$' not in v and '`' not in v:
+                out[m.group(1)] = v
+    if 'ALADYN_BIN' not in out:
+        mk = os.path.join(os.path.dirname(HERE), 'make.local')
+        if os.path.isfile(mk):
+            m = re.search(r'^\s*DESTDIR\s*=\s*([^#\n]+)', open(mk, errors='replace').read(), re.M)
+            if m and '$' not in m.group(1):
+                out['ALADYN_BIN'] = m.group(1).strip()
+    return out
+
+
+for _k, _v in configured_env().items():
+    os.environ.setdefault(_k, _v)
+
+
+def aladyn_bin():
+    """The folder of the ALADYN programs (focex-*.x, tcond-*.x, sc_snaps.x, read_outcar.x): ALADYN_BIN (environment,
+    else what configure wrote, see configured_env), else ~/ALADYN/bin. With ~ expanded."""
+    return os.path.expanduser(os.environ.get('ALADYN_BIN') or '~/ALADYN/bin')
+
 VASPFLOW = os.path.expanduser(os.environ.get('VASP_FLOW_DIR', '~/VASP-Flow'))
 
 
@@ -273,7 +317,7 @@ def parse_instructions(path):
     fx['dfpt'] = (keyword(rest, 'DFPT') or 'auto').lower()
     fx['lasso_ratio'] = float(keyword(rest, 'LASSO_RATIO', 2.0))
     fx['born_transpose'] = (keyword(rest, 'BORN_TRANSPOSE') or 'yes').lower() in ('yes', 'true', '1')
-    fx['focex_x'] = os.path.expanduser(keyword(rest, 'FOCEX_X') or newest_focex())
+    fx['focex_x'] = os.path.expanduser(keyword(rest, 'FOCEX_X') or os.environ.get('FOCEX_X') or newest_focex())
     fx['data'] = os.path.expanduser(keyword(rest, 'DATA') or '')
     mode = (keyword(rest, 'MODE') or ('extract_only' if fx['data'] else 'from_scratch')).lower()
     if mode not in MODES:
@@ -315,9 +359,8 @@ def parse_instructions(path):
     pdir = os.path.expanduser(keyword(rest, 'PROJECT_DIR') or vagent.slugify(fx['project']))
     fx['project_dir'] = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), pdir))
     fx['species'] = (keyword(rest, 'SPECIES') or '').split()
-    fx['sc_snaps_x'] = os.path.expanduser(keyword(rest, 'SC_SNAPS_X') or first_file(
-        '~/ALADYN/bin/sc_snaps.x', '~/BIN/sc_snaps.x'))
-    fx['read_outcar_x'] = os.path.expanduser(keyword(rest, 'READ_OUTCAR_X') or '~/ALADYN/bin/read_outcar.x')
+    fx['sc_snaps_x'] = os.path.expanduser(keyword(rest, 'SC_SNAPS_X') or default_sc_snaps())
+    fx['read_outcar_x'] = os.path.expanduser(keyword(rest, 'READ_OUTCAR_X') or default_read_outcar())
     # PROFILE: of the instruction file only; the default FOCEX_PROFILE (written to ~/.aladyn.env by ./configure on
     # a cluster) is applied at setup (init) after --profile, and the choice is kept in state.json: at run time
     # it must not replace the --profile given at setup (it did in 1.8-1.9: a --profile workstation test ran srun)
@@ -341,7 +384,7 @@ def parse_instructions(path):
     fx['tc_solver'] = keyword(rest, 'THERMACOND_SOLVER')
     if fx['tc_mesh'] and len(fx['tc_mesh']) != 3 or fx['tc_T'] and len(fx['tc_T']) != 3:
         sys.exit('THERMACOND_MESH needs 3 integers (n1 n2 n3), THERMACOND_T 3 numbers (Tmin Tmax nT)')
-    fx['thermacond_x'] = os.path.expanduser(keyword(rest, 'THERMACOND_X') or newest_tcond())
+    fx['thermacond_x'] = os.path.expanduser(keyword(rest, 'THERMACOND_X') or os.environ.get('THERMACOND_X') or newest_tcond())
     # where VASP and THERMACOND run: 'here' (the agent starts them) or 'external' (the agent writes the
     # inputs and stops as WAITING; aladyn-gui bundles them for a cluster, or submits them there, and the
     # agent continues when the outputs are in the folders)
@@ -392,9 +435,9 @@ def first_file(*paths):
 
 
 def newest_tcond():
-    """The newest MPI build ~/ALADYN/bin/tcond-<version>.x, else (no MPI build, e.g. no mpif90) the newest serial one,
+    """The newest MPI build tcond-<version>.x of aladyn_bin(), else (no MPI build, e.g. no mpif90) the newest serial one,
     tcond-<version>-serial.x. THERMACOND_X chooses another; a serial build runs on threads (is_serial_tcond)."""
-    c = sorted(glob.glob(os.path.expanduser('~/ALADYN/bin/tcond-[0-9]*.x')), key=os.path.getmtime)
+    c = sorted(glob.glob(os.path.join(aladyn_bin(), 'tcond-[0-9]*.x')), key=os.path.getmtime)
     mpi = [f for f in c if 'serial' not in os.path.basename(f)]
     if mpi or c:
         return (mpi or c)[-1]
@@ -404,8 +447,8 @@ def newest_tcond():
                           'THERMACOND', 'Makefile')
         ver = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M).group(1)
     except (OSError, AttributeError):
-        ver = '2.3'
-    return f'~/ALADYN/bin/tcond-{ver}.x'
+        ver = '2.4'
+    return os.path.join(aladyn_bin(), f'tcond-{ver}.x')
 
 
 def is_serial_tcond(exe):
@@ -414,13 +457,23 @@ def is_serial_tcond(exe):
 
 
 def newest_focex():
-    """The newest ~/ALADYN/bin/focex-<version>.x (the Makefile's since 8.19), else the newest
+    """The newest focex-<version>.x of aladyn_bin() (the Makefile's since 8.19), else the newest
     ~/BIN/v<version> (where 8.18 and earlier were installed)."""
-    for pat in ('~/ALADYN/bin/focex-[0-9]*.x', '~/BIN/v[0-9]*'):
+    for pat in (os.path.join(aladyn_bin(), 'focex-[0-9]*.x'), '~/BIN/v[0-9]*'):
         c = sorted(glob.glob(os.path.expanduser(pat)), key=os.path.getmtime)
         if c:
             return c[-1]
-    return '~/ALADYN/bin/focex-9.1.x'
+    return os.path.join(aladyn_bin(), 'focex-9.1.x')
+
+
+def default_sc_snaps():
+    """sc_snaps.x: SC_SNAPS_X of the environment, else the one in aladyn_bin(), else ~/BIN/sc_snaps.x."""
+    return os.environ.get('SC_SNAPS_X') or first_file(os.path.join(aladyn_bin(), 'sc_snaps.x'), '~/BIN/sc_snaps.x')
+
+
+def default_read_outcar():
+    """read_outcar.x: READ_OUTCAR_X of the environment, else the one in aladyn_bin()."""
+    return os.environ.get('READ_OUTCAR_X') or os.path.join(aladyn_bin(), 'read_outcar.x')
 
 
 # tags that fix the magnetic order and +U: given in any INCAR block they apply to every step (relax, SCF, DFPT,
@@ -2693,13 +2746,13 @@ class Agent:
             msgs.append(f'{os.path.relpath(d, self.proj)}: {m}')
         return ok, '\n  '.join(msgs)
 
-    def plot_scripts(self, d, kind):
+    def plot_scripts(self, d, kind, name=None):
         """The two plot scripts of a FOCEX (kind 'focex') or THERMACOND ('thermacond') folder d (user, 2026-12-16):
         makeplots.sh (gnuplot: PLOTTING/allplots fills the .plt templates for the data of d) and pyplots.py
         (matplotlib: a copy of PLOTTING/pyplots.py, of PLOTTING/kappaplots for THERMACOND), to be edited and run
         there. A pyplots.py that is already there is never written again (it may be edited): delete it to get the
-        current script of PLOTTING."""
-        name = os.path.basename(self.proj)
+        current script of PLOTTING. name: the name in the PDF file names (default: the project folder)."""
+        name = name or os.path.basename(self.proj)
         allplots = os.path.join(HERE, 'PLOTTING', 'allplots')
         what = 'this FOCEX folder' if kind == 'focex' else 'this THERMACOND folder (kappa.plt)'
         write(os.path.join(d, 'makeplots.sh'),
@@ -2786,7 +2839,8 @@ class Agent:
         # lat_fc/fc2/fc3/structure/dielectric and the mesh are those it was made with
         # copied only when changed, so that their time stamps say whether thermacond.out is newer
         ins = ('lat_fc.dat', 'fc2.dat', 'fc3.dat', 'structure.params', 'dielectric.params', 'kpbs.params')
-        for f in ins:
+        # fc2_disorder.dat (FOCEX): read by THERMACOND only when line 11 of latdyn.params asks for FC2 disorder
+        for f in ins + ('fc2_disorder.dat',):
             if os.path.isfile(os.path.join(src, f)):
                 copy_if_changed(os.path.join(src, f), d)
         if L is None:
@@ -2827,9 +2881,42 @@ class Agent:
         rows = self.kappa_rows(os.path.join(d, 'kappa_vs_T.dat'))
         if rc != 0 or not rows:
             return False, head + self.tc_failure(d, rc)
+        # THERMACOND 2.4 solves twice: three-phonon scattering only (files in d) and with isotope scattering
+        # (natural abundances; + the defects of latdyn.params line 11), same file names in d/isotopes*/
+        # (with a sample length > 0 on latdyn.params line 13 both include boundary scattering: '# scattering:' line)
+        msg = [head, self.tc_scattering(d, 'three-phonon scattering only') + ':'] + self.kappa_table(d, job) + \
+              [self.tc_plots(d)]
+        for sub in sorted(glob.glob(os.path.join(d, 'isotopes*', 'kappa_vs_T.dat'))):
+            sd = os.path.dirname(sub)
+            if os.path.getmtime(sub) < os.path.getmtime(os.path.join(d, 'kappa_vs_T.dat')):
+                continue                                  # left by an earlier run
+            what = self.tc_scattering(sd)
+            msg += [f'{what} ({os.path.basename(sd)}/):'] + self.kappa_table(sd, job) + \
+                   [self.tc_plots(sd, os.path.basename(self.proj) + '_' + os.path.basename(sd))]
+        return True, '\n  '.join(msg)
+
+    @staticmethod
+    def tc_scattering(sd, default='with isotope scattering'):
+        """What the solution of THERMACOND in the folder sd includes: the '# scattering:' line of its
+        kappa_summary.dat; else `default`."""
+        try:
+            for l in open(os.path.join(sd, 'kappa_summary.dat')):
+                if l.startswith('# scattering:'):
+                    return l.split(':', 1)[1].strip()
+                if not l.startswith('#'):
+                    break
+        except OSError:
+            pass
+        return default
+
+    def kappa_table(self, d, job):
+        """Lines of the report for the THERMACOND results of d: at most 7 temperatures of kappa_vs_T.dat (RTA and
+        the full solution, average of xx yy zz), kappa_C of kappa_wigner.dat, and a warning when the full solution
+        is below the RTA."""
+        rows = self.kappa_rows(os.path.join(d, 'kappa_vs_T.dat'))
         kc = {round(r[0], 2): r for r in self.kappa_rows(os.path.join(d, 'kappa_wigner.dat'))}
         full = 'direct' if job == 2 else 'iterative'
-        msg = [head, f'T(K)   kappa_RTA   kappa_{full}   kappa_C   (W/mK, average of xx yy zz)']
+        msg = [f'T(K)   kappa_RTA   kappa_{full}   kappa_C   (W/mK, average of xx yy zz)']
         for r in [rows[i] for i in sorted({round(k * (len(rows) - 1) / 6) for k in range(7)})]:   # <= 7, ends included
             c = kc.get(round(r[0], 2))
             msg.append(f'{r[0]:7.1f} {sum(r[1:4]) / 3:10.3f} {sum(r[7:10]) / 3:12.3f} '
@@ -2838,14 +2925,13 @@ class Agent:
         if low:
             msg.append(f'WARNING: the {full} solution is below the RTA at {len(low)} temperature(s); the full '
                        'solution should not be lower (THERMACOND before 2.3: wrong job-2 collision matrix)')
-        msg.append(self.tc_plots(d))
-        return True, '\n  '.join(msg)
+        return msg
 
-    def tc_plots(self, d):
+    def tc_plots(self, d, name=None):
         """THERMACOND 2.2 plots in d: kappa(T), Wigner by bands, cumulative kappa versus mean free path and frequency
         per temperature. makeplots.sh (gnuplot: allplots, kappa.plt) and pyplots.py (matplotlib: kappaplots) are
         written in d; gnuplot is run when it is there, else matplotlib."""
-        name = self.plot_scripts(d, 'thermacond')
+        name = self.plot_scripts(d, 'thermacond', name)
         if not os.path.isfile(os.path.join(d, 'kappa_summary.dat')):
             return 'plots: no kappa_summary.dat (THERMACOND before 2.2)'
         if gnuplot_pdf():
@@ -3017,10 +3103,20 @@ class Agent:
     # ---- driver --------------------------------------------------------------
     def output_gone(self, t):
         """Why the output of a task marked done is no longer there or out of date ('' if it is fine).
-        Checked for the supercell tasks, whose folders users remove or set aside, and for thermacond,
-        whose settings users change; tasks provided by DATA are not checked."""
+        Checked for the DFT tasks and the snapshots (a step folder removed by the user: 2026-12-25, a project whose
+        folders were all deleted went on from state.json and crashed on 02_scf/KPOINTS), for the supercell tasks, whose
+        folders users remove or set aside, and for thermacond, whose settings users change; tasks provided by DATA
+        are not checked. The DFPT folder is not needed once done: its epsilon and Born charges are in state.json."""
         if str(self.state.get('done', {}).get(t, '')).startswith('provided'):
             return ''
+        if t == 'relax' and not os.path.isfile(self.d('01_relax', 'CONTCAR')):
+            return 'the relaxation (01_relax/CONTCAR) is no longer there'
+        if t == 'poscar0' and not os.path.isfile(self.d('POSCAR0')):
+            return 'POSCAR0 is no longer there'
+        if t == 'scf' and not outcar_status(self.d('02_scf'), 'static')[0]:
+            return 'the SCF (a converged 02_scf/OUTCAR) is no longer there'
+        if t == 'snaps' and not os.path.isfile(self.d('03_snaps', 'poscar_000')):
+            return 'the snapshots (03_snaps/poscar_000) are no longer there'
         if t in ('supercells', 'vasp_snaps', 'collect'):
             dirs, why = self.snap_dirs()
             if dirs is None:
@@ -3051,6 +3147,25 @@ class Agent:
                 return 'the THERMACOND settings (THERMACOND_JOB, _MESH, _T, _SOLVER) changed'
         return ''
 
+    def set_aside_supercells(self):
+        """The snapshots are about to be made again (new random displacements, perhaps another cell): the supercell
+        runs of the earlier snapshots, 04_supercells/snap_NNN and sym_000, are moved to 04_supercells/previous_<k>/
+        (k = 1, 2, ...), so that their OUTCARs are not taken for runs of the new snapshots. Nothing is deleted."""
+        top = self.d('04_supercells')
+        old = sorted(d for d in glob.glob(os.path.join(top, 'snap_*')) + glob.glob(os.path.join(top, 'sym_000'))
+                     if os.path.isdir(d))
+        if not old:
+            return
+        k = 1
+        while os.path.exists(os.path.join(top, f'previous_{k}')):
+            k += 1
+        dst = os.path.join(top, f'previous_{k}')
+        os.makedirs(dst)
+        for d in old:
+            shutil.move(d, dst)
+        self.rep(f'  the {len(old)} supercell folder(s) of the earlier snapshots were moved to 04_supercells/previous_{k}/ '
+                 '(they do not belong to the new snapshots)')
+
     def run(self, only=None, retry=False):
         todo = [only] if only else TASKS
         for t in todo:
@@ -3061,14 +3176,6 @@ class Agent:
                              f'{os.path.join(self.proj, INSTR)} and submit run_workflow.sh again')
                     return True
                 continue                    # an option: without ELECTRONIC the task does not exist
-            if t == 'snaps' and t in done and not only and not str(done[t]).startswith('provided'):
-                ok, msg = self.add_snapshots()
-                if msg:
-                    self.rep(f'=== snaps -- {msg}')
-                if not ok:
-                    self.state['failed'] = t
-                    self.save()
-                    return False
             if t in done and not only:
                 why = self.output_gone(t)
                 if why:
@@ -3078,8 +3185,22 @@ class Agent:
                     self.rep(f'=== {t} -- marked done, but {why}: redoing {", ".join(x for x in redo if x in done)}')
                     for x in redo:
                         done.pop(x, None)
+                    if 'snaps' in redo:
+                        self.set_aside_supercells()
                     self.save()
+            if t == 'snaps' and t in done and not only and not str(done[t]).startswith('provided'):
+                ok, msg = self.add_snapshots()
+                if msg:
+                    self.rep(f'=== snaps -- {msg}')
+                if not ok:
+                    self.state['failed'] = t
+                    self.save()
+                    return False
             if t in done and not only and not (retry and t in ('vasp_snaps',)):
+                if t == self.fx.get('stop_after'):      # STOP_AFTER holds also when its task is done already
+                    self.rep(f'=== stopped after {t} (STOP_AFTER: {t}; done before); to go on, delete that line in '
+                             f'{os.path.join(self.proj, INSTR)} and submit run_workflow.sh again')
+                    return True
                 continue
             self.rep(f'=== {t} -- started')
             t0 = time.time()
@@ -3130,7 +3251,8 @@ def init(args):
         except InstructionError as e:
             sys.exit(f'ERROR: {e}')
     os.makedirs(proj, exist_ok=True)
-    shutil.copy(args.instr, os.path.join(proj, INSTR))
+    if os.path.realpath(args.instr) != os.path.realpath(os.path.join(proj, INSTR)):
+        shutil.copy(args.instr, os.path.join(proj, INSTR))    # PROJECT_DIR: . keeps the file where it is
     if fx['mode'] == 'extract_only':
         return init_data(args, fx, proj)
     shutil.copy(args.coord, os.path.join(proj, 'POSCAR.input'))
@@ -3152,6 +3274,12 @@ def init(args):
     rep = a.rep
     rep(f"focex-agent init: {fx['project']}, {len(p['F'])} atoms, space group {c['sg']}, accuracy "
         f"{fx['accuracy']}, relax/SCF k-mesh {dens}{cell_note}")
+    if 'reduced from' in cell_note:
+        # a cell that is not primitive is never run as given (user, 2026-12-25): say so and show the cell used
+        rep(f"WARNING: the POSCAR given ({args.coord}, {poscar_natoms(args.coord)} atoms) is not a primitive cell: it "
+            f"is converted to its primitive cell ({len(p['F'])} atoms), and every step (VASP relaxation, SCF, DFPT, "
+            'supercells, FOCEX, THERMACOND) uses that cell. KMESH and a SUPERCELL matrix are in units of the primitive '
+            'cell. The primitive cell (POSCAR.init):\n' + open(os.path.join(proj, 'POSCAR.init')).read().rstrip('\n'))
     if a.mpi_note:
         rep('  ' + a.mpi_note)
     potcar_dir, _ = potcar_dir_for(inst.get('functional', 'R2SCAN'))

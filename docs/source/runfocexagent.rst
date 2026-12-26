@@ -143,10 +143,15 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.17
+   focex-agent --version                # focex-agent 1.20
 
-The agent finds the programs at these places; a program installed elsewhere is named in the
-instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, :ref:`agent-keywords`). ``focex-agent`` and
+The agent finds the programs in the folder ``configure`` installed them in: ``ALADYN_BIN``, which
+``configure`` writes into ``~/.aladyn.env`` and ``~/.focex-agent.env``. The agent and aladyn-gui read these two
+files themselves (the POTCAR library, VASP, the MPI launcher, VASP-Flow, the profile and ``ALADYN_BIN``), so the
+settings hold also in a shell that never read them; a variable set in the environment wins. Without the files:
+``DESTDIR`` of ``make.local``, else ``~/ALADYN/bin``. One particular program is named in the
+instruction file (``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, ``THERMACOND_X``, :ref:`agent-keywords`) or by an
+``export`` line of the same name in ``~/.focex-agent.env``. ``focex-agent`` and
 ``focex-diagnose`` in ``~/ALADYN/bin`` are launchers that start ``FOCEX/AGENT/focex-agent.py`` and
 ``diagnose.py`` with ``~/myenv``'s Python, so they work in any shell and batch job.
 
@@ -321,8 +326,14 @@ order. Each finished task is recorded in ``state.json`` and in ``report.log``, w
 checked; a task that fails stops the workflow, and starting ``run_workflow.sh`` again continues
 from that task. A job that hits its time limit is simply submitted again.
 
-The supercell tasks are checked again before they are skipped:
+The tasks marked done are checked again before they are skipped:
 
+- **A step folder that was removed** (``01_relax`` or its CONTCAR, ``POSCAR0``, a converged
+  ``02_scf/OUTCAR``, ``03_snaps/poscar_000``): that task and every task after it are done again,
+  so a project whose step folders were all deleted starts again from the relaxation. The DFPT
+  folder is not needed once done (its results are kept in ``state.json``). When the snapshots are
+  made again, the supercell folders of the earlier snapshots are moved to
+  ``04_supercells/previous_1/`` (``_2``, ...): they are not deleted and not used.
 - **A removed or incomplete ``04_supercells/snap_NNN`` folder** is written again, and the
   ``supercells`` task and every task after it are redone. Only the folders without a converged
   OUTCAR run VASP.
@@ -337,6 +348,9 @@ The supercell tasks are checked again before they are skipped:
 ``relax``
    The structure you gave is reduced to its primitive cell (Niggli reduction) and rotated into
    the orientation FOCEX and SC-SNAPS use (:ref:`agent-frame`); the result is ``POSCAR.init``.
+   A cell that is not primitive is never run as given: the set-up prints a ``WARNING`` with the
+   primitive cell it will use (``POSCAR.init``) on the screen and in ``report.log``; every step,
+   VASP included, uses that cell, and ``KMESH`` and a ``SUPERCELL`` matrix are in its units.
    Initial moments given atom by atom (a ``MAGMOM:`` list or ``MAGMOM =`` in an INCAR block, one value
    per atom, or three for non-collinear moments) keep the cell you gave: atoms with different moments
    count as different, so an antiferromagnet keeps its magnetic cell, and the report says when that
@@ -644,7 +658,8 @@ VASP-Flow (its manual lists all of them); the common ones are below.
    * - ``STOP_AFTER``
      - --
      - a task name (e.g. ``relax``): the run stops after that task; delete the line and submit
-       ``run_workflow.sh`` again to go on. ``STOP_AFTER: electronic``: DFT only (relaxation, SCF, DFPT,
+       ``run_workflow.sh`` again to go on (the stop also holds when that task is done already).
+       ``STOP_AFTER: electronic``: DFT only (relaxation, SCF, DFPT,
        the ``ELECTRONIC`` steps)
    * - ``ELECTRONIC``
      - none
@@ -772,16 +787,16 @@ VASP-Flow (its manual lists all of them); the common ones are below.
      -
      -
    * - ``FOCEX_X``
-     - newest ``~/ALADYN/bin/focex-*.x``
+     - newest ``focex-*.x`` of ``ALADYN_BIN`` (``~/ALADYN/bin``)
      - the FOCEX binary
    * - ``SC_SNAPS_X``
-     - ``~/ALADYN/bin/sc_snaps.x``
+     - ``sc_snaps.x`` of ``ALADYN_BIN``
      - SC-SNAPS
    * - ``READ_OUTCAR_X``
-     - ``~/ALADYN/bin/read_outcar.x``
+     - ``read_outcar.x`` of ``ALADYN_BIN``
      - reads OUTCARs
    * - ``THERMACOND_X``
-     - newest ``~/ALADYN/bin/tcond-*.x`` (MPI build; the serial one if there is none)
+     - newest ``tcond-*.x`` of ``ALADYN_BIN`` (MPI build; the serial one if there is none)
      - THERMACOND; the serial build (``tcond-*-serial.x``) runs as one process on the job's cores as
        threads (no ``srun``), see :doc:`runthermacond`
 
@@ -1064,10 +1079,14 @@ with the MPI command of the profile; ``05_focex`` is not changed. A ``latdyn_par
 unless ``THERMACOND_JOB`` is given. The mesh is the expensive choice: the FOCEX default (``fine``)
 is usually far too dense, so set ``THERMACOND_MESH`` and converge kappa with it.
 
-The report gives, at up to seven of the temperatures, kappa_RTA, the full (direct or iterative)
-solution and the coherences term kappa_C of the Wigner formulation (W/mK, average of the
-diagonal), and a warning if the full solution falls below the RTA, which it should not do. The
-complete results are in
+THERMACOND solves twice: with three-phonon scattering only, and with isotope scattering (natural
+abundances) added; both include boundary scattering for the sample length on line 13 of
+THERMACOND's ``latdyn.params`` (0: none). The report gives both, each at up to seven of the temperatures: kappa_RTA, the full
+(direct or iterative) solution and the coherences term kappa_C of the Wigner formulation (W/mK, average of
+the diagonal), and a warning if the full solution falls below the RTA, which it should not do. The
+complete results of the first are in ``07_thermacond``, those of the second, with the same file names, in
+``07_thermacond/isotopes``; both folders get the plots (PDF names end in the project name, and in
+``_isotopes`` for the second).
 ``07_thermacond``: ``kappa_vs_T.dat``, ``kappa_wigner.dat``, ``Qvalue.dat`` (scattering rates) and
 the other files described in :doc:`runthermacond`. An existing project gets the task by adding
 ``THERMACOND_JOB`` to its ``focex-agent-instructions.txt`` and submitting ``run_workflow.sh``
@@ -1114,6 +1133,19 @@ Progress page ("Other fits of the same data").
 Version history
 ---------------
 
+1.20
+   2026-12-25: THERMACOND 2.4 gives the conductivity without and with isotope scattering: the report and the
+   plots cover both (``07_thermacond`` and ``07_thermacond/isotopes``). ``PROJECT_DIR: .`` with the instruction
+   file already in that folder works.
+1.19
+   2026-12-25: ``configure`` looks for a structure viewer (Jmol, VESTA) for aladyn-gui and writes ``JMOL_X`` /
+   ``VESTA_X``; without one it says where to get them.
+1.18
+   2026-12-24: ``configure`` writes the folder of the programs (``ALADYN_BIN``; ``LOBSTER_X`` when LOBSTER is
+   found) next to the POTCAR library and VASP in ``~/.focex-agent.env`` and ``~/.aladyn.env``; the agent and
+   aladyn-gui read these files themselves and look for FOCEX, THERMACOND, SC-SNAPS and ``read_outcar.x`` in
+   that folder (it was always ``~/ALADYN/bin``); ``FOCEX_X``, ``SC_SNAPS_X``, ``READ_OUTCAR_X``, ``THERMACOND_X``
+   are also taken from the environment.
 1.17
    2026-12-17: THERMACOND runs at 50 to 1000 K in steps of 50 K unless ``THERMACOND_T`` is given (it
    took the temperature line of FOCEX, which starts at 0 K, where THERMACOND stops).

@@ -75,10 +75,15 @@ BIN=$(expand "${BIN:-~/ALADYN/bin}")
 FOCEX_X=$(ls -t "$BIN"/focex-[0-9]*.x 2>/dev/null | head -1)
 if [ -n "$FOCEX_X" ]; then ok "FOCEX: $FOCEX_X (the newest; the agent takes the same)"
 else fail "no focex-*.x in $BIN" "cd $REPO && make focex sc_snaps"; fi
+# THERMACOND: the newest MPI build, else the newest serial one (as the agent's newest_tcond); optional
+TCOND_X=$(ls -t "$BIN"/tcond-[0-9]*.x 2>/dev/null | grep -v serial | head -1)
+[ -z "$TCOND_X" ] && TCOND_X=$(ls -t "$BIN"/tcond-[0-9]*.x 2>/dev/null | head -1)
+LOBSTER=${LOBSTER_X:-$(command -v lobster 2>/dev/null)}
+[ -n "$LOBSTER" ] && ok "LOBSTER: $LOBSTER"
 for x in sc_snaps.x read_outcar.x; do
     if [ -x "$BIN/$x" ]; then ok "$x: $BIN/$x"; else fail "$x not in $BIN" "cd $REPO && make focex sc_snaps"; fi
 done
-if ls "$BIN"/tcond-[0-9]*.x >/dev/null 2>&1; then ok "THERMACOND: $(ls -t "$BIN"/tcond-[0-9]*.x | grep -v serial | head -1)"
+if [ -n "$TCOND_X" ]; then ok "THERMACOND: $TCOND_X"
 else warn "no THERMACOND in $BIN (needed only for THERMACOND_JOB 1-3)" "cd $REPO && make thermacond"; fi
 case ":$PATH:" in *":$BIN:"*) INPATH=1 ;; *) INPATH=0 ;; esac
 
@@ -199,6 +204,39 @@ if command -v gnuplot >/dev/null 2>&1 && gnuplot -e 'set terminal pdfcairo' 2>&1
 elif command -v gnuplot >/dev/null 2>&1; then ok "gnuplot: $(command -v gnuplot) (the PDF plots, pdfcairo)"
 else warn "no gnuplot: the agent writes the plot scripts, run makeplots.sh later" "macOS 'brew install gnuplot'; Linux 'sudo apt install gnuplot'"; fi
 
+# ---------------------------------------------------------------- structure viewer (optional)
+head_ "7b. Structure viewer for aladyn-gui (optional): Jmol or VESTA"
+first_exec() {   # the first argument that is an executable file, or an .app bundle
+    for f in "$@"; do
+        case "$f" in *.app) [ -d "$f" ] && { echo "$f"; return; } ;; esac
+        [ -f "$f" ] && [ -x "$f" ] && { echo "$f"; return; }
+    done
+}
+JMOL=${JMOL_X:-$(command -v jmol 2>/dev/null)}
+# a downloaded Jmol is a folder jmol-<version> holding the start script jmol and Jmol.jar: the newest one found
+[ -z "$JMOL" ] && JMOL=$(first_exec "$HOME/bin/jmol" "$HOME/BIN/jmol" \
+    $(ls -dt "$HOME"/jmol-*/jmol "$HOME"/Applications/jmol-*/jmol /Applications/jmol-*/jmol "$HOME"/Downloads/jmol-*/jmol /opt/jmol*/jmol 2>/dev/null) \
+    /Applications/Jmol.app "$HOME/Applications/Jmol.app")
+VESTA=${VESTA_X:-$(command -v VESTA 2>/dev/null)}
+[ -z "$VESTA" ] && VESTA=$(first_exec /Applications/VESTA.app /Applications/VESTA/VESTA.app "$HOME/Applications/VESTA.app" \
+    "$HOME/Applications/VESTA/VESTA.app" $(ls -dt "$HOME"/VESTA*/VESTA /opt/VESTA*/VESTA 2>/dev/null))
+if [ -n "$JMOL" ]; then
+    if command -v java >/dev/null 2>&1; then ok "Jmol: $JMOL (java: $(command -v java))"
+    else warn "Jmol: $JMOL, but no java to run it" "install Java (a JRE) for Jmol"; fi
+fi
+[ -n "$VESTA" ] && ok "VESTA: $VESTA"
+if [ -z "$JMOL" ] && [ -z "$VESTA" ]; then
+    warn "no structure viewer (Jmol or VESTA): aladyn-gui cannot show the POSCAR and the displaced supercells (poscar2xyz.x still writes the .xyz files). Install one of the two, then RUN configure AGAIN" \
+         "to see structures (the .xyz files of poscar2xyz.x, the POSCARs): install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then RUN configure AGAIN (or give its path on the System page of aladyn-gui)"
+fi
+# the reminder printed at the very end (hints of warnings are listed only when something failed); under ./configure
+# that script prints it, at its own end
+viewer_reminder() {
+    [ -z "$JMOL" ] && [ -z "$VESTA" ] && [ -z "${ALADYN_CONFIGURE:-}" ] && \
+        printf '\033[33m%s\033[0m\n' "REMINDER: no structure viewer (Jmol or VESTA) was found. To look at structures from aladyn-gui, install Jmol (https://jmol.sourceforge.net, needs Java) or VESTA (https://jp-minerals.org/vesta/en/), then RUN ./configure AGAIN."
+    return 0
+}
+
 # ---------------------------------------------------------------- write the settings
 head_ "8. Settings written to $ENVFILE"
 [ -f "$ENVFILE" ] && cp "$ENVFILE" "$ENVFILE.bak" && echo "  (the old file is kept as $ENVFILE.bak)"
@@ -212,6 +250,16 @@ head_ "8. Settings written to $ENVFILE"
     [ -n "$VVER" ] && echo "export VASP_VERSION=\"$VVER\"   # the agent warns when a FUNCTIONAL needs a newer VASP"
     [ -n "$MPI_LAUNCH" ] && echo "export MPI_LAUNCH=\"$MPI_LAUNCH\""
     [ -n "$VF" ] && echo "export VASP_FLOW_DIR=\"$VF\""
+    # the programs: the agent and aladyn-gui read these lines from this file (focex-agent.py configured_env)
+    echo "export ALADYN_BIN=\"$BIN\"   # folder of the ALADYN programs; the agent and aladyn-gui take the newest focex-*.x, tcond-*.x there"
+    for x in "$FOCEX_X" "$TCOND_X" "$BIN/sc_snaps.x" "$BIN/read_outcar.x"; do
+        [ -n "$x" ] && [ -x "$x" ] && echo "#   found: $x"
+    done
+    echo "# to use one particular build: export FOCEX_X=..., THERMACOND_X=..., SC_SNAPS_X=..., READ_OUTCAR_X=... (lines added here are read)"
+    [ -n "$LOBSTER" ] && echo "export LOBSTER_X=\"$LOBSTER\"   # LOBSTER (ELECTRONIC: lobster)"
+    [ -n "$JMOL" ] && echo "export JMOL_X=\"$JMOL\"   # structure viewer of aladyn-gui (Jmol)"
+    [ -n "$VESTA" ] && echo "export VESTA_X=\"$VESTA\"   # structure viewer of aladyn-gui (VESTA)"
+    [ -z "$JMOL$VESTA" ] && echo "# export JMOL_X=/path/to/jmol   or   export VESTA_X=/path/to/VESTA   # NOT FOUND: structure viewer of aladyn-gui (optional)"
     echo "case \":\$PATH:\" in *\":$BIN:\"*) ;; *) export PATH=\"$BIN:\$PATH\" ;; esac   # focex-agent, focex-diagnose"
     if [ -n "$PY" ]; then
         echo "# Python for the agent: $PY"
@@ -278,4 +326,5 @@ else
     printf '\033[31m%d problem(s)\033[0m, %d warning(s). To fix:\n' "$NFAIL" "$NWARN"; printf '%b\n' "$FIXES" | awk 'NF && !seen[$0]++'
     echo "Then run this script again."
 fi
+viewer_reminder
 [ $NFAIL = 0 ]

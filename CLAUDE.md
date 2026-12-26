@@ -305,6 +305,76 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   wMove/wSum, review card w_sum + w_notes) and 'all'; localStorage aladyn_layout. Page tests without Chrome: PyQt5
   QtWebEngine of anaconda, offscreen (QT_QPA_PLATFORM=offscreen, runJavaScript + grab) against a scratch GUI on
   another port.
+- aladyn-gui 0.6 (2026-12-23, user's list of 7 suggestions for a first-time user + the split):
+  - The page is no longer a string in aladyn-gui.py: GUI/templates/index.html, GUI/static/aladyn-gui.css, aladyn-gui.js
+    (index() fills __WORKDIR__, __VERSION__, __STAMP__ = version + mtimes, so the browser never keeps an old copy;
+    Flask gets the two folders by GUI_DIR). Checked: the page served after the split = before, byte for byte.
+  - Goal cards named by the result, programs in small print (GOALS, WNAMES in the js); section 4 shows supercell,
+    snapshots, s_kadv and a recommendation (fxRec); everything else in <details id=d_fxadv> "Advanced settings", opened
+    when a value differs from SYS.defaults, by layout 'all' and by the k-mesh confirmation. Review: wPlan() = "This will
+    run" (N snapshots = N + 1 supercell runs, + sym_000 unless R2SCAN or a SNAPS_START line) + "Where".
+  - status(): 'verdict' = interpret_fit (limits from the programs: w2min -10, fit error 5 % = fit_diagnostics eps_model,
+    eq/unk 1/0.3 = pm_max, wmax 2500) and 'recovery' = recovery(task, message) for a failed step (what, next, retry
+    label, wstep); action 'diagnose' runs diagnose.py and returns its report. The log tabs are in <details id=g_tech>.
+  - Cards, tabs, wizard steps, page links and the Files / Run-again links are <button>; aria-pressed follows the class
+    'on' through one MutationObserver (pressSync). Layout tab "All on one page" -> "Advanced: show all settings".
+  - Page tests here (no Chrome, no PyQt5 on this Mac since anaconda went): jsdom 22 under node 18 against a scratch
+    server (page script run, DOM read) and headless Firefox screenshots (an <img> served 8 s late holds the load event
+    until the injected script has run). Scratch only; guitest.py workstation, fail_then_fix, kmesh, stepfiles pass.
+  - Manuals of 0.6 (user: new names, so that the old ones stay available): GUI/aladyngui_guide.tex (full, from
+    aladyngui_manual.tex) and GUI/aladyngui_quickstart.tex (short, from the user's aladyngui_manual_simple.tex);
+    aladyngui_manual.* and aladyngui_manual_simple.* stay as they were at 0.5. With docs/source/aladyngui.rst:
+    change all three.
+- aladyn-gui 0.7 / focex-agent 1.19 (2026-12-25, user): structure viewer. focex-configure.sh section 7b finds Jmol
+  (JMOL_X, PATH, ~/bin, newest jmol-*/jmol in ~, ~/Applications, /Applications, ~/Downloads, /opt, Jmol.app; needs java)
+  and VESTA (VESTA_X, PATH, VESTA.app in /Applications or ~/Applications, ~/VESTA*/VESTA), writes JMOL_X / VESTA_X to
+  ~/.focex-agent.env (CONFIG_KEYS); neither: WARN with the two web sites. GUI: system `viewer_x` (default JMOL_X, VESTA_X,
+  jmol, VESTA), /api/view {poscar,name} or {project,file = poscar_NNN | snapshots.xyz of 03_snaps}; files go to
+  view/ beside gui-system.json; the POSCAR is copied there as NAME.vasp, converted to NAME.xyz by poscar2xyz.x and the
+  viewer opens the xyz (user 2026-12-25: "convert poscar to .xyz and then copy it there"; the first version handed
+  Jmol the .vasp, which the user's Jmol did not recognise; the xyz has no cell for Jmol; needs the new poscar2xyz.x)
+  (to_xyz, in aladyn_bin()); launch_viewer: .app -> open -a, .jar -> java -jar, a jmol script gets JMOL_HOME = its folder
+  (it looks for Jmol.jar only in cwd and JMOL_HOME and exits 0 with 'Jmol.jar not found'), 2 s wait for an early end.
+  status() `snap_files`; page: "View structure" on step 1, list + buttons under the histograms (g_view).
+  FOCEX/utility/poscar2xyz.f90 rewritten: `poscar2xyz.x [POSCAR [out.xyz]]` (stdin form kept), VASP 5/4, names from the
+  POSCAR, any number of types, selective dynamics, Direct/Cartesian, scale < 0, 3 scale factors, double precision,
+  Lattice="..." comment. The old one gave 0 atoms on a VASP-5 POSCAR and named the types Si, O, Ge, ...
+  Tested: 8 generated POSCARs vs the generating data (1e-9) and pymatgen where it reads them; /api/view with fake
+  viewers (jmol, VESTA, other -> xyz, missing, ending at once), one real Jmol 14.31.52 start (window, then killed);
+  jsdom page run; Jmol headless reads the .vasp (8 atoms, Y/Bi) and snapshots.xyz (10 frames). VESTA itself NOT tested
+  (not installed here).
+- Removed step folders (2026-12-25, user's BAs: all step folders deleted, state.json kept -> traceback in t_electronic
+  on 02_scf/KPOINTS): output_gone now also says relax (no 01_relax/CONTCAR), poscar0 (no POSCAR0), scf (no converged
+  02_scf/OUTCAR), snaps (no 03_snaps/poscar_000) are gone -> that task and all later ones redone; checked before
+  add_snapshots. When snaps is redone, set_aside_supercells moves 04_supercells/snap_*, sym_000 to
+  04_supercells/previous_<k>/ (else the old converged OUTCARs were taken for the new snapshots: seen in the test,
+  |r_OUTCAR - r_POSCAR| 0.11 A). STOP_AFTER now also stops when its task is done already (run() skipped the stop for a
+  done task and went on to snaps). Tests (copies of the argon run, fake VASP): untouched -> nothing redone; all folders
+  deleted -> full rerun, 0.200 1/cm; 03_snaps or 01_relax deleted -> redo + previous_1 (52 folders), 51 run again;
+  STOP_AFTER: scf on a finished project -> stops. guitest workstation, fail_then_fix pass.
+- Non-primitive POSCAR (2026-12-25, user's decision: "I do not want to implement a non-primitive calculation, even at
+  the vasp level"): the agent always reduces the cell given to its primitive cell for every step (only per-atom MAGMOM
+  keeps a cell). A KEEP_CELL option (DFT in the cell given, FOCEX in the primitive cell) was written, tested with fake
+  VASP and withdrawn the same day: do not propose it again. Instead init prints `WARNING: the POSCAR given ... is not a
+  primitive cell` followed by POSCAR.init (screen, report.log), and the GUI's /api/inspect returns `primitive_poscar`,
+  shown under the structure summary (s_primwarn, s_primpos). Checked: BAs 4-atom cell (agent set-up; jsdom page run),
+  primitive input: no warning. Motive of the request: a supercell 4x2x2 of the 4-atom tetragonal BAs cell has no primitive
+  fcc mesh with exactly its k-points (exact_sc_kmesh, meshes to 16^3); given as SUPERCELL 0 0 4 2 -2 0 2 2 -2 it runs
+  with the k-mesh warning. FOCEX itself on a non-primitive cell (Ge, 4-atom tetragonal, scratch): same fit and bands, 464
+  instead of 173 unknowns, 1219 false "n,tau does not correspond to floor(red(atompos))" lines (ios.f90:1510, round-off).
+- focex-agent 1.18 (2026-12-24, user: configure should write the paths of the executables and POTCARs where the
+  agent and the GUI read them): focex-configure.sh writes `export ALADYN_BIN` (= DESTDIR of make.local, the folder of
+  the programs; the programs found are listed as comments) and `export LOBSTER_X` (if lobster is found) into
+  ~/.focex-agent.env; configure writes ALADYN_BIN into ~/.aladyn.env too. focex-agent.py `configured_env()` parses the
+  literal `export KEY=value` lines (CONFIG_KEYS) of ~/.aladyn.env (ALADYN_ENV) and ~/.focex-agent.env (FOCEX_AGENT_ENV;
+  wins), ALADYN_BIN else from make.local, and at import does os.environ.setdefault for each: the environment wins, and
+  bundle.py, VASP-Flow and aladyn-gui (system_defaults) see them without sourcing anything. `aladyn_bin()` replaces the
+  fixed ~/ALADYN/bin in newest_focex, newest_tcond, default_sc_snaps, default_read_outcar; FOCEX_X, SC_SNAPS_X,
+  READ_OUTCAR_X, THERMACOND_X also from the environment (keyword first). No fixed FOCEX_X is written on purpose: a
+  pinned path would keep an old version after the next make. Tested in scratch (env -i shell): files with another
+  folder; environment wins; no files -> make.local; --env/--agent-env/--makeinc runs of both configure scripts; argon
+  run_test.sh and guitest.py workstation pass. The user's own ~/.aladyn.env, ~/.focex-agent.env get ALADYN_BIN only
+  when ./configure is run again (without it: make.local, same folder).
 - focex-agent 1.17 (2026-12-17, user): THERMACOND's latdyn.params line 6 is `50 1000 20` (TC_T_DEFAULT) unless
   THERMACOND_T is given; FOCEX's line 6 (dense, from 0 K, for the thermodynamics) stays in 05_focex. Before, 07_thermacond
   inherited `0 900 31` and THERMACOND stopped at T = 0 ("ERROR in N_BE: t=<0").
@@ -417,8 +487,9 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   ranks run the same GMRES (identical arithmetic), the product is collective. kappa_iter.dat: a block per product.
   Ge 6^3 100-300 K: 12 products to 8e-9; job 2 SVD, job 2 GMRES, job 3 GMRES memory/disk: F equal to 2e-7, kappa to all
   printed digits; memory = disk byte-identical kappa_vs_T. Line 9 = 0 for job 3 is the old iteration, unchanged.
-- OPEN: isotope scattering (line 11) not wired into jobs 2/3 (stops with a message); the
-  Gamma-point optical calculation (old job 50, or 51+52 with tetrahedra) not yet in job 0
+- Isotope scattering: in jobs 2/3 since 2026-12-03 (isotope_rates, disorder_rates, add_iso_q, Pel in kappa.f90);
+  since 2.4 always, as the second solution (section "THERMACOND 2.4" below).
+- OPEN: the Gamma-point optical calculation (old job 50, or 51+52 with tetrahedra) not yet in job 0
   -- ask the user which variant.
 - Physics fixes 2026-10-22 (Ge results above are after them):
   - velocities: Hellmann-Feynman (`get_freq_vg` in rest.f90; `get_freq` wraps it), incl. d/dq of
@@ -479,6 +550,68 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   THERMACOND -- take columns 1-3). Ge 4^3 job 3 byte-identical with/without structure.params.
 - job 1 is slow: function_self_w3 recomputes V3 over the mesh for each (k, mode); use few
   points per segment in kpbs.params.
+
+## THERMACOND 2.4: two solutions, modes without scattering, maxatoms (2026-12-25, user; not tagged)
+
+- Jobs 2 and 3 solve twice from the same V3*delta (kappa.f90 kappa_all_temperatures, loop scat_pass = 1, 2; module
+  phi3: scat_pass, scat_dir, scat_root): 1 = three-phonon only, files in the run folder as before; 2 = + isotopes
+  (natural abundances, always) + what line 11 switches on, same file names in `isotopes/` (`isotopes_defects/` with
+  FC2 disorder or point defects; kappa_summary.dat there starts with `# scattering: ...`). Qvalue.dat goes there too
+  (every rank makes the folder: ranks > 0 write their own Qvalue.dat in .mpi_rank_NNN).
+- latdyn.params line 11 (user: "use the isotope flag for other types of scattering"): `fcdis [pdef]` = FC2 disorder
+  (fc2_disorder.dat; "bond variations"), point defects (point_defects.dat; vacancies etc.), 0/1 each. Three numbers =
+  the 2.3 form (iso fcdis pdef): the first is ignored (log says so). A one-number `1` of 2.3 (isotopes) now means
+  FC2 disorder. rest.f90 read_params.
+- Q = 0 (BAs: the 3 Gamma optical modes, 694 > 2 x 317 1/cm; the direct solution was NaN at every T: F_RTA = v/Q is
+  the start vector and RHS): calculate_RTA_distributionfunction sets F = 0 for such a mode, the iteration updates
+  keep it, tau_RTA.dat writes 1e30 s. WARNING once per solution (log + screen of rank 0): number of modes, largest
+  |v|; |v| > 1 m/s: kappa would diverge artificially -> four-phonon (not in THERMACOND) or isotope/defect scattering.
+- maxatoms: read_lattice (rest.f90) always found the size itself (retry loop +300); only the message "the value of
+  maxatoms needs to be larger" of force_constants_init and the screen prints were removed.
+- Checks (scratch, Ge 4^3, 100-300 K, old = installed 2.3 of d803b9c): jobs 3/2 GMRES, 3/0 iteration, 2/0 GMRES,
+  2/1 SVD: every file of the run folder byte-identical to 2.3 with line 11 = 0 (except logs, times, and
+  fc-temp-all.dat of the SVD, overwritten by solution 2); isotopes/ byte-identical to 2.3 with line 11 = 1 (except
+  the new first line of kappa_summary.dat); mpirun -np 3 = serial byte for byte, both folders. BAs 12^3: no NaN,
+  warning printed, numbers = the patched runs of the same day.
+- Plot kappa_T_isotopes-NAME.pdf (2026-12-26, user): kappa.plt and kappaplots, in the run folder when isotopes*/
+  kappa_summary.dat is there and not older than the run folder's: Wigner (RTA + C, col 10) and Wigner full (full + C,
+  col 14) versus T, solid = three-phonon only, dashed = second solution; log kappa axis. Checked on the BAs 2.4 files
+  (scratch): both PDFs looked at, values at 50/300/1000 K = the files; older subfolder or none: plot not made.
+- tau_RTA.dat, tau_RTAandeff*.dat (2026-12-26, user): velocity columns 13-15 now in m/s as their header says
+  (sub.f90 wrote veloc in units of c). Ge 4^3 job 2, scratch build vs installed 2.4: only those columns differ
+  (= old x c_light to the 5 printed digits; |v| = kappa_modes'), every other file byte-identical. Files of earlier
+  runs (BAs, ...) have them in units of c.
+- Boundary scattering (2026-12-26, user: "add boundary scattering to the total rate of both solutions"): lmicron
+  (latdyn.params line 13, microns) was read and logged but used nowhere. Now kappa.f90 boundary_rates: 1/tau_b =
+  |v|/L (degenerate set: rms |v|), in tauinv_el of both passes (diagonal Q via add_iso_q, no Pel term); L <= 0: off.
+  kappa_summary.dat starts with `# scattering: ...` in both folders when L > 0. A mode with v = 0 gets none, so the
+  Q = 0 Gamma optical modes of BAs keep rate 0. The template's 100000 microns is therefore ON by default (also in
+  agent runs: line 13 comes from 05_focex/latdyn.params; no agent keyword). Scratch tests, Ge 4^3, 100-300 K: L = 0:
+  jobs 2/0, 3/2, 3/0 every file byte-identical to the build before; L = 1 micron: added rate = rms|v|/L from
+  tau_RTA.dat to 7e-5 (print), N and U unchanged, kappa(300) RTA 14.949 -> 14.250, full 14.803 -> 14.201, the four
+  solvers agree to 1 in the 5th digit, mpirun -np 3 = serial byte for byte; L = 1e5: no change in 5 digits.
+  Agent report: first table's label from the '# scattering:' line (no version change). Version stays 2.4 (untagged).
+- Agent 1.20: report has both tables (kappa_table, tc_scattering), plots in both folders (PDF names NAME and
+  NAME_isotopes), fc2_disorder.dat copied to the THERMACOND folder; init with PROJECT_DIR: . no longer fails on
+  copying the instruction file onto itself.
+
+## configure: GOMP link errors (2026-12-25, user's old Mac Pro)
+
+User's error on an Intel Mac Pro after configure: `Undefined symbols for architecture x86_64:
+_GOMP_loop_nonmonotonic_dynamic_next, referenced from _calculate_fgr_mpi2_._omp_fn.0 in sub.o`. The symbol is in the
+libgomp of this Mac's GCC 12.2 and 16.2 (nm); the link there used a libgomp without it. Which of the two causes it was
+on that machine is NOT established (no access). configure now handles both:
+- stale objects: make.local ends with `# compilers: <FF> <version> | <MPIFC> -> <compiler it calls> <version>`; if it
+  differs from the previous make.local (or none recorded) and object/module files exist in FOCEX, THERMACOND, ANFOMOD,
+  configure runs `make clean` (only for the repository's own make.local, not a --makeinc test file).
+- foreign libgomp on the wrapper's link line: the OpenMP test program has a `schedule(dynamic)` loop and is compiled
+  and linked in two steps through MPIFC; on failure with GOMP_ symbols it retries with -L<folder of
+  `<compiler> -print-file-name=libgomp.dylib|.so`> first and writes `OMPLIB = -L...` to make.local; the top-level
+  Makefile passes OMPLIB to THERMACOND/Makefile (both link lines). Else FAIL with the log.
+Tested in scratch: wrapper script adding a folder with an empty libgomp.dylib: plain THERMACOND link fails with
+undefined _GOMP_ symbols, with OMPLIB links (tcond-2.3.x made); configure warns and writes OMPLIB; normal compilers:
+both tests ok, no OMPLIB; copy of the tree with 51 objects and no record: removed; second configure: nothing removed.
+Not tested: on the Mac Pro itself, Linux (.so), MPICH wrappers. FOCEX's link has no OMPLIB (FF's own test FAILs with a hint).
 
 ## THERMACOND normal / umklapp split (THERMACOND/umklapp.f90, 2026-12-11, user)
 
@@ -1051,6 +1184,24 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   run: outputs = installed 10.0 build. Not tested: fdfiles 2, born_flag 2, include_fc=2, enforce_inv 2/4/5.
 - Open (told the user): the bad snapshot is judged by a fit it took part in (masking); leave-one-snapshot-out error
   per snapshot would be the next step. Linking on this Mac needs SDKROOT=$(xcrun --show-sdk-path) (2026-12-23).
+
+## Zener ratio only for cubic crystals (after 10.1, not tagged; 2026-12-25, user)
+
+dynamical.f90: `2C44/(C11-C12)` (mech.dat/log line, now "Zener anisotropy ratio 2C44/(C11-C12) (cubic)", and the
+ELASTIC_MODULI row "Zener ratio 2C44/(C11-C12) (cubic)") is written only when crystal_frame says cubic (elastic_longwave
+got the argument `cubic`); anisotropy_ratio = 0 otherwise. In another crystal system the number depends on the axes: Ge
+given as a 4-atom tetragonal cell printed 1.000 (frame rotated 45 deg) instead of 1.632; the universal anisotropy
+(0.2935 in both) is the measure for all systems.
+
+## Stale Gruneisen files (after 10.1, not tagged; 2026-12-23, user)
+
+- LaP: a fit with line 4 = 1 1 0 0 wrote no bs_grun.dat/ibz_grun.dat; all.plt drew the dispersion from the
+  bs_grun.dat of an earlier FC3 run (TO at X 111.5 instead of 172.2 1/cm). Now: dynamical.f90 remove_stale_file
+  deletes both when include_fc(3) = 0 (log REMOVE_STALE_FILE); all.plt (shell `test -ot`), allplots and pyplots.py
+  (`current`) use them only if not older than bs_freq.dat; all.plt no longer needs ibz_grun.dat (panel empty),
+  bandgrun is skipped. Tested (scratch): Ge with FC3 = before byte for byte; Ge 1 1 0 with old files: deleted;
+  allplots/pyplots on LaP copies with the stale file, Ge with and without the files, PDFs looked at.
+  Old fcN.dat of unfitted ranks are NOT deleted (may be inputs for include_fc 2): THERMACOND there reads them.
 
 ## Things that bite
 
