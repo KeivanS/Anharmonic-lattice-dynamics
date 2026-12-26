@@ -578,7 +578,10 @@ The supercell tasks are checked again before they are skipped:
 \begin{description}
 \item[relax] The structure you gave is reduced to its primitive cell (Niggli reduction) and rotated
   into the orientation FOCEX and SC-SNAPS use (Section~\ref{sec:frame}); the result is
-  \cmd{POSCAR.init}. Initial moments given atom by atom (a \cmd{MAGMOM:} list or \cmd{MAGMOM =} in an
+  \cmd{POSCAR.init}. A cell that is not primitive is never run as given: the set-up prints a
+  \cmd{WARNING} with the primitive cell it will use (\cmd{POSCAR.init}) on the screen and in
+  \cmd{report.log}; every step, VASP included, uses that cell, and \cmd{KMESH} and a \cmd{SUPERCELL}
+  matrix are in its units. Initial moments given atom by atom (a \cmd{MAGMOM:} list or \cmd{MAGMOM =} in an
   INCAR block, one value per atom, or three for non-collinear moments) keep the cell you gave: atoms with
   different moments count as different, so an antiferromagnet keeps its magnetic cell, and the report says
   when that order would also fit a smaller cell. One value per element (\cmd{MAGMOM: Fe=4}) does not stop

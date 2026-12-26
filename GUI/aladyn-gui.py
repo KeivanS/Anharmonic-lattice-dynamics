@@ -878,6 +878,12 @@ def inspect_poscar(text):
             n_in = len(p['F'])
             p, note = fa.primitive_input(p)
             c = fa.canonical_cell(p)
+            prim = ''
+            if len(p['F']) < n_in:               # not primitive: the cell every step will use, as POSCAR.init
+                g = os.path.join(t, 'POSCAR.init')
+                fa.write_poscar(g, 'primitive cell (Niggli-reduced, FOCEX frame)', c['V'], p['species'], p['counts'],
+                                c['F'])
+                prim = open(g).read()
         except SystemExit as e:
             raise ValueError(str(e))
         except Exception as e:
@@ -895,6 +901,7 @@ def inspect_poscar(text):
     nconv = int(round(abs(np.linalg.det(np.linalg.inv(c['prim_in_conv']))))) * n
     return {'formula': formula, 'natoms_input': n_in, 'natoms': n, 'species': p['species'], 'sg': c['sg'],
             'latp': [round(x, 4) for x in c['latp']], 'nconv': nconv, 'note': note.lstrip('; '),
+            'primitive_poscar': prim,
             'metal_guess': all(s.split('_')[0] in fa.METALS for s in p['species']), 'supercells': sc,
             # THERMACOND q mesh suggested for a new project: the coarse density (1000 k-points per atom); FOCEX's own
             # mesh (fine, 6000) is often too dense for the three-phonon sums

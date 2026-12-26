@@ -3205,6 +3205,12 @@ def init(args):
     rep = a.rep
     rep(f"focex-agent init: {fx['project']}, {len(p['F'])} atoms, space group {c['sg']}, accuracy "
         f"{fx['accuracy']}, relax/SCF k-mesh {dens}{cell_note}")
+    if 'reduced from' in cell_note:
+        # a cell that is not primitive is never run as given (user, 2026-12-25): say so and show the cell used
+        rep(f"WARNING: the POSCAR given ({args.coord}, {poscar_natoms(args.coord)} atoms) is not a primitive cell: it "
+            f"is converted to its primitive cell ({len(p['F'])} atoms), and every step (VASP relaxation, SCF, DFPT, "
+            'supercells, FOCEX, THERMACOND) uses that cell. KMESH and a SUPERCELL matrix are in units of the primitive '
+            'cell. The primitive cell (POSCAR.init):\n' + open(os.path.join(proj, 'POSCAR.init')).read().rstrip('\n'))
     if a.mpi_note:
         rep('  ' + a.mpi_note)
     potcar_dir, _ = potcar_dir_for(inst.get('functional', 'R2SCAN'))

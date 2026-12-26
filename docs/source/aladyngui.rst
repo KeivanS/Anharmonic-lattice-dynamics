@@ -70,7 +70,8 @@ The sections:
 0. *Project*: open one, or give a name and the folder of the calculations (full path; default the work folder
    / name). The folder is made if it does not exist; a folder that already holds files is not used.
 1. *Structure*: the POSCAR (file or paste). The GUI shows the primitive cell, space group and conventional
-   cell at once. *View structure* opens the POSCAR in the structure viewer of the System page (Jmol or VESTA;
+   cell at once. If the POSCAR is not a primitive cell, a warning says that it is converted to its primitive
+   cell, which every step (VASP included) uses, and shows that primitive POSCAR. *View structure* opens the POSCAR in the structure viewer of the System page (Jmol or VESTA;
    the viewer starts on the computer where the GUI runs). Tick "already relaxed" only if it was relaxed with the same settings. Once the relaxation of
    the open project is done or running its POSCAR is fixed: *Choose a POSCAR file* then offers a new project
    (default settings, or those of the open one) and opens the file chooser for it.

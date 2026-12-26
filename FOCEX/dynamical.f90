@@ -162,9 +162,14 @@
   write(ulog,8)'Poisson ratio from -S12/S11 for single crystals   =',poisson
   if(.not.zon) write(uio,8)'Poisson ratio from -S12/S11 for single crystals   =',poisson
 
-  anisotropy_ratio=2*elasticc(4,4)/(elasticc(1,1)-elasticc(1,2))   ! crystal frame
-  write(ulog,8)'Anisotropy ratio from 2C44/(C11-C12)              =',anisotropy_ratio
-  if(.not.zon) write(uio,8)'Anisotropy ratio from 2C44/(C11-C12)              =',anisotropy_ratio
+! Zener ratio: defined for a cubic crystal in its cubic axes only (2026-12-25, user); in another crystal system the
+! number depends on the axes. The universal anisotropy of the ELASTIC_MODULI table is the measure for all systems.
+  anisotropy_ratio=0
+  if (trim(csys).eq.'cubic') then
+     anisotropy_ratio=2*elasticc(4,4)/(elasticc(1,1)-elasticc(1,2))   ! crystal frame
+     write(ulog,8)'Zener anisotropy ratio 2C44/(C11-C12) (cubic)     =',anisotropy_ratio
+     if(.not.zon) write(uio,8)'Zener anisotropy ratio 2C44/(C11-C12) (cubic)     =',anisotropy_ratio
+  endif
 
   vl_iso=sqrt((hbulkmod+4/3d0*hshearmod)*1d9/rho_si) / 1000d0
   if (hshearmod.gt.0) then
@@ -181,7 +186,7 @@
   if(.not.zon) write(uio,8)' xagne, T_D(K) =',xagne,t_debye
 
 
-  call elastic_longwave(uio,rotc,elasticc,.not.zon,c_lw)   ! C_ij from the sound speeds, E = 0 and with the NA term; moduli table
+  call elastic_longwave(uio,rotc,elasticc,.not.zon,c_lw,trim(csys).eq.'cubic')   ! C_ij from the sound speeds, E = 0 and with the NA term; moduli table
 ! Born charges on: the moduli used later (QHA: B0 Reuss, B_T start, Leont'ev gamma from v_t/v_l) are taken
 ! from the long-wave elastic tensor (E = 0 when available), which includes the Coulomb part, instead of the
 ! one from the short-range FC2 sums (user, 2026-11-04)
@@ -2402,7 +2407,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
 
  end subroutine sound_speeds
 !============================================================
- subroutine elastic_longwave(uio,rotc,cbr,withbr,c_lw)
+ subroutine elastic_longwave(uio,rotc,cbr,withbr,c_lw,cubic)
 !! elastic constants and the deviatoric stress from the long-wave limit of the code's own dynamical matrix
 !! (the one of the band structure: fitted FC2 + Ewald/NA term), 2026-11-02 (user's request).
 !! Along 13 directions qh (axes, face and body diagonals) the acoustic matrix A(qh) (omega^2 = q^2 eig A,
@@ -2432,6 +2437,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  integer, intent(in) :: uio
  real(r15), intent(in) :: rotc(3,3),cbr(6,6)   ! cbr: the bracket-route C (crystal frame) printed above, for the table
  logical, intent(in) :: withbr   ! .false. (Born charges on): the bracket column is left out of the table
+ logical, intent(in) :: cubic    ! cubic crystal: the Zener ratio 2C44/(C11-C12) is in the table (not defined otherwise)
  real(r15), intent(out) :: c_lw(6,6)   ! the first long-wave C (E = 0 when available), crystal frame
  procedure(dynmat_routine) :: get_dynmat
  integer, parameter :: nd=13
@@ -2614,7 +2620,7 @@ write(ulog,*) 'FC terms MISSING from grid:', nmissing
  write(uio,'(a,3(1x,f14.4))')' Hill  Young modulus 9BG/(3B+G)         ',(tab(7,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Hill  Poisson ratio (1.5B-G)/(3B+G)    ',(tab(8,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Poisson ratio -S12/S11                 ',(tab(9,mode),mode=m0,nmode+1)
- write(uio,'(a,3(1x,f14.4))')' Anisotropy ratio 2C44/(C11-C12)        ',(tab(10,mode),mode=m0,nmode+1)
+ if (cubic) write(uio,'(a,3(1x,f14.4))')' Zener ratio 2C44/(C11-C12) (cubic)     ',(tab(10,mode),mode=m0,nmode+1)
  write(uio,'(a,3(1x,f14.4))')' Universal anisotropy 5GV/GR+BV/BR-6    ',(tab(11,mode),mode=m0,nmode+1)
 
  contains

@@ -1191,12 +1191,12 @@ Phonons and thermodynamics
     Mechanical properties: the :math:`\Phi`, :math:`\zeta`, :math:`\Xi` tensors,
     the elastic tensor (GPa, Voigt 6×6), the compliance tensor, the residual
     strain and internal displacements, then the Voigt/Reuss/Hill bulk and shear
-    moduli, Young modulus, Poisson ratio, anisotropy ratio, sound velocities and
+    moduli, Young modulus, Poisson ratio, Zener anisotropy ratio (cubic crystals only), sound velocities and
     Debye temperature. ``CRYSTAL FRAME`` lines (since 23 October 2026): the crystal system
     from FOCEX's symmetry operations, the rotation that puts its symmetry axes along x, y, z
     (the setting with the fewest elastic constants), the cell in that frame (reduced
     coordinates unchanged), and the elastic tensor there, averaged over the point group (the
-    symmetry-forbidden part removed is printed). The anisotropy ratio and the sound speeds
+    symmetry-forbidden part removed is printed). The Zener ratio and the sound speeds
     along 100, 110, 111 are evaluated in this frame; before, they used the axes of
     ``structure.params``, so a cell in another orientation mislabelled the directions.
     ``ELASTIC_LONGWAVE`` lines (since 2 November 2026): the same constants from the sound speeds,
@@ -1208,8 +1208,10 @@ Phonons and thermodynamics
     piezoelectric stiffening of the ionic charges only; for reference). The pressure cannot be
     seen in sound speeds and is taken from the residual stress. A negative :math:`\rho v^2` is
     reported as a warning (unstable long waves). ``ELASTIC_MODULI`` (last): the Voigt/Reuss/Hill
-    bulk and shear moduli, Young modulus, Poisson ratios, :math:`2C_{44}/(C_{11}-C_{12})` and the
-    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` of each of these C side by side (``FC2 sums``:
+    bulk and shear moduli, Young modulus, Poisson ratios, the Zener ratio :math:`2C_{44}/(C_{11}-C_{12})`
+    (for a cubic crystal only: in any other crystal system that number depends on the choice of axes) and the
+    universal anisotropy :math:`5G_V/G_R+B_V/B_R-6` (0 for an isotropic solid, independent of the axes, for
+    every crystal system) of each of these C side by side (``FC2 sums``:
     the elastic tensor above, from lattice sums of the fitted FC2; long-wave; with Born charges
     long-wave E = 0 and with the NA term), all in the crystal frame. They are averages of a stable
     crystal: meaningless if C is not positive definite.
@@ -1664,6 +1666,10 @@ Version history
 After 10.1 (not tagged)
     A run without rank 3 deletes ``bs_grun.dat`` and ``ibz_grun.dat`` of an earlier run, and the plot
     scripts use these files only if they are not older than ``bs_freq.dat`` (2026-12-23).
+
+    The Zener ratio :math:`2C_{44}/(C_{11}-C_{12})` is written to ``mech.dat`` and the log for cubic crystals
+    only; the universal anisotropy of the ``ELASTIC_MODULI`` table is the measure for every crystal system
+    (2026-12-25).
 
 10.1 (2026-12-23)
     New output ``force-error.dat`` (2026-12-23): displacement, DFT force, model force and their

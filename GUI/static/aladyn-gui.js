@@ -245,7 +245,8 @@ async function inspect(){const t=$('s_poscar').value.trim();if(!t){INFO=null;sho
 function showInfo(){if(!INFO){return;}const i=INFO,l=i.latp;
  $('s_info').innerHTML=`<div class="summary"><b>${esc(i.formula)}</b>, space group <b>${esc(i.sg)}</b><br>${i.natoms} atoms in the primitive cell`+
   (i.natoms!==i.natoms_input?` (your cell: ${i.natoms_input})`:'')+`, ${i.nconv} in the conventional cell<br>a b c = ${l.slice(0,3).join(' ')} Å; ${l.slice(3).join(' ')}°`+
-  (i.metal_guess?'<br><span class="note">all elements metallic: choose the fine k-mesh</span>':'')+`</div>`;}
+  (i.metal_guess?'<br><span class="note">all elements metallic: choose the fine k-mesh</span>':'')+`</div>`+
+  (i.primitive_poscar?`<p class="note" id="s_primwarn" style="color:#b45309"><b>WARNING:</b> this POSCAR (${i.natoms_input} atoms) is not a primitive cell. It is converted to its primitive cell (${i.natoms} atoms), and every step (VASP relaxation, SCF, DFPT, supercells, FOCEX, THERMACOND) uses that cell. The k-mesh and a supercell given as 9 integers are in units of the primitive cell. (Only a cell with initial moments given per atom, MAGMOM, is kept.) The primitive cell:</p><pre id="s_primpos" style="font-size:12.5px;margin:4px 0;overflow:auto">${esc(i.primitive_poscar)}</pre>`:'');}
 function scOptions(cur){const sel=$('s_supercell');
  sel.innerHTML='<option value="SMALL">small (faces ≥ 10 Å, ≤ 100 atoms)</option><option value="LARGE">large (faces ≥ 14 Å, ≤ 300 atoms)</option><option value="custom">my own (9 integers)</option>';
  cur=cur||'SMALL';if(cur==='SMALL'||cur==='LARGE')sel.value=cur;else{sel.value='custom';$('s_supercell_c').value=cur;}scUi();}

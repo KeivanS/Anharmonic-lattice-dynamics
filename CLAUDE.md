@@ -343,6 +343,16 @@ ase 3.29.0, flask 3.1.3, phonopy 3.5.0, spglib 2.7.0, numpy 2.4.4, pymatgen; `~/
   viewers (jmol, VESTA, other -> xyz, missing, ending at once), one real Jmol 14.31.52 start (window, then killed);
   jsdom page run; Jmol headless reads the .vasp (8 atoms, Y/Bi) and snapshots.xyz (10 frames). VESTA itself NOT tested
   (not installed here).
+- Non-primitive POSCAR (2026-12-25, user's decision: "I do not want to implement a non-primitive calculation, even at
+  the vasp level"): the agent always reduces the cell given to its primitive cell for every step (only per-atom MAGMOM
+  keeps a cell). A KEEP_CELL option (DFT in the cell given, FOCEX in the primitive cell) was written, tested with fake
+  VASP and withdrawn the same day: do not propose it again. Instead init prints `WARNING: the POSCAR given ... is not a
+  primitive cell` followed by POSCAR.init (screen, report.log), and the GUI's /api/inspect returns `primitive_poscar`,
+  shown under the structure summary (s_primwarn, s_primpos). Checked: BAs 4-atom cell (agent set-up; jsdom page run),
+  primitive input: no warning. Motive of the request: a supercell 4x2x2 of the 4-atom tetragonal BAs cell has no primitive
+  fcc mesh with exactly its k-points (exact_sc_kmesh, meshes to 16^3); given as SUPERCELL 0 0 4 2 -2 0 2 2 -2 it runs
+  with the k-mesh warning. FOCEX itself on a non-primitive cell (Ge, 4-atom tetragonal, scratch): same fit and bands, 464
+  instead of 173 unknowns, 1219 false "n,tau does not correspond to floor(red(atompos))" lines (ios.f90:1510, round-off).
 - focex-agent 1.18 (2026-12-24, user: configure should write the paths of the executables and POTCARs where the
   agent and the GUI read them): focex-configure.sh writes `export ALADYN_BIN` (= DESTDIR of make.local, the folder of
   the programs; the programs found are listed as comments) and `export LOBSTER_X` (if lobster is found) into
@@ -1120,6 +1130,14 @@ snapshots, sqrt(4/5 sum (x_i - xbar)^2) / SVD sigma: median FC2 1.04, FC3 0.91; 
   run: outputs = installed 10.0 build. Not tested: fdfiles 2, born_flag 2, include_fc=2, enforce_inv 2/4/5.
 - Open (told the user): the bad snapshot is judged by a fit it took part in (masking); leave-one-snapshot-out error
   per snapshot would be the next step. Linking on this Mac needs SDKROOT=$(xcrun --show-sdk-path) (2026-12-23).
+
+## Zener ratio only for cubic crystals (after 10.1, not tagged; 2026-12-25, user)
+
+dynamical.f90: `2C44/(C11-C12)` (mech.dat/log line, now "Zener anisotropy ratio 2C44/(C11-C12) (cubic)", and the
+ELASTIC_MODULI row "Zener ratio 2C44/(C11-C12) (cubic)") is written only when crystal_frame says cubic (elastic_longwave
+got the argument `cubic`); anisotropy_ratio = 0 otherwise. In another crystal system the number depends on the axes: Ge
+given as a 4-atom tetragonal cell printed 1.000 (frame rotated 45 deg) instead of 1.632; the universal anisotropy
+(0.2935 in both) is the measure for all systems.
 
 ## Stale Gruneisen files (after 10.1, not tagged; 2026-12-23, user)
 
