@@ -577,6 +577,10 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   kappa_summary.dat is there and not older than the run folder's: Wigner (RTA + C, col 10) and Wigner full (full + C,
   col 14) versus T, solid = three-phonon only, dashed = second solution; log kappa axis. Checked on the BAs 2.4 files
   (scratch): both PDFs looked at, values at 50/300/1000 K = the files; older subfolder or none: plot not made.
+- tau_RTA.dat, tau_RTAandeff*.dat (2026-12-26, user): velocity columns 13-15 now in m/s as their header says
+  (sub.f90 wrote veloc in units of c). Ge 4^3 job 2, scratch build vs installed 2.4: only those columns differ
+  (= old x c_light to the 5 printed digits; |v| = kappa_modes'), every other file byte-identical. Files of earlier
+  runs (BAs, ...) have them in units of c.
 - Agent 1.20: report has both tables (kappa_table, tc_scattering), plots in both folders (PDF names NAME and
   NAME_isotopes), fc2_disorder.dat copied to the THERMACOND folder; init with PROJECT_DIR: . no longer fails on
   copying the instruction file onto itself.

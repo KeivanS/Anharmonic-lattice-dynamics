@@ -1999,7 +1999,7 @@ nkF1_loop: do i=1,nibz
 
            tau_out = 1d30 ; if (tauinv_tot(i,ii) .gt. 0) tau_out = 1/tauinv_tot(i,ii)
 
-           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,tau_n_out,tau_u_out,tau_out,tauinv_eff(i,ii),veloc(:,ii,mapinv(i))!,(kappa_k(i,ii,j,j),j=1,3)
+           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,tau_n_out,tau_u_out,tau_out,tauinv_eff(i,ii),c_light*veloc(:,ii,mapinv(i))   ! veloc is in units of c: x c_light = m/s, as the header says (2026-12-26)
 !,(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3)
 !          write(uRTA,10)
 !          tempk,i,kp(:,i),ii,omega,nb,1/tauinv_N(i,ii),1/tauinv_U(i,ii),1/tauinv_tot(i,ii),veloc(:,ii,i),(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3),&
