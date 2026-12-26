@@ -98,7 +98,7 @@ do for [f in ff] {
 
 # scattering rates (user, 2026-12-09): 1/tau in 1/ps versus frequency at every IBZ point and mode, one file per T:
 # normal (1/tau_N), umklapp (1/tau_U), total (1/tau, the RTA linewidth Gamma = 2 Im Sigma in angular units), and the
-# elastic part (isotopes, point defects, FC2 disorder) = total - N - U when it is there. Modes below 1 1/cm (the
+# elastic part (isotopes, point defects, FC2 disorder, boundary) = total - N - U when it is there. Modes below 1 1/cm (the
 # acoustic modes at Gamma) are left out. Normal / umklapp: Peierls' definition with q1, q2, q3 in the first
 # Brillouin zone (THERMACOND/umklapp.f90). A zero rate is written as tau = 1e30 s (e.g. the umklapp rate of a mode at
 # Gamma, where every process is normal) and is not drawn; the axis starts 4 decades below the smallest total rate.
@@ -123,7 +123,7 @@ if (ncol('tau_RTA.dat') >= 11) {
            ''            u (abs($1-tt) < 1e-3 && $7 > 1 && $9  < 1e20 ? $7 : 1/0):(el/$9)  w p pt 6 ps 0.6 lc rgb '#2171b5' t 'normal', \
            ''            u (abs($1-tt) < 1e-3 && $7 > 1 && $10 < 1e20 ? $7 : 1/0):(el/$10) w p pt 4 ps 0.6 lc rgb '#e6550d' t 'umklapp', \
            ''            u (abs($1-tt) < 1e-3 && $7 > 1 && (1/$11-1/$9-1/$10) > 2e-3/$11 ? $7 : 1/0):(el*(1/$11-1/$9-1/$10)) \
-                           w p pt 8 ps 0.6 lc rgb '#31a354' t (nel > 0 ? 'elastic (isotopes, defects)' : '')
+                           w p pt 8 ps 0.6 lc rgb '#31a354' t (nel > 0 ? 'elastic (isotopes, defects, boundary)' : '')
    }
    set yrange [*:*]
    unset logscale y

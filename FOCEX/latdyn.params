@@ -10,4 +10,4 @@
 0            # 10 THERMACOND V3 x delta: 0 write to disk (reused if present), 1 keep in memory
 0 0          # 11 THERMACOND, second solution (isotopes always in): FC2 disorder 0/1 (fc2_disorder.dat), point defects 0/1 (point_defects.dat)
 0 0 0 0      # 12 THERMACOND calc_cross, q_cross(3)
-100000       # 13 THERMACOND sample length (microns) for boundary scattering
+100000       # 13 THERMACOND sample length L (microns): boundary scattering rate |v|/L in both solutions; 0: none

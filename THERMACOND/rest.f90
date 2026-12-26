@@ -79,6 +79,11 @@
   write(ulog,*)'   FC2 disorder (fc2_disorder.dat) 0/1, point defects (point_defects.dat) 0/1 =',fcdis,pdef
   if (line11_old) write(ulog,*)'   (line 11 has three numbers = the old form; the first, isotopes 0/1, is not used any more)'
   write(ulog,*)'calc_cross, q_cross, sample length (microns)=',calc_cross,q_cross,lmicron
+  if (lmicron.gt.0) then
+     write(ulog,*)'   jobs 2, 3: boundary scattering 1/tau = |v|/L with that length, in the total rate of both solutions'
+  else
+     write(ulog,*)'   sample length <= 0: no boundary scattering'
+  endif
   if (classical .eq. 1) then
      write(ulog,*)'Calculation is done in the CLASSICAL limit'
   else

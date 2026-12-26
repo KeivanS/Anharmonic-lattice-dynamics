@@ -2883,7 +2883,9 @@ class Agent:
             return False, head + self.tc_failure(d, rc)
         # THERMACOND 2.4 solves twice: three-phonon scattering only (files in d) and with isotope scattering
         # (natural abundances; + the defects of latdyn.params line 11), same file names in d/isotopes*/
-        msg = [head, 'three-phonon scattering only:'] + self.kappa_table(d, job) + [self.tc_plots(d)]
+        # (with a sample length > 0 on latdyn.params line 13 both include boundary scattering: '# scattering:' line)
+        msg = [head, self.tc_scattering(d, 'three-phonon scattering only') + ':'] + self.kappa_table(d, job) + \
+              [self.tc_plots(d)]
         for sub in sorted(glob.glob(os.path.join(d, 'isotopes*', 'kappa_vs_T.dat'))):
             sd = os.path.dirname(sub)
             if os.path.getmtime(sub) < os.path.getmtime(os.path.join(d, 'kappa_vs_T.dat')):
@@ -2894,9 +2896,9 @@ class Agent:
         return True, '\n  '.join(msg)
 
     @staticmethod
-    def tc_scattering(sd):
-        """What the second solution of THERMACOND in the folder sd includes: the '# scattering:' line of its
-        kappa_summary.dat; else 'with isotope scattering'."""
+    def tc_scattering(sd, default='with isotope scattering'):
+        """What the solution of THERMACOND in the folder sd includes: the '# scattering:' line of its
+        kappa_summary.dat; else `default`."""
         try:
             for l in open(os.path.join(sd, 'kappa_summary.dat')):
                 if l.startswith('# scattering:'):
@@ -2905,7 +2907,7 @@ class Agent:
                     break
         except OSError:
             pass
-        return 'with isotope scattering'
+        return default
 
     def kappa_table(self, d, job):
         """Lines of the report for the THERMACOND results of d: at most 7 temperatures of kappa_vs_T.dat (RTA and

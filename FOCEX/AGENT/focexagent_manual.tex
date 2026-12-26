@@ -1287,7 +1287,8 @@ expensive choice: the FOCEX default (\cmd{fine}) is usually far too dense, so se
 \cmd{THERMACOND_MESH} and converge \cmd{kappa} with it.
 
 THERMACOND solves twice: with three-phonon scattering only, and with isotope scattering (natural
-abundances) added. The report gives both, each at up to seven of the temperatures: $\kappa_{RTA}$, the
+abundances) added; both include boundary scattering for the sample length on line 13 of
+THERMACOND's \texttt{latdyn.params} (0: none). The report gives both, each at up to seven of the temperatures: $\kappa_{RTA}$, the
 full (direct or iterative) solution and the coherences term $\kappa_C$ of the Wigner formulation (W/mK,
 average of the diagonal), and a warning if the full solution falls below the RTA, which it should not do.
 The complete results of the first are in \cmd{07_thermacond}, those of the second, with the same file

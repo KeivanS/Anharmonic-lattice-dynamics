@@ -12,6 +12,8 @@
 !! 0 = one file per irreducible k-point in V3DELTA/ (reused by a later run on the same mesh),
 !! 1 = kept in memory.
 !! Serial and parallel runs are the same program:  tcond-2.4.x   or   mpirun -np N tcond-2.4.x
+!! 2026-12-26: boundary scattering |v|/L (L = sample length, latdyn.params line 13; <= 0: none) in the total rate of
+!! both solutions (boundary_rates).
 !! 2.4 (2026-12-25): jobs 2 and 3 give two solutions: three-phonon scattering only (files in the run folder) and
 !! with isotope scattering (natural abundances) added, same file names in isotopes/ (isotopes_defects/ when line 11
 !! of latdyn.params switches on FC2 disorder or point defects). A mode without any scattering (rate 0) gets F = 0
@@ -97,6 +99,8 @@
  real(8), allocatable :: tauinv_iso(:,:)
 ! FC2-disorder rate (2026-12-03, fc2_disorder.dat of FOCEX) and the sum of the elastic rates (isotopes + FC2 disorder)
  real(8), allocatable :: tauinv_fcd(:,:),tauinv_pd(:,:),tauinv_el(:,:)
+! boundary scattering rate |v|/L (2026-12-26, user), L = lmicron of latdyn.params line 13; in tauinv_el of both solutions
+ real(8), allocatable :: tauinv_bnd(:,:)
 
  call MPI_INIT(ierr)
  call MPI_COMM_SIZE(MPI_COMM_WORLD,nprocs,ierr)
@@ -1206,8 +1210,42 @@
  end subroutine fcd_nextl
 
 !---------------------------------------------------------------
+ subroutine boundary_rates()
+!! 2026-12-26 (user): boundary scattering, 1/tau_b(q,l) = |v(q,l)| / L, L = the sample length of latdyn.params
+!! line 13 (lmicron, microns; <= 0: no boundary scattering, this routine is then not called). A relaxation towards
+!! equilibrium (diffuse boundary): it goes on the diagonal of the collision matrix only (Q, via add_iso_q, like the
+!! other elastic rates) and has no scattering-in term (nothing in Pel). Added to the total rate of BOTH solutions
+!! (three-phonon only; + isotopes / defects). A mode with v = 0 gets no boundary rate.
+!! Degenerate modes at q (degtol) get one rate, from the root mean square of their |v|: the velocities of the
+!! members of a degenerate set depend on the basis chosen in the set.
+!! No arguments. Uses veloc (units of c), frequency, mapinv, lmicron.
+!! Out (program variable): tauinv_bnd(nibz,ndyn) rate (1/s), every rank; lines in the log (root: also the screen).
+ integer ib,l1,l2,m
+ real(8) v2
+ if (.not.allocated(tauinv_bnd)) allocate(tauinv_bnd(nibz,ndyn))
+ do ib=1,nibz
+    l1=1
+    do while (l1.le.ndyn)
+       l2=l1                                               ! l1..l2: a set of degenerate modes (sorted frequencies)
+       do while (l2.lt.ndyn)
+          if (abs(frequency(mapinv(ib),l2+1)-frequency(mapinv(ib),l1)).gt.degtol) exit
+          l2=l2+1
+       enddo
+       v2=0
+       do m=l1,l2
+          v2=v2+sum(veloc(:,m,mapinv(ib))**2)
+       enddo
+       tauinv_bnd(ib,l1:l2)=c_light*sqrt(v2/(l2-l1+1))/(lmicron*1d-6)     ! m/s over m = 1/s
+       l1=l2+1
+    enddo
+ enddo
+ write(ulog,'(a,es12.5,a,2(1x,es11.4))')' BOUNDARY_RATES: sample length L =',lmicron, &
+ &   ' microns; 1/tau_b = |v|/L, smallest and largest (1/s):',minval(tauinv_bnd),maxval(tauinv_bnd)
+ end subroutine boundary_rates
+
+!---------------------------------------------------------------
  subroutine add_iso_q(kr)
-!! Adds the elastic rate (isotopes + point defects + FC2 disorder, tauinv_el) to Qvaluempi of the IBZ points
+!! Adds the elastic rate (boundary + isotopes + point defects + FC2 disorder, tauinv_el) to Qvaluempi of the IBZ points
 !! kr(1):kr(2) (rows 1.. of Qvaluempi) at the present T,
 !! as Q = (1/tau) n(n+1) / (100 c), the form of the 3-phonon Q (Qandtau: 1/tau = Q 100 c / (n(n+1))). So it also
 !! enters the collision-matrix diagonal (CollisionMatrix_mpi: -Qvaluempi) and, through Qvalue, F_RTA and the
@@ -1232,12 +1270,20 @@
 !! elastic scattering added -- isotopes (natural abundances) always, FC2 disorder and point defects when line 11 of
 !! latdyn.params asks for them -- and the same file names in the folder scat_dir = 'isotopes/' (or
 !! 'isotopes_defects/' with FC2 disorder or point defects). V3*delta is the same for both.
-!! No arguments. Uses the program's variables; sets scat_pass, scat_dir (module phi3), Pel, tauinv_el.
+!! Boundary scattering (2026-12-26, user): when the sample length of latdyn.params line 13 is > 0, the rate |v|/L
+!! (boundary_rates) is part of the total rate of both solutions; then pass 1 is three-phonon + boundary scattering.
+!! No arguments. Uses the program's variables; sets scat_pass, scat_dir (module phi3), Pel, tauinv_el, tauinv_bnd.
  integer n,st
  real(8), allocatable :: CMt(:,:),CMg(:,:),Ax(:)
  character(len=40) od
  character(len=200) what
+ character(len=60) bnd
  n=nibz*ndyn*3
+ bnd=' '
+ if (lmicron.gt.0) then
+    write(bnd,'(a,es10.3,a)')' + boundary scattering (L =',lmicron,' microns)'
+    call boundary_rates()
+ endif
  allocate(FFF(nibz,ndyn,3))
  allocate(kappa_k(nibz,ndyn,3,3),cR_k(nibz,ndyn,3,3),wP_k(nibz,ndyn,3,3),wC_k(nibz,ndyn,3,3),tauinvR(nibz,ndyn))
  if (job.eq.2) allocate(RHS(n),DirectSolution(n))
@@ -1245,6 +1291,7 @@
  od=' '
  if (scat_pass.eq.1) then
     what='three-phonon scattering only'
+    if (lmicron.gt.0) what='three-phonon'
  else
     od='isotopes/' ; what='three-phonon + isotope scattering (natural abundances)'
     if (fcdis.eq.1 .or. pdef.eq.1) od='isotopes_defects/'
@@ -1252,12 +1299,13 @@
     if (pdef.eq.1)  what=trim(what)//' + point defects (point_defects.dat)'
     st = c_mkdir(trim(od)//c_null_char, int(o'755',c_int))     ! every rank, in its own folder (Qvalue.dat); exists already: left as it is
  endif
+ what=trim(what)//trim(bnd)
  scat_dir=od ; scat_root=root
  write(ulog,'(a,i2,a)')' ######## SOLUTION ',scat_pass,': '//trim(what)//'; files in ./'//trim(od)
  if (root) write(*,'(a,i2,a)')' THERMACOND: solution ',scat_pass,' of 2: '//trim(what)//'; files in ./'//trim(od)
  if (root) then
     open(newunit=usum,file=trim(od)//'kappa_summary.dat',status='replace')
-    if (scat_pass.eq.2) write(usum,'(a)')'# scattering: '//trim(what)
+    if (scat_pass.eq.2 .or. lmicron.gt.0) write(usum,'(a)')'# scattering: '//trim(what)
     write(usum,'(a)')'# kappa (W/mK) versus T: average (xx+yy+zz)/3, then xx yy zz, for RTA = kappa_P (the RTA'// &
  &   ' with degenerate modes as blocks), the full solution (job 2 direct, job 3 iterative; same block form)'
     write(usum,'(a)')'# and Wigner = kappa_P + kappa_C (Simoncelli-Marzari-Mauri). Per mode and cumulative: kappa_modes_T*.dat,'// &
@@ -1298,9 +1346,14 @@
        write(ukvt,'(a)')'# T(K)  kappa_RTA(6)  kappa_iterative(6)  iterations  per-mode: kappa_RTA(6) kappa_iterative(6); xx yy zz xy xz yz, W/mK'
     endif
  endif
+ if (scat_pass.eq.1 .and. lmicron.gt.0) then           ! boundary scattering alone: diagonal rate, no Pel
+    allocate(tauinv_el(nibz,ndyn)) ; tauinv_el=tauinv_bnd
+ endif
  if (scat_pass.eq.2) then                              ! elastic scattering (2026-12-03); isotopes always (2026-12-25)
     allocate(Pel(max(nloc,1),nkc,ndyn,ndyn)) ; Pel=0 ; pel_off=kglob(1)-1
-    allocate(tauinv_el(nibz,ndyn)) ; tauinv_el=0
+    if (.not.allocated(tauinv_el)) allocate(tauinv_el(nibz,ndyn))
+    tauinv_el=0
+    if (lmicron.gt.0) tauinv_el=tauinv_bnd
     call isotope_rates() ; tauinv_el=tauinv_el+tauinv_iso
     if (fcdis.eq.1) then
        call disorder_rates('fc2_disorder.dat','fcd_rates.dat',tauinv_fcd) ; tauinv_el=tauinv_el+tauinv_fcd

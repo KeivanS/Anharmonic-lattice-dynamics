@@ -90,7 +90,7 @@ Input files
        0             # 10 V3*delta: 0 on disk in V3DELTA/ (reused), 1 in memory
        0 0           # 11 second solution (isotopes always in): FC2 disorder, point defects (0/1 each)
        0 0 0 0       # 12 calc_cross, q_cross(3)
-       100000        # 13 sample length (microns)
+       100000        # 13 sample length L (microns) for boundary scattering, rate |v|/L; 0: none
 
     Each line is checked: a missing line or value stops the program with the line
     number and what was expected.
@@ -168,7 +168,7 @@ In a folder with ``kappa_summary.dat`` (jobs 2 and 3), ``allplots`` (gnuplot; te
 * ``kappa_cumul_freq_T<T>-NAME.pdf``: cumulative kappa versus frequency, one file per temperature;
 * ``scattering_rates_T<T>-NAME.pdf``: scattering rates 1/tau (1/ps, logarithmic) of every irreducible point
   and mode versus frequency, from ``tau_RTA.dat``: total, normal, Umklapp, and the elastic part (isotopes,
-  point defects, FC2 disorder: total minus normal minus Umklapp) when it is above 0.2 % of the total
+  point defects, FC2 disorder, boundary: total minus normal minus Umklapp) when it is above 0.2 % of the total
   (``tau_RTA.dat`` has 5 figures). Modes below 1 1/cm (the acoustic modes at Gamma) and zero rates are
   left out.
 
@@ -183,9 +183,16 @@ The FOCEX agent makes them after its THERMACOND task (gnuplot when installed, ot
 
     **Two solutions.** Jobs 2 and 3 solve the BTE twice at every temperature, from the same V3*delta:
 
-    1. with three-phonon scattering only; its files are in the run folder;
+    1. with three-phonon scattering (and boundary scattering, below); its files are in the run folder;
     2. with isotope scattering added (natural isotopic abundances of the elements named in
        ``structure.params``, built-in table); the same file names in the folder ``isotopes/``.
+
+    **Boundary scattering.** When the sample length L of line 13 is positive, the rate \|v\|/L (group
+    velocity over L; one rate for a set of degenerate modes, from the root mean square of their \|v\|) is
+    added to the total scattering rate of every mode in both solutions. It is a relaxation towards
+    equilibrium, with no scattering-in term. A mode with zero velocity gets none. L = 0 switches it off; the
+    first solution is then three-phonon scattering only. The first line of each ``kappa_summary.dat`` names
+    the scattering included.
 
     Line 11 adds other elastic scattering to the second solution: FC2 disorder (value 1, reads
     ``fc2_disorder.dat`` of FOCEX) and point defects (value 2, reads ``point_defects.dat``); its folder is then
@@ -549,6 +556,9 @@ Version history
    isotopes, FC2 disorder, point defects). A mode without any scattering is left out with a ``WARNING``; before,
    it made the direct solution NaN at every temperature (BAs). The message "the value of maxatoms needs to be
    larger" is gone: the program sizes that list itself, as it did.
+   2026-12-26: boundary scattering \|v\|/L with the sample length L of ``latdyn.params`` line 13, in the
+   total rate of both solutions (L = 0: none; the length was read but not used before). The velocity columns
+   of ``tau_RTA.dat`` are in m/s (they were in units of c).
 
 2.3
    2026-11-25: matrix-free GMRES for job 3 (latdyn line 9 = 2). Job 2 collision matrix fixed (it

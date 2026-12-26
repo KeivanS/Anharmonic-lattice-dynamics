@@ -581,6 +581,16 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   (sub.f90 wrote veloc in units of c). Ge 4^3 job 2, scratch build vs installed 2.4: only those columns differ
   (= old x c_light to the 5 printed digits; |v| = kappa_modes'), every other file byte-identical. Files of earlier
   runs (BAs, ...) have them in units of c.
+- Boundary scattering (2026-12-26, user: "add boundary scattering to the total rate of both solutions"): lmicron
+  (latdyn.params line 13, microns) was read and logged but used nowhere. Now kappa.f90 boundary_rates: 1/tau_b =
+  |v|/L (degenerate set: rms |v|), in tauinv_el of both passes (diagonal Q via add_iso_q, no Pel term); L <= 0: off.
+  kappa_summary.dat starts with `# scattering: ...` in both folders when L > 0. A mode with v = 0 gets none, so the
+  Q = 0 Gamma optical modes of BAs keep rate 0. The template's 100000 microns is therefore ON by default (also in
+  agent runs: line 13 comes from 05_focex/latdyn.params; no agent keyword). Scratch tests, Ge 4^3, 100-300 K: L = 0:
+  jobs 2/0, 3/2, 3/0 every file byte-identical to the build before; L = 1 micron: added rate = rms|v|/L from
+  tau_RTA.dat to 7e-5 (print), N and U unchanged, kappa(300) RTA 14.949 -> 14.250, full 14.803 -> 14.201, the four
+  solvers agree to 1 in the 5th digit, mpirun -np 3 = serial byte for byte; L = 1e5: no change in 5 digits.
+  Agent report: first table's label from the '# scattering:' line (no version change). Version stays 2.4 (untagged).
 - Agent 1.20: report has both tables (kappa_table, tc_scattering), plots in both folders (PDF names NAME and
   NAME_isotopes), fc2_disorder.dat copied to the THERMACOND folder; init with PROJECT_DIR: . no longer fails on
   copying the instruction file onto itself.

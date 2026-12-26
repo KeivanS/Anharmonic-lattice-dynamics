@@ -164,7 +164,7 @@ def main(argv):
             ge = tot - gn - gu
             ok = ge > 2e-3 * tot          # tau_RTA.dat has 5 figures: below that, print rounding
             if ok.any():
-                ax.plot(r[ok, 6], ge[ok], 'D', ms=2.5, mfc='none', color='#31a354', label='elastic (isotopes, defects)')
+                ax.plot(r[ok, 6], ge[ok], 'D', ms=2.5, mfc='none', color='#31a354', label='elastic (isotopes, defects, boundary)')
             ax.set_yscale('log')
             ax.set(xlabel='frequency (1/cm)', ylabel=r'scattering rate $1/\tau$ (1/ps)',
                    title=f'{name}: phonon scattering rates, T = {t} K')

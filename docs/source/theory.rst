@@ -729,6 +729,16 @@ the eigenvectors, and :math:`g_\tau = \sum_i f_{\tau,i} (1 - M_{\tau,i}/M_{\tau,
 variance of the isotopes of atom :math:`\tau`. (THERMACOND solves the equation without and with the
 isotope term: :ref:`tc-disorder`.)
 
+**Boundary scattering.** A sample of finite size L limits the mean free path. THERMACOND adds the rate
+
+.. math::
+
+   \frac{1}{\tau^{b}_k} = \frac{|\mathbf v_k|}{L}
+
+to the total rate of every mode (the diagonal of the collision matrix, with no scattering-in term: a
+relaxation towards equilibrium), in both solutions. L is the sample length of ``latdyn.params`` line 13;
+L = 0 leaves it out. A mode with zero group velocity gets no boundary rate.
+
 **Relaxation-time approximation (RTA).** If every mode but :math:`k` is kept at equilibrium
 (:math:`\psi_{k'} = \psi_{k''} = 0`), the collision matrix is diagonal,
 :math:`\partial n^1_k / \partial t|_{coll} = Q_k \psi_k` with
