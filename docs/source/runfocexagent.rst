@@ -143,7 +143,7 @@ lists the versions; ``configure`` saves the modules for every shell and job).
    make
 
    # 5. check, in a new terminal
-   focex-agent --version                # focex-agent 1.19
+   focex-agent --version                # focex-agent 1.20
 
 The agent finds the programs in the folder ``configure`` installed them in: ``ALADYN_BIN``, which
 ``configure`` writes into ``~/.aladyn.env`` and ``~/.focex-agent.env``. The agent and aladyn-gui read these two
@@ -1079,10 +1079,13 @@ with the MPI command of the profile; ``05_focex`` is not changed. A ``latdyn_par
 unless ``THERMACOND_JOB`` is given. The mesh is the expensive choice: the FOCEX default (``fine``)
 is usually far too dense, so set ``THERMACOND_MESH`` and converge kappa with it.
 
-The report gives, at up to seven of the temperatures, kappa_RTA, the full (direct or iterative)
-solution and the coherences term kappa_C of the Wigner formulation (W/mK, average of the
-diagonal), and a warning if the full solution falls below the RTA, which it should not do. The
-complete results are in
+THERMACOND solves twice: with three-phonon scattering only, and with isotope scattering (natural
+abundances) added. The report gives both, each at up to seven of the temperatures: kappa_RTA, the full
+(direct or iterative) solution and the coherences term kappa_C of the Wigner formulation (W/mK, average of
+the diagonal), and a warning if the full solution falls below the RTA, which it should not do. The
+complete results of the first are in ``07_thermacond``, those of the second, with the same file names, in
+``07_thermacond/isotopes``; both folders get the plots (PDF names end in the project name, and in
+``_isotopes`` for the second).
 ``07_thermacond``: ``kappa_vs_T.dat``, ``kappa_wigner.dat``, ``Qvalue.dat`` (scattering rates) and
 the other files described in :doc:`runthermacond`. An existing project gets the task by adding
 ``THERMACOND_JOB`` to its ``focex-agent-instructions.txt`` and submitting ``run_workflow.sh``
@@ -1129,6 +1132,10 @@ Progress page ("Other fits of the same data").
 Version history
 ---------------
 
+1.20
+   2026-12-25: THERMACOND 2.4 gives the conductivity without and with isotope scattering: the report and the
+   plots cover both (``07_thermacond`` and ``07_thermacond/isotopes``). ``PROJECT_DIR: .`` with the instruction
+   file already in that folder works.
 1.19
    2026-12-25: ``configure`` looks for a structure viewer (Jmol, VESTA) for aladyn-gui and writes ``JMOL_X`` /
    ``VESTA_X``; without one it says where to get them.

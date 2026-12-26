@@ -18,7 +18,8 @@
  use atoms_force_constants
  implicit none
  character(256) line
- integer ln,ios_l
+ integer ln,ios_l,i_old
+ logical line11_old
 
   open(uparams,file='latdyn.params',status='old')
   write(6,*) 'READ_PARAMS: opening latdyn.params'
@@ -33,10 +34,16 @@
   call next_line ; read(line,*,iostat=ios_l) job                ; call check('job 0..3')
   call next_line ; read(line,*,iostat=ios_l) solver_direct      ; call check('solver: job 2 0 GMRES / 1 SVD; job 3 0 iteration / 2 GMRES')
   call next_line ; read(line,*,iostat=ios_l) v3_store           ; call check('V3*delta 0 disk / 1 memory')
-  call next_line ; read(line,*,iostat=ios_l) iso,fcdis,pdef     ! values 2, 3 optional (2026-12-03): FC2 disorder, point defects
-  if (ios_l.ne.0) then ; pdef=0 ; read(line,*,iostat=ios_l) iso,fcdis ; endif
-  if (ios_l.ne.0) then ; fcdis=0 ; read(line,*,iostat=ios_l) iso ; endif
-  call check('isotopes 0/1 [FC2 disorder 0/1 [point defects 0/1]]')
+! line 11 (2026-12-25, user): jobs 2 and 3 are always done without and with isotope scattering, so the line
+! now switches on the OTHER elastic scattering of the second solution: FC2 disorder 0/1 [point defects 0/1].
+! A line with three numbers is the form of 2026-12-03 (isotopes, FC2 disorder, point defects): its first
+! number is ignored.
+  iso=1
+  call next_line ; read(line,*,iostat=ios_l) i_old,fcdis,pdef
+  line11_old = ios_l.eq.0
+  if (ios_l.ne.0) then ; read(line,*,iostat=ios_l) fcdis,pdef ; endif
+  if (ios_l.ne.0) then ; pdef=0 ; read(line,*,iostat=ios_l) fcdis ; endif
+  call check('FC2 disorder 0/1 [point defects 0/1]')
   call next_line ; read(line,*,iostat=ios_l) calc_cross,q_cross ; call check('calc_cross and q_cross(3)')
   call next_line ; read(line,*,iostat=ios_l) lmicron            ; call check('sample length (microns)')
   close(uparams)
@@ -67,7 +74,10 @@
   write(ulog,*)'shift, normal=',shft,normald
   write(ulog,*)'wmesh, wmax=',wmesh,wmax,'  width, eta=',width,etaz
   write(ulog,*)'Tmin,Tmax(K), nT=',tmin,tmax,ntemp
-  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 GMRES), V3*delta (0 disk, 1 memory), iso, fcdis, pdef=',job,solver_direct,v3_store,iso,fcdis,pdef
+  write(ulog,*)'job, solver (job 2: 0 GMRES, 1 SVD; job 3: 0 iteration, 2 GMRES), V3*delta (0 disk, 1 memory)=',job,solver_direct,v3_store
+  write(ulog,*)'line 11: jobs 2, 3 are solved without and with isotope scattering; in the second solution also'
+  write(ulog,*)'   FC2 disorder (fc2_disorder.dat) 0/1, point defects (point_defects.dat) 0/1 =',fcdis,pdef
+  if (line11_old) write(ulog,*)'   (line 11 has three numbers = the old form; the first, isotopes 0/1, is not used any more)'
   write(ulog,*)'calc_cross, q_cross, sample length (microns)=',calc_cross,q_cross,lmicron
   if (classical .eq. 1) then
      write(ulog,*)'Calculation is done in the CLASSICAL limit'
@@ -346,9 +356,7 @@ open(ufc0,file='lat_fc.dat' ,status='old')
   maxatoms=natoms2-300 
   imaxat=1
   do while (imaxat.ne.0)
-     maxatoms=maxatoms+300
-     write(6,*)' maxatoms=',maxatoms
-     write(ulog,*)' maxatoms=',maxatoms
+     maxatoms=maxatoms+300   ! size of the atom list: enlarged until force_constants_init has room (imaxat = 0)
      if (allocated(iatomcell0)) deallocate(iatomcell0)
      if (allocated(iatomcell))  deallocate(iatomcell)
      if (allocated(atompos))    deallocate(atompos)
@@ -362,6 +370,7 @@ open(ufc0,file='lat_fc.dat' ,status='old')
   enddo
 
   write(ulog,*)'After force_constants_init, maxneighbors=',maxneighbors
+  write(ulog,*)'size of the atom list found by read_lattice: maxatoms=',maxatoms,' for natoms=',natoms
 
 ! the k-mesh, get_k_info and the IBZ use g1,g2,g3 = g01,g02,g03, the reciprocal vectors of the
 ! primitive cell of lat_fc.dat; force_constants_init has just set r01,r02,r03 from structure.params.

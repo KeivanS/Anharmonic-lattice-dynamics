@@ -726,8 +726,8 @@ with the rates of the coalescence and decay three-phonon processes and of the ma
 
 where :math:`V_3` is the three-phonon matrix element built from the cubic force constants and
 the eigenvectors, and :math:`g_\tau = \sum_i f_{\tau,i} (1 - M_{\tau,i}/M_{\tau,avg})^2` the mass
-variance of the isotopes of atom :math:`\tau`. (THERMACOND 2.0 does not include the isotope term
-yet: the conductivity jobs stop if it is requested on line 11 of ``latdyn.params``.)
+variance of the isotopes of atom :math:`\tau`. (THERMACOND solves the equation without and with the
+isotope term: :ref:`tc-disorder`.)
 
 **Relaxation-time approximation (RTA).** If every mode but :math:`k` is kept at equilibrium
 (:math:`\psi_{k'} = \psi_{k''} = 0`), the collision matrix is diagonal,

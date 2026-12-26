@@ -34,9 +34,9 @@ def _tcond_version():
                       'THERMACOND', 'Makefile')
     try:
         m = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M)
-        return m.group(1) if m else '2.3'
+        return m.group(1) if m else '2.4'
     except OSError:
-        return '2.3'
+        return '2.4'
 
 
 HPC_DEFAULTS = {

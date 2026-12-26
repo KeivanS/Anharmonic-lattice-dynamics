@@ -782,7 +782,12 @@ end module exactBTE2
  real(8), allocatable ::nmpi(:),kmpi(:),reflectivitympink(:),reflectivity_emmpink(:),n_emmpi(:),k_emmpi(:)
  integer, allocatable:: nq1(:),nq2(:),nq3(:),la1(:),la2(:),la3(:)
  integer nv3,readv3,writev3, iter, split, calc_kappa, max_iter, job, iso ! sy added iter,split, calk, max_iter
- integer :: fcdis = 0, pdef = 0   ! latdyn line 11, values 2, 3 (2026-12-03): FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
+ integer :: fcdis = 0, pdef = 0   ! latdyn line 11 (2026-12-25): FC2 disorder (fc2_disorder.dat), point defects (point_defects.dat)
+ ! 2.4 (2026-12-25): jobs 2 and 3 solve twice: scat_pass = 1 three-phonon scattering only, 2 = + isotopes (natural
+ ! abundances) and the elastic scattering switched on by line 11. scat_dir = folder of the files of pass 2.
+ integer :: scat_pass = 1
+ character(len=40) :: scat_dir = ' '
+ logical :: scat_root = .true.   ! this rank writes the screen messages (rank 0)
  ! 2.1 (2026-11-09): calculate_FGR_mpi2 with |V3|^2 = 1 gives the tetrahedron weights alone;
  ! v3_need marks the |V3|^2 elements those weights need (calculate_w3_ibz_split_sq skips the others)
  logical :: v3_weights_only = .false.

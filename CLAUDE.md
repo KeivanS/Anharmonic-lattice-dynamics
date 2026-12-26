@@ -487,8 +487,9 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   ranks run the same GMRES (identical arithmetic), the product is collective. kappa_iter.dat: a block per product.
   Ge 6^3 100-300 K: 12 products to 8e-9; job 2 SVD, job 2 GMRES, job 3 GMRES memory/disk: F equal to 2e-7, kappa to all
   printed digits; memory = disk byte-identical kappa_vs_T. Line 9 = 0 for job 3 is the old iteration, unchanged.
-- OPEN: isotope scattering (line 11) not wired into jobs 2/3 (stops with a message); the
-  Gamma-point optical calculation (old job 50, or 51+52 with tetrahedra) not yet in job 0
+- Isotope scattering: in jobs 2/3 since 2026-12-03 (isotope_rates, disorder_rates, add_iso_q, Pel in kappa.f90);
+  since 2.4 always, as the second solution (section "THERMACOND 2.4" below).
+- OPEN: the Gamma-point optical calculation (old job 50, or 51+52 with tetrahedra) not yet in job 0
   -- ask the user which variant.
 - Physics fixes 2026-10-22 (Ge results above are after them):
   - velocities: Hellmann-Feynman (`get_freq_vg` in rest.f90; `get_freq` wraps it), incl. d/dq of
@@ -549,6 +550,32 @@ Manual: `docs/source/runthermacond.rst`. Theory: npj Comput. Mater. 11, 303 (202
   THERMACOND -- take columns 1-3). Ge 4^3 job 3 byte-identical with/without structure.params.
 - job 1 is slow: function_self_w3 recomputes V3 over the mesh for each (k, mode); use few
   points per segment in kpbs.params.
+
+## THERMACOND 2.4: two solutions, modes without scattering, maxatoms (2026-12-25, user; not tagged)
+
+- Jobs 2 and 3 solve twice from the same V3*delta (kappa.f90 kappa_all_temperatures, loop scat_pass = 1, 2; module
+  phi3: scat_pass, scat_dir, scat_root): 1 = three-phonon only, files in the run folder as before; 2 = + isotopes
+  (natural abundances, always) + what line 11 switches on, same file names in `isotopes/` (`isotopes_defects/` with
+  FC2 disorder or point defects; kappa_summary.dat there starts with `# scattering: ...`). Qvalue.dat goes there too
+  (every rank makes the folder: ranks > 0 write their own Qvalue.dat in .mpi_rank_NNN).
+- latdyn.params line 11 (user: "use the isotope flag for other types of scattering"): `fcdis [pdef]` = FC2 disorder
+  (fc2_disorder.dat; "bond variations"), point defects (point_defects.dat; vacancies etc.), 0/1 each. Three numbers =
+  the 2.3 form (iso fcdis pdef): the first is ignored (log says so). A one-number `1` of 2.3 (isotopes) now means
+  FC2 disorder. rest.f90 read_params.
+- Q = 0 (BAs: the 3 Gamma optical modes, 694 > 2 x 317 1/cm; the direct solution was NaN at every T: F_RTA = v/Q is
+  the start vector and RHS): calculate_RTA_distributionfunction sets F = 0 for such a mode, the iteration updates
+  keep it, tau_RTA.dat writes 1e30 s. WARNING once per solution (log + screen of rank 0): number of modes, largest
+  |v|; |v| > 1 m/s: kappa would diverge artificially -> four-phonon (not in THERMACOND) or isotope/defect scattering.
+- maxatoms: read_lattice (rest.f90) always found the size itself (retry loop +300); only the message "the value of
+  maxatoms needs to be larger" of force_constants_init and the screen prints were removed.
+- Checks (scratch, Ge 4^3, 100-300 K, old = installed 2.3 of d803b9c): jobs 3/2 GMRES, 3/0 iteration, 2/0 GMRES,
+  2/1 SVD: every file of the run folder byte-identical to 2.3 with line 11 = 0 (except logs, times, and
+  fc-temp-all.dat of the SVD, overwritten by solution 2); isotopes/ byte-identical to 2.3 with line 11 = 1 (except
+  the new first line of kappa_summary.dat); mpirun -np 3 = serial byte for byte, both folders. BAs 12^3: no NaN,
+  warning printed, numbers = the patched runs of the same day.
+- Agent 1.20: report has both tables (kappa_table, tc_scattering), plots in both folders (PDF names NAME and
+  NAME_isotopes), fc2_disorder.dat copied to the THERMACOND folder; init with PROJECT_DIR: . no longer fails on
+  copying the instruction file onto itself.
 
 ## configure: GOMP link errors (2026-12-25, user's old Mac Pro)
 

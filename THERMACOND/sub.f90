@@ -1275,12 +1275,18 @@ use params, only : tolerance,margin,nconfigs,classical,fdfiles,threemtrx,lamin,l
 use tc_params
 use lattice
 use kpoints, only : mapinv
+use ios, only : ulog
+use phi3, only : scat_pass,scat_root,scat_dir
 
 implicit none
 
-integer i,ii,iii,indx,nk,nkk,ndn
-real(8) nbe,temp,tempk,nb,omega!,FRTA(nk,ndn,3)
+integer i,ii,iii,indx,nk,nkk,ndn,nzero
+real(8) nbe,temp,tempk,nb,omega,vzero!,FRTA(nk,ndn,3)
+integer, save :: warned_pass=0   ! the screen warning below is printed once per solution (scat_pass)
+integer u
 real(8) veloc(3,ndn,nkk), eigenval(ndn,nk), kp(3,nk)
+
+nzero=0 ; vzero=0
 
 temp = tempk*k_b/(100*h_plank*c_light)   ! convert to cm^-1
 
@@ -1294,6 +1300,18 @@ nkF1_loop: do i=1,nk  ! it's done in the IBZ
           omega=frequency(mapinv(i),ii)
           nb=dist(mapinv(i),ii)        
          
+! a mode with no scattering at all (Q = 0; 2026-12-25, BAs: the optical modes at Gamma, 694 1/cm, above twice
+! the highest acoustic frequency, cannot decay into two phonons) has an infinite lifetime: v/Q was Infinity or
+! NaN (v = 0 at Gamma) and made the direct solution NaN at every temperature. Such a mode gets F = 0, i.e. it
+! is left out of kappa: nothing is lost when its group velocity is 0; otherwise its contribution would be
+! infinite (an artefact of the missing scattering mechanisms) and the WARNING below says so.
+          if (.not.(Qvalue(i,ii).gt.0)) then
+             FFF(i,ii,:)=0
+             nzero=nzero+1
+             vzero=max(vzero,c_light*sqrt(sum(veloc(:,ii,mapinv(i))**2)))
+             cycle laF1_loop
+          endif
+
           xyz_loop: do iii=1,3
 
                 FFF(i,ii,iii)= -(c_light*veloc(iii,ii,mapinv(i))) * h_plank * (omega*c_light*100) * &
@@ -1313,6 +1331,47 @@ nkF1_loop: do i=1,nk  ! it's done in the IBZ
     enddo laF1_loop
 
 enddo nkF1_loop
+
+if (nzero.gt.0) then
+   write(ulog,'(a,i7,a,f8.2,a,es10.3,a)')' RTA: ',nzero,' IBZ modes have no scattering (rate 0) at T =',tempk, &
+&     ' K: F = 0 for them (left out of kappa); their largest |v| =',vzero,' m/s'
+   if (warned_pass.ne.scat_pass) then          ! once per solution, log and screen
+      warned_pass=scat_pass
+      do iii=1,2
+         u=ulog ; if (iii.eq.2) u=6
+         if (iii.eq.2 .and. .not.scat_root) exit
+         write(u,'(a,i7,a)')' WARNING:',nzero,' modes of the irreducible zone have no scattering process at all (rate 0).'
+         if (scat_pass.eq.1) then
+            write(u,'(a)')'   Three-phonon scattering is forbidden for them by energy conservation (for example optical modes'
+            write(u,'(a)')'   above twice the highest acoustic frequency: a large acoustic-optical gap), and this solution has'
+            write(u,'(a)')'   no other scattering.'
+         else
+            write(u,'(a)')'   Neither three-phonon scattering (forbidden by energy conservation, for example optical modes above'
+            write(u,'(a)')'   twice the highest acoustic frequency) nor the elastic scattering of this solution reaches them.'
+         endif
+         write(u,'(a,es10.3,a)')'   They are left out of kappa (F = 0); the largest group velocity among them is',vzero,' m/s.'
+         if (vzero.gt.1d0) then
+            write(u,'(a)')'   With an infinite lifetime and a finite velocity their kappa would DIVERGE: an artefact of the missing'
+            write(u,'(a)')'   scattering, so the kappa printed here is not complete. They need another mechanism: four-phonon'
+            if (scat_pass.eq.1) then
+               write(u,'(a)')'   scattering (not included in this calculation) or isotope / defect scattering (solution 2, folder'
+               write(u,'(a)')'   isotopes*/).'
+            else
+               write(u,'(a)')'   scattering (not included in this calculation), or a denser mesh if the elastic channel is only'
+               write(u,'(a)')'   missed by the mesh.'
+            endif
+         else
+            write(u,'(a)')'   Their group velocity is zero, so kappa is not affected; their lifetimes (tau_RTA.dat: 1e30 s) would'
+            if (scat_pass.eq.1) then
+               write(u,'(a)')'   need four-phonon scattering (not included in this calculation) or isotope / defect scattering'
+               write(u,'(a)')'   (solution 2, folder isotopes*/).'
+            else
+               write(u,'(a)')'   need four-phonon scattering (not included in this calculation).'
+            endif
+         endif
+      enddo
+   endif
+endif
 
 !F1(:,:,:)=F_RTA(:,:,:) ! for iteration
 
@@ -1873,7 +1932,7 @@ use ios, only : ulog,uposcar,uparams,utraj,ufco,umap,umatrx,utimes,ufc1,ufc2,ufc
 use tc_ios
 use kpoints
 implicit none
-real(8) tau_n_out,tau_u_out   ! tau_N, tau_U as written to tau_RTA.dat (1d30 for a zero rate)
+real(8) tau_n_out,tau_u_out,tau_out   ! tau_N, tau_U, tau as written to tau_RTA.dat (1d30 for a zero rate)
 
 integer i,ii,j,jj,indx,ndn,iteration
 
@@ -1938,7 +1997,9 @@ nkF1_loop: do i=1,nibz
            tau_n_out = 1d30 ; if (tauinv_N(i,ii) .gt. 0) tau_n_out = 1/tauinv_N(i,ii)
            tau_u_out = 1d30 ; if (tauinv_U(i,ii) .gt. 0) tau_u_out = 1/tauinv_U(i,ii)
 
-           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,tau_n_out,tau_u_out,1/tauinv_tot(i,ii),tauinv_eff(i,ii),veloc(:,ii,mapinv(i))!,(kappa_k(i,ii,j,j),j=1,3)
+           tau_out = 1d30 ; if (tauinv_tot(i,ii) .gt. 0) tau_out = 1/tauinv_tot(i,ii)
+
+           write(uRTA,10) tempk,i,kibz(:,i),ii,omega,nb0,tau_n_out,tau_u_out,tau_out,tauinv_eff(i,ii),veloc(:,ii,mapinv(i))!,(kappa_k(i,ii,j,j),j=1,3)
 !,(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3)
 !          write(uRTA,10)
 !          tempk,i,kp(:,i),ii,omega,nb,1/tauinv_N(i,ii),1/tauinv_U(i,ii),1/tauinv_tot(i,ii),veloc(:,ii,i),(kappa_k_RTA(i,ii,j,j),j=1,3),(kappa_k(i,ii,j,j),j=1,3),&
@@ -2321,7 +2382,8 @@ loop1 : do n1=1,nibz
         enddo loop2
 
 !changetoIBZ   F2(mapinv(n1),l1,xyz)=F_RTA(mapinv(n1),l1,xyz) + Avalue(mapinv(n1),l1,xyz)/Qvalue(mapinv(n1),l1)
-               F2(n1,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(n1,l1,xyz)/Qvalue(n1,l1)
+               F2(n1,l1,xyz)=F_RTA(n1,l1,xyz)
+               if (Qvalue(n1,l1).gt.0) F2(n1,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(n1,l1,xyz)/Qvalue(n1,l1)
 
     enddo loopxyz
 
@@ -2499,7 +2561,8 @@ loop1 : do ibz=1,ksubsize3 !ibz_subset(1),ibz_subset(2)
                if (update_return_a) then
                   F2mpi(ibz,l1,xyz)=Avalue(ibz,l1,xyz)
                else
-                  F2mpi(ibz,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(ibz,l1,xyz)/Qvalue(n1,l1)
+                  F2mpi(ibz,l1,xyz)=F_RTA(n1,l1,xyz)        ! Q = 0: a mode without scattering keeps F_RTA = 0
+                  if (Qvalue(n1,l1).gt.0) F2mpi(ibz,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(ibz,l1,xyz)/Qvalue(n1,l1)
                endif
 
     enddo loopxyz
@@ -2664,7 +2727,8 @@ loop1 : do n1=1,nibz
         enddo loop2
                Avalue(n1,l1,xyz)=Avalue(n1,l1,xyz)+Piso(n1,l1)*Fsq2(xyz)
 !changetoIBZ   F2(mapinv(n1),l1,xyz)=F_RTA(mapinv(n1),l1,xyz) + Avalue(mapinv(n1),l1,xyz)/Qvalue(mapinv(n1),l1)
-               F2(n1,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(n1,l1,xyz)/Qvalue(n1,l1)
+               F2(n1,l1,xyz)=F_RTA(n1,l1,xyz)
+               if (Qvalue(n1,l1).gt.0) F2(n1,l1,xyz)=F_RTA(n1,l1,xyz) + Avalue(n1,l1,xyz)/Qvalue(n1,l1)
 
     enddo loopxyz
 
@@ -7616,7 +7680,7 @@ nx=NC(1); ny=NC(2); nz=NC(3)
 
 uQ=9402
 unt=9400
-open(uQ,file='Qvalue.dat',status='unknown')
+open(uQ,file=trim(scat_dir)//'Qvalue.dat',status='unknown')
 write(uQ,*) 'nk,la,Q'
 
 !open(uQ+1,file='Pmatrix_paral.dat',status='unknown')
@@ -7841,7 +7905,7 @@ nx=NC(1); ny=NC(2); nz=NC(3)
 
 uQ=9402
 unt=9400
-open(uQ,file='Qvalue.dat',status='unknown')
+open(uQ,file=trim(scat_dir)//'Qvalue.dat',status='unknown')
 write(uQ,*) 'nk,la,Q'
 
 Qvalue(:,:)=0    ! in cm^-1
@@ -8327,7 +8391,7 @@ real(8) omega1, V3sq1
 
 uQ=9402
 unt=9400
-open(uQ,file='Qvalue.dat',status='unknown')
+open(uQ,file=trim(scat_dir)//'Qvalue.dat',status='unknown')
 write(uQ,'(a)') '# ibz mode Q Q/(n0(n0+1)) (1/cm), at the last temperature'
 
 
@@ -8443,7 +8507,7 @@ nx=NC(1); ny=NC(2); nz=NC(3)
 
 uQ=9402
 unt=9400
-open(uQ,file='Qvalue.dat',status='unknown')
+open(uQ,file=trim(scat_dir)//'Qvalue.dat',status='unknown')
 write(uQ,*) 'nk,la,Q'
 
 Qvalue(:,:)=0    ! in cm^-1

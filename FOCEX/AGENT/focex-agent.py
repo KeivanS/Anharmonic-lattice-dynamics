@@ -70,7 +70,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', os.environ.get('VASP_OMP_NUM_THREADS', '1'))
 import numpy as np
 
-__version__ = '1.19'
+__version__ = '1.20'
 
 
 def gnuplot_pdf():
@@ -447,7 +447,7 @@ def newest_tcond():
                           'THERMACOND', 'Makefile')
         ver = re.search(r'^ver\s*=\s*(\S+)', open(mk).read(), re.M).group(1)
     except (OSError, AttributeError):
-        ver = '2.3'
+        ver = '2.4'
     return os.path.join(aladyn_bin(), f'tcond-{ver}.x')
 
 
@@ -2746,13 +2746,13 @@ class Agent:
             msgs.append(f'{os.path.relpath(d, self.proj)}: {m}')
         return ok, '\n  '.join(msgs)
 
-    def plot_scripts(self, d, kind):
+    def plot_scripts(self, d, kind, name=None):
         """The two plot scripts of a FOCEX (kind 'focex') or THERMACOND ('thermacond') folder d (user, 2026-12-16):
         makeplots.sh (gnuplot: PLOTTING/allplots fills the .plt templates for the data of d) and pyplots.py
         (matplotlib: a copy of PLOTTING/pyplots.py, of PLOTTING/kappaplots for THERMACOND), to be edited and run
         there. A pyplots.py that is already there is never written again (it may be edited): delete it to get the
-        current script of PLOTTING."""
-        name = os.path.basename(self.proj)
+        current script of PLOTTING. name: the name in the PDF file names (default: the project folder)."""
+        name = name or os.path.basename(self.proj)
         allplots = os.path.join(HERE, 'PLOTTING', 'allplots')
         what = 'this FOCEX folder' if kind == 'focex' else 'this THERMACOND folder (kappa.plt)'
         write(os.path.join(d, 'makeplots.sh'),
@@ -2839,7 +2839,8 @@ class Agent:
         # lat_fc/fc2/fc3/structure/dielectric and the mesh are those it was made with
         # copied only when changed, so that their time stamps say whether thermacond.out is newer
         ins = ('lat_fc.dat', 'fc2.dat', 'fc3.dat', 'structure.params', 'dielectric.params', 'kpbs.params')
-        for f in ins:
+        # fc2_disorder.dat (FOCEX): read by THERMACOND only when line 11 of latdyn.params asks for FC2 disorder
+        for f in ins + ('fc2_disorder.dat',):
             if os.path.isfile(os.path.join(src, f)):
                 copy_if_changed(os.path.join(src, f), d)
         if L is None:
@@ -2880,9 +2881,40 @@ class Agent:
         rows = self.kappa_rows(os.path.join(d, 'kappa_vs_T.dat'))
         if rc != 0 or not rows:
             return False, head + self.tc_failure(d, rc)
+        # THERMACOND 2.4 solves twice: three-phonon scattering only (files in d) and with isotope scattering
+        # (natural abundances; + the defects of latdyn.params line 11), same file names in d/isotopes*/
+        msg = [head, 'three-phonon scattering only:'] + self.kappa_table(d, job) + [self.tc_plots(d)]
+        for sub in sorted(glob.glob(os.path.join(d, 'isotopes*', 'kappa_vs_T.dat'))):
+            sd = os.path.dirname(sub)
+            if os.path.getmtime(sub) < os.path.getmtime(os.path.join(d, 'kappa_vs_T.dat')):
+                continue                                  # left by an earlier run
+            what = self.tc_scattering(sd)
+            msg += [f'{what} ({os.path.basename(sd)}/):'] + self.kappa_table(sd, job) + \
+                   [self.tc_plots(sd, os.path.basename(self.proj) + '_' + os.path.basename(sd))]
+        return True, '\n  '.join(msg)
+
+    @staticmethod
+    def tc_scattering(sd):
+        """What the second solution of THERMACOND in the folder sd includes: the '# scattering:' line of its
+        kappa_summary.dat; else 'with isotope scattering'."""
+        try:
+            for l in open(os.path.join(sd, 'kappa_summary.dat')):
+                if l.startswith('# scattering:'):
+                    return l.split(':', 1)[1].strip()
+                if not l.startswith('#'):
+                    break
+        except OSError:
+            pass
+        return 'with isotope scattering'
+
+    def kappa_table(self, d, job):
+        """Lines of the report for the THERMACOND results of d: at most 7 temperatures of kappa_vs_T.dat (RTA and
+        the full solution, average of xx yy zz), kappa_C of kappa_wigner.dat, and a warning when the full solution
+        is below the RTA."""
+        rows = self.kappa_rows(os.path.join(d, 'kappa_vs_T.dat'))
         kc = {round(r[0], 2): r for r in self.kappa_rows(os.path.join(d, 'kappa_wigner.dat'))}
         full = 'direct' if job == 2 else 'iterative'
-        msg = [head, f'T(K)   kappa_RTA   kappa_{full}   kappa_C   (W/mK, average of xx yy zz)']
+        msg = [f'T(K)   kappa_RTA   kappa_{full}   kappa_C   (W/mK, average of xx yy zz)']
         for r in [rows[i] for i in sorted({round(k * (len(rows) - 1) / 6) for k in range(7)})]:   # <= 7, ends included
             c = kc.get(round(r[0], 2))
             msg.append(f'{r[0]:7.1f} {sum(r[1:4]) / 3:10.3f} {sum(r[7:10]) / 3:12.3f} '
@@ -2891,14 +2923,13 @@ class Agent:
         if low:
             msg.append(f'WARNING: the {full} solution is below the RTA at {len(low)} temperature(s); the full '
                        'solution should not be lower (THERMACOND before 2.3: wrong job-2 collision matrix)')
-        msg.append(self.tc_plots(d))
-        return True, '\n  '.join(msg)
+        return msg
 
-    def tc_plots(self, d):
+    def tc_plots(self, d, name=None):
         """THERMACOND 2.2 plots in d: kappa(T), Wigner by bands, cumulative kappa versus mean free path and frequency
         per temperature. makeplots.sh (gnuplot: allplots, kappa.plt) and pyplots.py (matplotlib: kappaplots) are
         written in d; gnuplot is run when it is there, else matplotlib."""
-        name = self.plot_scripts(d, 'thermacond')
+        name = self.plot_scripts(d, 'thermacond', name)
         if not os.path.isfile(os.path.join(d, 'kappa_summary.dat')):
             return 'plots: no kappa_summary.dat (THERMACOND before 2.2)'
         if gnuplot_pdf():
@@ -3218,7 +3249,8 @@ def init(args):
         except InstructionError as e:
             sys.exit(f'ERROR: {e}')
     os.makedirs(proj, exist_ok=True)
-    shutil.copy(args.instr, os.path.join(proj, INSTR))
+    if os.path.realpath(args.instr) != os.path.realpath(os.path.join(proj, INSTR)):
+        shutil.copy(args.instr, os.path.join(proj, INSTR))    # PROJECT_DIR: . keeps the file where it is
     if fx['mode'] == 'extract_only':
         return init_data(args, fx, proj)
     shutil.copy(args.coord, os.path.join(proj, 'POSCAR.input'))

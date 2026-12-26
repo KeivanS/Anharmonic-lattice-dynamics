@@ -376,8 +376,7 @@
                   if(iatom.eq.0)then
                     natoms=natoms+1
                     if(natoms.gt.maxatoms)then
-                      write(6,*)'Warning: in force_constants_init:  '   &
-     &                     //'the value of maxatoms needs to be larger.'
+! the atom list is full: the caller (read_lattice, rest.f90) enlarges maxatoms and calls again
                       imaxat=1
                       return
                     endif

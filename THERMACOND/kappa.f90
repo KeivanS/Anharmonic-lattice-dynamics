@@ -11,7 +11,11 @@
 !! V3*delta does not depend on temperature and is computed once.  latdyn.params line 10:
 !! 0 = one file per irreducible k-point in V3DELTA/ (reused by a later run on the same mesh),
 !! 1 = kept in memory.
-!! Serial and parallel runs are the same program:  tcond-2.2.x   or   mpirun -np N tcond-2.2.x
+!! Serial and parallel runs are the same program:  tcond-2.4.x   or   mpirun -np N tcond-2.4.x
+!! 2.4 (2026-12-25): jobs 2 and 3 give two solutions: three-phonon scattering only (files in the run folder) and
+!! with isotope scattering (natural abundances) added, same file names in isotopes/ (isotopes_defects/ when line 11
+!! of latdyn.params switches on FC2 disorder or point defects). A mode without any scattering (rate 0) gets F = 0
+!! and a WARNING instead of NaN. The size of the atom list (maxatoms) is found without a message.
 !! 2.2 (2026-11-09): mode-resolved and cumulative kappa (kappa_modes_T*, kappa_cumul_mfp_T*, kappa_cumul_freq_T*,
 !! kappa_summary, kappa_wigner_modes .dat), tau_eff fixed, 5-figure output, times in h:m:s.
 !! 2.1 (2026-11-09): |V3|^2 only where the tetrahedron delta weight is nonzero (v3_delta), and V3DELTA
@@ -112,7 +116,7 @@
   open(ugrun,file='bs_grun.dat',status='unknown')
   open(ugrun+1,file='FBZ_grun.dat',status='unknown')
 
- write(ulog,'(a30,3x,a10,3x,a12,3x,a)')' THERMACOND 2.2 launched at  ',today(1:4)//'/'  &
+ write(ulog,'(a30,3x,a10,3x,a12,3x,a)')' THERMACOND 2.4 launched at  ',today(1:4)//'/'  &
 &  //today(5:6)//'/'//today(7:8),now(1:2)//':'//now(3:4)//':'//now(5:10),zone
  write(ulog,*)' MPI processes: ',nprocs
 ! OpenMP threads (common/omp_threads.f90): with more than one MPI process, 1 unless TCOND_NUM_THREADS is set
@@ -139,8 +143,8 @@
   call read_fc234
   call timing('After readings')
   ndyn = 3*natoms0
-  if ((iso.eq.1 .or. fcdis.eq.1 .or. pdef.eq.1) .and. job.lt.2 .and. root) &
- &   write(*,*)'latdyn.params line 11: isotope / point-defect / FC2-disorder scattering is used by jobs 2 and 3 only'
+  if ((fcdis.eq.1 .or. pdef.eq.1) .and. job.lt.2 .and. root) &
+ &   write(*,*)'latdyn.params line 11: point-defect / FC2-disorder scattering is used by jobs 2 and 3 only'
   if (root) write(*,'(a,i2,a,i4,a)')' THERMACOND: job ',job,' on ',nprocs,' process(es)'
 
 !---------------------------------------------------------------
@@ -964,7 +968,7 @@
  logical ex
  inquire(file=fname,exist=ex)
  if (.not.ex) then
-    if (root) write(*,*)'latdyn.params line 11: disorder scattering requested but '//trim(fname)//' is missing'
+    if (root) write(*,*)'latdyn.params line 11 (FC2 disorder 0/1, point defects 0/1): '//trim(fname)//' is asked for but missing'
     call MPI_ABORT(MPI_COMM_WORLD,1,ierr)
  endif
  do i=1,natoms0 ; mm(i)=atom0(i)%mass ; enddo
@@ -1223,61 +1227,81 @@
 
 !---------------------------------------------------------------
  subroutine kappa_all_temperatures()
-!! for each temperature: RTA, then the direct (job 2) or iterative (job 3) solution
- integer n
+!! For each temperature: RTA, then the direct (job 2) or iterative (job 3) solution. Done twice (2026-12-25, user):
+!! pass 1 (scat_pass = 1) with three-phonon scattering only, files in the run folder as before; pass 2 with the
+!! elastic scattering added -- isotopes (natural abundances) always, FC2 disorder and point defects when line 11 of
+!! latdyn.params asks for them -- and the same file names in the folder scat_dir = 'isotopes/' (or
+!! 'isotopes_defects/' with FC2 disorder or point defects). V3*delta is the same for both.
+!! No arguments. Uses the program's variables; sets scat_pass, scat_dir (module phi3), Pel, tauinv_el.
+ integer n,st
  real(8), allocatable :: CMt(:,:),CMg(:,:),Ax(:)
+ character(len=40) od
+ character(len=200) what
  n=nibz*ndyn*3
  allocate(FFF(nibz,ndyn,3))
  allocate(kappa_k(nibz,ndyn,3,3),cR_k(nibz,ndyn,3,3),wP_k(nibz,ndyn,3,3),wC_k(nibz,ndyn,3,3),tauinvR(nibz,ndyn))
+ if (job.eq.2) allocate(RHS(n),DirectSolution(n))
+ do scat_pass=1,2
+ od=' '
+ if (scat_pass.eq.1) then
+    what='three-phonon scattering only'
+ else
+    od='isotopes/' ; what='three-phonon + isotope scattering (natural abundances)'
+    if (fcdis.eq.1 .or. pdef.eq.1) od='isotopes_defects/'
+    if (fcdis.eq.1) what=trim(what)//' + FC2 disorder (fc2_disorder.dat)'
+    if (pdef.eq.1)  what=trim(what)//' + point defects (point_defects.dat)'
+    st = c_mkdir(trim(od)//c_null_char, int(o'755',c_int))     ! every rank, in its own folder (Qvalue.dat); exists already: left as it is
+ endif
+ scat_dir=od ; scat_root=root
+ write(ulog,'(a,i2,a)')' ######## SOLUTION ',scat_pass,': '//trim(what)//'; files in ./'//trim(od)
+ if (root) write(*,'(a,i2,a)')' THERMACOND: solution ',scat_pass,' of 2: '//trim(what)//'; files in ./'//trim(od)
  if (root) then
-    open(newunit=usum,file='kappa_summary.dat',status='replace')
+    open(newunit=usum,file=trim(od)//'kappa_summary.dat',status='replace')
+    if (scat_pass.eq.2) write(usum,'(a)')'# scattering: '//trim(what)
     write(usum,'(a)')'# kappa (W/mK) versus T: average (xx+yy+zz)/3, then xx yy zz, for RTA = kappa_P (the RTA'// &
  &   ' with degenerate modes as blocks), the full solution (job 2 direct, job 3 iterative; same block form)'
     write(usum,'(a)')'# and Wigner = kappa_P + kappa_C (Simoncelli-Marzari-Mauri). Per mode and cumulative: kappa_modes_T*.dat,'// &
  &   ' kappa_cumul_mfp_T*.dat, kappa_cumul_freq_T*.dat'
     write(usum,'(a)')'# Wigner full = full solution + kappa_C (populations from the full BTE, coherences with RTA linewidths)'
     write(usum,'(a)')'# T(K)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz   Wigner full: avg xx yy zz'
-    open(newunit=uwm,file='kappa_wigner_modes.dat',status='replace')
+    open(newunit=uwm,file=trim(od)//'kappa_wigner_modes.dat',status='replace')
     write(uwm,'(a)')'# Wigner kappa (W/mK) summed over the lowest bands at every q (TA1 = band 1, TA2 = band 2,'// &
  &   ' LA = band 3; by frequency): band 1, bands 1-2, bands 1-3, all bands (= the total)'
     write(uwm,'(a)')'# kappa_C of a pair of modes counted half to each. Columns: T(K), then for each of the 4: avg xx yy zz'
     write(uwm,'(a)')'# T(K)  TA1: avg xx yy zz   TA1+TA2: avg xx yy zz   TA1+TA2+LA: avg xx yy zz   all: avg xx yy zz'
     tauf=3450 ; kapRTA=6450 ; ukvt=6460
-    open(tauf,file='tau_RTA.dat',status='unknown')
-    open(kapRTA,file='kappa_RTA.dat',status='unknown')
-    open(ukvt,file='kappa_vs_T.dat',status='unknown')
+    open(tauf,file=trim(od)//'tau_RTA.dat',status='unknown')
+    open(kapRTA,file=trim(od)//'kappa_RTA.dat',status='unknown')
+    open(ukvt,file=trim(od)//'kappa_vs_T.dat',status='unknown')
     ukw=6480
-    open(ukw,file='kappa_wigner.dat',status='unknown')
+    open(ukw,file=trim(od)//'kappa_wigner.dat',status='unknown')
     write(ukw,'(a)')'# Wigner (Simoncelli-Marzari-Mauri), RTA linewidths. kappa_P: pairs of degenerate modes'// &
  &                  ' (incl. s=s'', trace form); kappa_C: coherences; W/mK, xx yy zz xy xz yz'
     write(ukw,'(a)')'# T(K)  kappa_RTA(6)  kappa_P(6)  kappa_C(6)  kappa_P+kappa_C(6)'
     udist=6470
-    open(udist,file='distribution_F.dat',status='unknown')
+    open(udist,file=trim(od)//'distribution_F.dat',status='unknown')
     write(udist,'(a)')'# FFF(ibz,mode,xyz) of sub.f90; RTA: -v hbar omega n0(n0+1)/(k_B T^2 Q). One block per T and solution'
     write(udist,'(a)')'# ibz  mode   F_x  F_y  F_z'
     if (job.eq.2) then
        tauef=7450 ; kapd=8450
-       open(tauef,file='tau_RTAandeff.dat',status='unknown')
-       open(kapd,file='kappa_direct.dat',status='unknown')
+       open(tauef,file=trim(od)//'tau_RTAandeff.dat',status='unknown')
+       open(kapd,file=trim(od)//'kappa_direct.dat',status='unknown')
        write(ukvt,'(a)')'# degenerate modes as blocks: kappa_RTA = kappa_P (Wigner, trace form), kappa_direct = per-mode'
        write(ukvt,'(a)')'# value + kappa_P - per-mode RTA; then the per-mode values (basis-dependent at degeneracies)'
        write(ukvt,'(a)')'# T(K)  kappa_RTA(6)  kappa_direct(6)  |Ax-b|/|b|  per-mode: kappa_RTA(6) kappa_direct(6); xx yy zz xy xz yz, W/mK'
     else
        tauefi=9450 ; kappai=4451
-       open(tauefi,file='tau_RTAandeff_iter.dat',status='unknown')
-       open(kappai,file='kappa_iter.dat',status='unknown')
+       open(tauefi,file=trim(od)//'tau_RTAandeff_iter.dat',status='unknown')
+       open(kappai,file=trim(od)//'kappa_iter.dat',status='unknown')
        write(ukvt,'(a)')'# degenerate modes as blocks: kappa_RTA = kappa_P (Wigner, trace form), kappa_iterative = per-mode'
        write(ukvt,'(a)')'# value + kappa_P - per-mode RTA; then the per-mode values (basis-dependent at degeneracies)'
        write(ukvt,'(a)')'# T(K)  kappa_RTA(6)  kappa_iterative(6)  iterations  per-mode: kappa_RTA(6) kappa_iterative(6); xx yy zz xy xz yz, W/mK'
     endif
  endif
- if (job.eq.2) allocate(RHS(n),DirectSolution(n))
- if (iso.eq.1 .or. fcdis.eq.1 .or. pdef.eq.1) then   ! elastic scattering (2026-12-03)
+ if (scat_pass.eq.2) then                              ! elastic scattering (2026-12-03); isotopes always (2026-12-25)
     allocate(Pel(max(nloc,1),nkc,ndyn,ndyn)) ; Pel=0 ; pel_off=kglob(1)-1
     allocate(tauinv_el(nibz,ndyn)) ; tauinv_el=0
-    if (iso.eq.1) then
-       call isotope_rates() ; tauinv_el=tauinv_el+tauinv_iso
-    endif
+    call isotope_rates() ; tauinv_el=tauinv_el+tauinv_iso
     if (fcdis.eq.1) then
        call disorder_rates('fc2_disorder.dat','fcd_rates.dat',tauinv_fcd) ; tauinv_el=tauinv_el+tauinv_fcd
     endif
@@ -1291,7 +1315,7 @@
     tempk=temperature(itmp)
     write(ulog,*)'===================== T(K)=',tempk
     call distribution(nkc,ndyn,tempk)        ! Bose-Einstein occupations at this T
-    call thermal_rates(itmp.eq.1)
+    call thermal_rates(itmp.eq.1 .and. scat_pass.eq.1)
     call gather_2d(Qloc,Qvalue)
     call gather_2d(QNloc,Qvalue_N)
     call gather_2d(QUloc,Qvalue_U)
@@ -1340,7 +1364,7 @@
           if (solver_direct.eq.1) then
              if (.not.allocated(sig)) allocate(sig(n))
              svdcut=1d-9
-             call svd_solver(n,n,Collision_Matrix,RHS,DirectSolution,sig,svdcut,errorr,ermax,fm,'svd_output_IBZ.dat')
+             call svd_solver(n,n,Collision_Matrix,RHS,DirectSolution,sig,svdcut,errorr,ermax,fm,trim(od)//'svd_output_IBZ.dat')
           else
              ! 2026-11-25: cg_quadratic (plain CG) assumes a symmetric matrix; M is not (tetrahedron weights,
              ! IBZ representatives): restarted GMRES on the dense matrix, Jacobi-preconditioned by -1/Q
@@ -1394,6 +1418,7 @@
        close(tauefi) ; close(kappai)
     endif
  endif
+ enddo        ! scat_pass
  end subroutine kappa_all_temperatures
 
 !---------------------------------------------------------------
@@ -1677,7 +1702,7 @@
     write(tl,'(a,f0.1)') 'T',tempk
  endif
  ! per mode
- open(newunit=u,file='kappa_modes_'//trim(tl)//'.dat',status='replace')
+ open(newunit=u,file=trim(scat_dir)//'kappa_modes_'//trim(tl)//'.dat',status='replace')
  write(u,'(a,f8.2,a)')'# T = ',tempk,' K: kappa (W/mK) of each IBZ point and mode, its star summed (sums = the totals of'// &
  &   ' kappa_summary.dat); avg = (xx+yy+zz)/3'
  write(u,'(a)')'# mean free paths mfp = |v| tau in nanometres (nm): tau_RTA for RTA and Wigner, tau_eff = tau_RTA (F_RTA.v)/(F.v) of the'// &
@@ -1698,7 +1723,7 @@
  do k=1,nk
     call sort_real(n,mfp(:,k),ord(:,k))
  enddo
- open(newunit=u,file='kappa_cumul_mfp_'//trim(tl)//'.dat',status='replace')
+ open(newunit=u,file=trim(scat_dir)//'kappa_cumul_mfp_'//trim(tl)//'.dat',status='replace')
  write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK) versus mean free path (in nanometres, nm), modes sorted by'// &
  &   ' their mean free path, each kind by its own; the last line holds the totals'
  write(u,'(a)')'# mfp_RTA(nm)  RTA: avg xx yy zz   mfp_eff(nm)  full: avg xx yy zz   mfp_RTA(nm)  Wigner: avg xx yy zz'// &
@@ -1713,7 +1738,7 @@
  close(u)
  ! cumulative versus frequency
  call sort_real(n,om,ord(:,1))
- open(newunit=u,file='kappa_cumul_freq_'//trim(tl)//'.dat',status='replace')
+ open(newunit=u,file=trim(scat_dir)//'kappa_cumul_freq_'//trim(tl)//'.dat',status='replace')
  write(u,'(a,f8.2,a)')'# T = ',tempk,' K: cumulative kappa (W/mK), modes sorted by frequency (the acoustic modes at Gamma left out);'// &
  &   ' the last line holds the totals'
  write(u,'(a)')'# omega(1/cm) omega(THz)  RTA: avg xx yy zz   full: avg xx yy zz   Wigner: avg xx yy zz'// &
