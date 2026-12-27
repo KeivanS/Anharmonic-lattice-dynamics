@@ -30,6 +30,13 @@ from matplotlib.lines import Line2D
 CNST = 521.4709264           # sqrt(eV/A^2/amu) in 1/cm = FOCEX common/constants.f90 cnst (521.1098918 before 2026-12-03)
 THZ = 0.0299792458           # 1/cm -> THz
 trapz = getattr(np, 'trapezoid', None) or np.trapz   # numpy >= 2.0 / older
+# colour map of the coloured dispersions = the palette of all.plt and bvel.plt (user, 2026-12-27): gnuplot's
+# 'set palette defined' without a list (gradient read from 'show palette gradient', gnuplot 6) in 50 colours
+# ('set palette maxcolors 50'). Before: Blues, which starts at white, and RdBu_r, which passes through it.
+CMAP_GP = matplotlib.colors.LinearSegmentedColormap.from_list('gnuplot_defined', [
+    (0.0, '#0d0d33'), (0.1, '#0000ff'), (0.3, '#0de666'), (0.5, '#e6e600'), (0.7, '#ffa500'), (0.8, '#ff0000'),
+    (0.9, '#f03232'), (1.0, '#ffcccc')], N=50)
+CMAP_VEL = CMAP_GRUN = CMAP_GP
 COL = ['#257de0', '#f47230', '#00b894', '#f2a600']   # categorical slots 1-4 (validated palette): species / TA1 TA2 LA
 INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#d0d0d0'
 plt.rcParams.update({'font.size': 11, 'axes.edgecolor': INK2, 'axes.labelcolor': INK, 'xtick.color': INK2,
@@ -108,7 +115,7 @@ def plot_bands(d, name, fmax):          # bandgen.plt (freq_bands)
 def plot_bvel(d, name, fmax):           # bvel.plt
     x, w, v = bs(d); vmax = min(20.0, np.ceil(10 * v.max()) / 10)
     fig, ax = plt.subplots(figsize=(8.6, 5)); norm = plt.Normalize(0, vmax)
-    for b in range(w.shape[1]): lc = colored_lines(ax, x, w[:, b], v[:, b], 'Blues', norm)
+    for b in range(w.shape[1]): lc = colored_lines(ax, x, w[:, b], v[:, b], CMAP_VEL, norm)
     path_axis(ax, d, x[-1]); ax.set_ylim(*ylim(w, fmax)); ax.set_ylabel('Frequency (1/cm)')
     fig.colorbar(lc, ax=ax, pad=0.10, label='Group velocity (km/s)'); thz_axis(ax)
     ax.set_title(f'Phonon dispersion of {name}'); save(fig, d, 'bvel', name)
@@ -143,12 +150,16 @@ def plot_all(d, name, fmax):            # all.plt: Gruneisen | DOS (TA1, TA2, LA
               loc='lower right', fontsize=9, frameon=False)
     bg = os.path.join(d, 'bs_grun.dat')
     if current(d, 'bs_grun.dat'):
-        r = np.array(rows(bg)); nb = (r.shape[1] - 5) // 2; norm = plt.Normalize(-10, 10)
-        for b in range(nb): lc = colored_lines(ab, r[:, 1], r[:, 5 + b], np.clip(r[:, 5 + nb + b], -10, 10), 'RdBu_r', norm)
+        r = np.array(rows(bg)); nb = (r.shape[1] - 5) // 2
+        gg = np.clip(r[:, 5 + nb:5 + 2 * nb][np.isfinite(r[:, 5 + nb:5 + 2 * nb])], -10, 10)   # colour range of the
+        glo, ghi = (np.floor(gg.min()), np.ceil(gg.max())) if gg.size else (-10, 10)             # data, as allplots
+        if ghi <= glo: glo, ghi = max(-10, glo - 1), min(10, ghi + 1)
+        norm = plt.Normalize(glo, ghi)
+        for b in range(nb): lc = colored_lines(ab, r[:, 1], r[:, 5 + b], np.clip(r[:, 5 + nb + b], -10, 10), CMAP_GRUN, norm)
         lab = 'Gruneisen parameter'; xmax = r[-1, 1]
     else:
         norm = plt.Normalize(0, min(20.0, v.max()))
-        for b in range(w.shape[1]): lc = colored_lines(ab, x, w[:, b], v[:, b], 'Blues', norm)
+        for b in range(w.shape[1]): lc = colored_lines(ab, x, w[:, b], v[:, b], CMAP_VEL, norm)
         lab = 'Group velocity (km/s)'; xmax = x[-1]
     path_axis(ab, d, xmax); ab.set_ylim(lo, hi); thz_axis(ab); fig.colorbar(lc, ax=ab, pad=0.12, label=lab)
     fig.suptitle(f'Phonons of {name}', x=0.08, ha='left', fontsize=13); save(fig, d, 'all', name)
