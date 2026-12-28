@@ -158,18 +158,21 @@ def main(argv):
             t = f'{int(round(T))}' if abs(T - round(T)) < 1e-6 else f'{T:.1f}'
             fig, ax = plt.subplots(figsize=(5.5, 4))
             tot, gn, gu = 1e-12 / r[:, 10], 1e-12 / r[:, 8], 1e-12 / r[:, 9]
-            ax.plot(r[:, 6], tot, 'o', ms=2.5, color='black', label='total')
-            ax.plot(r[:, 6], gn, 'o', ms=2.5, mfc='none', color='#2171b5', label='normal')
-            ax.plot(r[:, 6], gu, 's', ms=2.5, mfc='none', color='#e6550d', label='umklapp')
+            # the total is drawn last, on top of normal and umklapp, 30 % transparent (user, 2026-12-27)
+            ax.plot(r[:, 6], gn, 'o', ms=2.5, mfc='none', color='#2171b5', label='normal', zorder=2)
+            ax.plot(r[:, 6], gu, 's', ms=2.5, mfc='none', color='#e6550d', label='umklapp', zorder=2)
+            ax.plot(r[:, 6], tot, 'o', ms=2.5, color='black', alpha=0.7, mew=0, label='total', zorder=4)
             ge = tot - gn - gu
             ok = ge > 2e-3 * tot          # tau_RTA.dat has 5 figures: below that, print rounding
             if ok.any():
                 ax.plot(r[ok, 6], ge[ok], 'D', ms=2.5, mfc='none', color='#31a354', label='elastic (isotopes, defects, boundary)')
             ax.set_yscale('log')
-            ax.set(xlabel='frequency (1/cm)', ylabel=r'scattering rate $1/\tau$ (1/ps)',
+            ax.set_ylim(bottom=max(ax.get_ylim()[0], 1e-5))     # nothing below 1e-5 1/ps (THz) is shown
+            ax.set(xlabel='frequency (1/cm)', ylabel=r'scattering rate $1/\tau$ (1/ps = THz)',
                    title=f'{name}: phonon scattering rates, T = {t} K')
             ax.grid(alpha=.3, which='both')
-            ax.legend(loc='lower right')
+            h, l = ax.get_legend_handles_labels(); o = sorted(range(len(l)), key=lambda i: l[i] != 'total')
+            ax.legend([h[i] for i in o], [l[i] for i in o], loc='lower right')
             save(fig, f'scattering_rates_T{t}')
     print(f'kappaplots: {d}  NAME={name}: ' + (' '.join(made) if made else 'no THERMACOND kappa files here'))
     return 0 if made else 1
